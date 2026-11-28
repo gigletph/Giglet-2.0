@@ -1,0 +1,208 @@
+import express from "express";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import { buildNotifyEmailHtml } from "./functions/api/notify.js";
+import { buildGigiSystemPrompt } from "./functions/api/gigi.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = Number(process.env.PORT) || 3000;
+
+app.use(express.json({ limit: "1mb" }));
+
+const CF_MODELS = [
+  "@cf/meta/llama-3.1-8b-instruct-fast",
+  "@cf/meta/llama-3.2-3b-instruct",
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  "@cf/google/gemma-3-12b-it",
+];
+
+// Health / AI status check for Gigi assistant (uses Cloudflare Workers AI REST API when CF_ACCOUNT_ID + CF_API_TOKEN are set)
+app.get("/api/gigi", (req, res) => {
+  const hasAI = !!(process.env.CF_ACCOUNT_ID && process.env.CF_API_TOKEN);
+  res.json({ ok: true, hasAI, via: hasAI ? "rest" : "none" });
+});
+
+app.post("/api/gigi", async (req, res) => {
+  const { CF_ACCOUNT_ID, CF_API_TOKEN } = process.env;
+  if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
+    return res.status(503).json({ text: "", err: "no AI binding" });
+  }
+  const b = req.body || {};
+  const msgs = (Array.isArray(b.messages) ? b.messages : [])
+    .slice(-8)
+    .map((m) => ({
+      role: m?.role === "assistant" ? "assistant" : "user",
+      content: String(m?.content || "").trim().slice(0, 600),
+    }))
+    .filter((m) => m.content);
+  if (!msgs.length || msgs[msgs.length - 1].role !== "user") {
+    return res.status(400).json({ text: "" });
+  }
+
+  const system = buildGigiSystemPrompt(b);
+  let lastErr = "";
+  for (const model of CF_MODELS) {
+    try {
+      const r = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CF_ACCOUNT_ID)}/ai/run/${model}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${CF_API_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ messages: [{ role: "system", content: system }, ...msgs], max_tokens: 240, temperature: 0.65 }),
+        }
+      );
+      if (!r.ok) {
+        lastErr = `${model}: ${r.status}`;
+        continue;
+      }
+      const out = await r.json();
+      const text = String(
+        out?.result?.response || out?.result?.choices?.[0]?.message?.content || out?.response || ""
+      ).trim();
+      if (text) return res.json({ text, model });
+    } catch (e) {
+      lastErr = `${model}: ${e?.message || e}`;
+    }
+  }
+  return res.status(502).json({ text: "", err: lastErr || "Cloudflare AI call failed" });
+});
+
+// AI second opinion on flagged gigs via Cloudflare Workers AI REST API when configured
+app.post("/api/review", async (req, res) => {
+  if (req.headers["x-giglet"] !== "1") {
+    return res.status(403).json({ text: "" });
+  }
+  const { CF_ACCOUNT_ID, CF_API_TOKEN } = process.env;
+  if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
+    return res.status(503).json({ text: "" });
+  }
+  const g = req.body || {};
+  const prompt = `Gig review for South Cotabato student job platform (minimum age 15, minors daytime non-hazardous max 8h, minimum P65/hr, no money asked from applicants). Say OK or CONCERN in 1 short sentence:\nTitle: ${String(g.title || "").slice(0, 120)}\nMode: ${String(g.mode || "")}\nRate: P${Number(g.rate) || 0}/hr for ${Number(g.hours) || 0}h\nDescription: ${String(g.description || "").slice(0, 400)}\nNeeds: ${String(g.requirements || "").slice(0, 200)}`;
+  try {
+    const r = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CF_ACCOUNT_ID)}/ai/run/${CF_MODELS[0]}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${CF_API_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ messages: [{ role: "user", content: prompt }], max_tokens: 100 }),
+      }
+    );
+    const out = await r.json();
+    const text = String(out?.result?.response || "").trim();
+    return text ? res.json({ text }) : res.status(502).json({ text: "" });
+  } catch {
+    return res.status(502).json({ text: "" });
+  }
+});
+
+// Email notification webhook via Brevo (shared styled HTML template with functions/api/notify.js)
+app.post("/api/notify", async (req, res) => {
+  const { NOTIFY_SECRET, BREVO_API_KEY, MAIL_FROM, SITE_URL } = process.env;
+  if (!NOTIFY_SECRET || req.headers["x-secret"] !== NOTIFY_SECRET) {
+    return res.status(401).send("Unauthorized");
+  }
+  if (!BREVO_API_KEY || !MAIL_FROM) {
+    return res.status(503).send("Email is not configured");
+  }
+  const b = req.body;
+  if (!b || !b.to || !b.body || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.to)) {
+    return res.status(400).send("Bad request");
+  }
+  const site = SITE_URL || `${req.protocol}://${req.get("host")}`;
+  const html = buildNotifyEmailHtml(b.body, site);
+
+  try {
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": BREVO_API_KEY,
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify({
+        sender: { name: "Giglet", email: MAIL_FROM },
+        to: [{ email: b.to }],
+        subject: "Giglet: " + String(b.body).slice(0, 70),
+        htmlContent: html,
+      }),
+    });
+    return res.status(r.ok ? 200 : 502).send(r.ok ? "sent" : "failed");
+  } catch (err) {
+    console.error("Notify error:", err);
+    return res.status(502).send("failed");
+  }
+});
+
+// CSV export for Google Sheets (ported from functions/api/export.js)
+const SB_URL = "https://kdcxnozzmktpysyfhkdm.supabase.co";
+const SB_PK = "sb_publishable_7V_IujdoVK4nDwjXzQ_Krg_bizygA3Q";
+
+app.get("/api/export", async (req, res) => {
+  const kind = String(req.query.kind || "");
+  const key = String(req.query.key || "");
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/rpc/export_data`, {
+      method: "POST",
+      headers: { apikey: SB_PK, "content-type": "application/json" },
+      body: JSON.stringify({ p_kind: kind, p_key: key }),
+    });
+    if (!r.ok) {
+      return res.status(403).send("Not allowed");
+    }
+    const rows = await r.json();
+    const q = (v) => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const cols = rows.length ? Object.keys(rows[0]) : ["no data"];
+    const csv = [cols.map(q).join(","), ...rows.map((o) => cols.map((c) => q(o[c])).join(","))].join("\n");
+    res.setHeader("content-type", "text/csv; charset=utf-8");
+    res.setHeader("cache-control", "no-store");
+    return res.send(csv);
+  } catch (err) {
+    console.error("Export error:", err);
+    return res.status(502).send("Export failed");
+  }
+});
+
+// Serve modular static directories safely (/css, /js, /assets) without exposing server/env/package files
+const PUBLIC_DIRS = ["css", "js", "assets"];
+for (const dir of PUBLIC_DIRS) {
+  const full = path.join(__dirname, dir);
+  if (fs.existsSync(full)) {
+    app.use(`/${dir}`, express.static(full, { dotfiles: "deny", index: false }));
+  }
+}
+
+// Serve static public root files explicitly so server files are never exposed
+const PUBLIC_FILES = new Map([
+  ["/", "index.html"],
+  ["/index.html", "index.html"],
+  ["/sw.js", "sw.js"],
+  ["/manifest.webmanifest", "manifest.webmanifest"],
+  ["/favicon.svg", "favicon.svg"],
+  ["/icon-192.png", "icon-192.png"],
+  ["/icon-512.png", "icon-512.png"],
+]);
+
+app.get("*", (req, res) => {
+  const file = PUBLIC_FILES.get(req.path);
+  if (file) {
+    return res.sendFile(path.join(__dirname, file));
+  }
+  if (req.path.startsWith("/js/") || req.path.startsWith("/css/") || req.path.startsWith("/assets/")) {
+    return res.status(404).send("Not found");
+  }
+  return res.sendFile(path.join(__dirname, "index.html"));
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Giglet server listening on http://0.0.0.0:${PORT}`);
+});
