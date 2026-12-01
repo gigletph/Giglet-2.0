@@ -64,7 +64,10 @@
   <aside class="card chat" id="chat" role="region" aria-label="Chat with Gigi">
     <div class="chat-head">
       <h3>🐸 Gigi <small id="gigi-status"></small></h3>
-      <button id="chat-close" class="chat-close" type="button" aria-label="Close Gigi chat">×</button>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button id="chat-clear" class="chat-close" type="button" aria-label="New chat" title="New chat">↺</button>
+        <button id="chat-close" class="chat-close" type="button" aria-label="Close Gigi chat">×</button>
+      </div>
     </div>
     <div class="ms" id="gm"></div>
     <div class="chips" id="gc"></div>

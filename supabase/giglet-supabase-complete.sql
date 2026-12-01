@@ -1,53 +1,305 @@
 -- =============================================================================
--- GIGLET SUPABASE COMPLETE SYNC & UPGRADE SCRIPT
--- Safe to run on your existing Giglet Supabase project (idempotent: preserves data).
+-- GIGLET SUPABASE COMPLETE SELF-CONTAINED SCHEMA, SECURITY & UPGRADE SCRIPT
+-- Safe to run on BOTH a brand-new empty Supabase project AND an existing one.
 -- Paste into: Supabase Dashboard > SQL Editor > New query > Run
 -- =============================================================================
 
--- 1. Profile, Gig, and Application Columns
-alter table if exists profiles add column if not exists share_passport boolean default false;
-alter table if exists profiles add column if not exists verification_path text;
-alter table if exists profiles add column if not exists payout_method text;
-alter table if exists profiles add column if not exists email_notifs boolean default true;
-alter table if exists profiles add column if not exists emergency_phone text;
-alter table if exists profiles add column if not exists skills text[] default '{}';
+-- 0. Extensions
+create extension if not exists pgcrypto;
 
-alter table if exists gigs add column if not exists featured boolean default false;
-alter table if exists gigs add column if not exists mode text default 'physical';
-alter table if exists gigs add column if not exists start_time text;
-alter table if exists gigs add column if not exists end_time text;
-alter table if exists gigs add column if not exists review_status text default 'approved';
-alter table if exists gigs add column if not exists review_note text;
+-- 1. Core Tables (created if missing, existing data always preserved)
+create table if not exists profiles (
+  id uuid primary key references auth.users on delete cascade,
+  role text not null default 'student' check (role in ('student', 'employer', 'admin')),
+  full_name text not null default 'Gigler',
+  business_name text,
+  birthdate date,
+  municipality text,
+  school text,
+  phone text,
+  emergency_contact text,
+  emergency_phone text,
+  guardian_name text,
+  guardian_phone text,
+  consent_status text not null default 'none' check (consent_status in ('none', 'pending', 'verified', 'revoked')),
+  skills text[] default '{}',
+  verified boolean default false,
+  suspended boolean default false,
+  verification_path text,
+  payout_method text,
+  payout_name text,
+  payout_number text,
+  share_passport boolean default false,
+  email_notifs boolean default true,
+  gig_alerts boolean default false,
+  created_at timestamptz default now()
+);
 
-alter table if exists applications add column if not exists pay_status text default 'unpaid';
-alter table if exists applications add column if not exists pay_method text;
-alter table if exists applications add column if not exists pay_ref text;
-alter table if exists applications add column if not exists paid_at timestamptz;
-alter table if exists applications add column if not exists pay_proof_path text;
-alter table if exists applications add column if not exists fee_paid boolean default false;
-alter table if exists applications add column if not exists endorsed text[] default '{}';
-alter table if exists applications add column if not exists checked_in timestamptz;
-alter table if exists applications add column if not exists checked_out timestamptz;
-alter table if exists applications add column if not exists employer_rating int;
-alter table if exists applications add column if not exists employer_review text;
-alter table if exists applications add column if not exists no_show boolean default false;
+create table if not exists gigs (
+  id bigint generated always as identity primary key,
+  employer_id uuid not null references profiles(id) on delete cascade,
+  title text not null,
+  category text not null,
+  municipality text not null,
+  work_date date not null,
+  hours_text text not null,
+  hours numeric not null default 1,
+  rate numeric not null default 65,
+  slots int not null default 1,
+  perks text,
+  requirements text,
+  description text,
+  status text not null default 'open' check (status in ('open', 'filled', 'closed', 'completed')),
+  featured boolean default false,
+  mode text default 'physical' check (mode in ('physical', 'online')),
+  start_time text,
+  end_time text,
+  review_status text default 'approved' check (review_status in ('approved', 'flagged', 'rejected')),
+  review_note text,
+  created_at timestamptz default now()
+);
+
+create table if not exists gig_private (
+  gig_id bigint primary key references gigs(id) on delete cascade,
+  address text,
+  contact_person text,
+  contact_number text,
+  instructions text
+);
+
+create table if not exists applications (
+  id bigint generated always as identity primary key,
+  gig_id bigint not null references gigs(id) on delete cascade,
+  student_id uuid not null references profiles(id) on delete cascade,
+  availability text,
+  message text,
+  status text not null default 'Pending' check (status in ('Pending', 'Accepted', 'Rejected', 'Completed', 'Cancelled', 'Withdrawn')),
+  checked_in timestamptz,
+  checked_out timestamptz,
+  no_show boolean default false,
+  rating_quality int,
+  rating_punctuality int,
+  rating_attitude int,
+  feedback text,
+  employer_rating int,
+  employer_review text,
+  pay_status text default 'unpaid' check (pay_status in ('unpaid', 'paid', 'confirmed')),
+  pay_method text,
+  pay_ref text,
+  paid_at timestamptz,
+  pay_proof_path text,
+  fee_paid boolean default false,
+  endorsed text[] default '{}',
+  created_at timestamptz default now(),
+  unique (gig_id, student_id)
+);
+
+create table if not exists messages (
+  id bigint generated always as identity primary key,
+  gig_id bigint not null references gigs(id) on delete cascade,
+  student_id uuid not null references profiles(id) on delete cascade,
+  sender_id uuid not null references profiles(id) on delete cascade,
+  body text not null,
+  created_at timestamptz default now()
+);
+
+create table if not exists notifications (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references profiles(id) on delete cascade,
+  body text not null,
+  read boolean default false,
+  created_at timestamptz default now()
+);
+
+create table if not exists reports (
+  id bigint generated always as identity primary key,
+  gig_id bigint references gigs(id) on delete set null,
+  reporter_id uuid not null references profiles(id) on delete cascade,
+  reason text not null,
+  status text default 'Open' check (status in ('Open', 'Resolved')),
+  created_at timestamptz default now()
+);
+
+create table if not exists consent_requests (
+  id bigint generated always as identity primary key,
+  student_id uuid not null references profiles(id) on delete cascade,
+  token text not null unique,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'expired')),
+  guardian_name text,
+  relationship text,
+  guardian_phone text,
+  guardian_email text,
+  guardian_address text,
+  emergency_notes text,
+  id_path text,
+  photo_path text,
+  signature_path text,
+  revoked boolean default false,
+  submitted_at timestamptz,
+  created_at timestamptz default now()
+);
+
+create table if not exists announcements (
+  id bigint generated always as identity primary key,
+  body text not null,
+  active boolean default true,
+  created_at timestamptz default now()
+);
+
+create table if not exists feedback (
+  id bigint generated always as identity primary key,
+  name text not null,
+  email text not null,
+  topic text not null,
+  message text not null,
+  status text default 'New',
+  created_at timestamptz default now()
+);
+
+create table if not exists app_config (
+  k text primary key,
+  v text
+);
+insert into app_config (k, v) values ('auto_verify', 'on') on conflict (k) do nothing;
+
+-- 2. Upgrade Existing Tables Safely (adds any missing columns without touching data)
+alter table profiles add column if not exists share_passport boolean default false;
+alter table profiles add column if not exists verification_path text;
+alter table profiles add column if not exists payout_method text;
+alter table profiles add column if not exists payout_name text;
+alter table profiles add column if not exists payout_number text;
+alter table profiles add column if not exists email_notifs boolean default true;
+alter table profiles add column if not exists gig_alerts boolean default false;
+alter table profiles add column if not exists emergency_contact text;
+alter table profiles add column if not exists emergency_phone text;
+alter table profiles add column if not exists guardian_name text;
+alter table profiles add column if not exists guardian_phone text;
+alter table profiles add column if not exists consent_status text default 'none';
+alter table profiles add column if not exists skills text[] default '{}';
+alter table profiles add column if not exists verified boolean default false;
+alter table profiles add column if not exists suspended boolean default false;
+
+alter table gigs add column if not exists featured boolean default false;
+alter table gigs add column if not exists mode text default 'physical';
+alter table gigs add column if not exists start_time text;
+alter table gigs add column if not exists end_time text;
+alter table gigs add column if not exists review_status text default 'approved';
+alter table gigs add column if not exists review_note text;
+
+alter table applications add column if not exists pay_status text default 'unpaid';
+alter table applications add column if not exists pay_method text;
+alter table applications add column if not exists pay_ref text;
+alter table applications add column if not exists paid_at timestamptz;
+alter table applications add column if not exists pay_proof_path text;
+alter table applications add column if not exists fee_paid boolean default false;
+alter table applications add column if not exists endorsed text[] default '{}';
+alter table applications add column if not exists checked_in timestamptz;
+alter table applications add column if not exists checked_out timestamptz;
+alter table applications add column if not exists employer_rating int;
+alter table applications add column if not exists employer_review text;
+alter table applications add column if not exists no_show boolean default false;
 
 do $$ begin
   alter table gigs add constraint min_rate check (rate >= 65) not valid;
 exception when duplicate_object then null;
 end $$;
 
-grant update (payout_method, share_passport, email_notifs) on profiles to authenticated;
+-- 3. Security Helper Functions
+create or replace function is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from profiles where id = auth.uid() and role = 'admin'
+  )
+$$;
 
--- 2. Private Meeting Details (visible only to employer, admins, and accepted students)
-create table if not exists gig_private (
-  gig_id bigint primary key references gigs on delete cascade,
-  address text,
-  contact_person text,
-  contact_number text,
-  instructions text
-);
+create or replace function owns_gig(gid bigint) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from gigs where id = gid and employer_id = auth.uid()
+  )
+$$;
+
+-- 4. Auto-Create Profile When a User Signs Up
+create or replace function handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  r text := coalesce(new.raw_user_meta_data->>'role', 'student');
+  av text := 'on';
+  bd date := null;
+  nm text := coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), nullif(trim(new.raw_user_meta_data->>'name'), ''), split_part(coalesce(new.email, 'Gigler'), '@', 1));
+begin
+  if r not in ('student', 'employer') then r := 'student'; end if;
+  begin
+    bd := nullif(new.raw_user_meta_data->>'birthdate', '')::date;
+  exception when others then
+    bd := null;
+  end;
+  select v into av from app_config where k = 'auto_verify' limit 1;
+
+  insert into profiles (
+    id, role, full_name, business_name, birthdate, municipality, school, phone,
+    emergency_contact, emergency_phone, guardian_name, guardian_phone,
+    consent_status, verified
+  ) values (
+    new.id,
+    r,
+    nm,
+    nullif(new.raw_user_meta_data->>'business_name', ''),
+    bd,
+    nullif(new.raw_user_meta_data->>'municipality', ''),
+    nullif(new.raw_user_meta_data->>'school', ''),
+    nullif(new.raw_user_meta_data->>'phone', ''),
+    nullif(new.raw_user_meta_data->>'emergency_contact', ''),
+    nullif(new.raw_user_meta_data->>'emergency_phone', ''),
+    nullif(new.raw_user_meta_data->>'guardian_name', ''),
+    nullif(new.raw_user_meta_data->>'guardian_phone', ''),
+    case
+      when r = 'student' and bd is not null and date_part('year', age(bd)) < 18 then 'pending'
+      when r = 'student' then 'verified'
+      else 'none'
+    end,
+    case when r = 'employer' and coalesce(av, 'on') = 'on' then true else false end
+  )
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function handle_new_user();
+
+-- 5. Enable Row-Level Security & Policies
+alter table profiles enable row level security;
+alter table gigs enable row level security;
 alter table gig_private enable row level security;
+alter table applications enable row level security;
+alter table messages enable row level security;
+alter table notifications enable row level security;
+alter table reports enable row level security;
+alter table consent_requests enable row level security;
+alter table announcements enable row level security;
+alter table feedback enable row level security;
+alter table app_config enable row level security;
+
+-- Profiles policies
+drop policy if exists p_sel on profiles;
+drop policy if exists p_upd on profiles;
+create policy p_sel on profiles for select using (id = auth.uid() or is_admin());
+create policy p_upd on profiles for update using (id = auth.uid() or is_admin()) with check (id = auth.uid() or is_admin());
+grant update (school, phone, municipality, emergency_contact, emergency_phone, payout_method, payout_name, payout_number, skills, share_passport, email_notifs, gig_alerts, business_name, full_name) on profiles to authenticated;
+
+-- Gigs policies
+drop policy if exists g_sel on gigs;
+drop policy if exists g_ins on gigs;
+drop policy if exists g_upd on gigs;
+drop policy if exists g_del on gigs;
+create policy g_sel on gigs for select using (true);
+create policy g_ins on gigs for insert with check (employer_id = auth.uid() or is_admin());
+create policy g_upd on gigs for update using (employer_id = auth.uid() or is_admin());
+create policy g_del on gigs for delete using (employer_id = auth.uid() or is_admin());
+
+-- Private gig details policies
 drop policy if exists gp_sel on gig_private;
 drop policy if exists gp_ins on gig_private;
 drop policy if exists gp_upd on gig_private;
@@ -60,61 +312,76 @@ create policy gp_sel on gig_private for select using (
       and a.status in ('Accepted', 'Completed')
   )
 );
-create policy gp_ins on gig_private for insert with check (owns_gig(gig_id));
-create policy gp_upd on gig_private for update using (owns_gig(gig_id));
+create policy gp_ins on gig_private for insert with check (owns_gig(gig_id) or is_admin());
+create policy gp_upd on gig_private for update using (owns_gig(gig_id) or is_admin());
 
--- 3. Announcements Banner & User Feedback Tables
-create table if not exists announcements (
-  id bigint generated always as identity primary key,
-  body text not null,
-  active boolean default true,
-  created_at timestamptz default now()
+-- Applications policies
+drop policy if exists a_sel on applications;
+drop policy if exists a_ins on applications;
+drop policy if exists a_upd on applications;
+create policy a_sel on applications for select using (
+  student_id = auth.uid() or owns_gig(gig_id) or is_admin()
 );
-alter table announcements enable row level security;
+create policy a_ins on applications for insert with check (student_id = auth.uid());
+create policy a_upd on applications for update using (
+  student_id = auth.uid() or owns_gig(gig_id) or is_admin()
+);
+
+-- Messages policies
+drop policy if exists m_sel on messages;
+drop policy if exists m_ins on messages;
+create policy m_sel on messages for select using (
+  student_id = auth.uid() or owns_gig(gig_id) or is_admin()
+);
+create policy m_ins on messages for insert with check (
+  sender_id = auth.uid() and (student_id = auth.uid() or owns_gig(gig_id))
+);
+
+-- Notifications policies
+drop policy if exists n_sel on notifications;
+drop policy if exists n_upd on notifications;
+create policy n_sel on notifications for select using (user_id = auth.uid() or is_admin());
+create policy n_upd on notifications for update using (user_id = auth.uid() or is_admin());
+
+-- Reports policies
+drop policy if exists r_sel on reports;
+drop policy if exists r_ins on reports;
+drop policy if exists r_upd on reports;
+create policy r_sel on reports for select using (reporter_id = auth.uid() or is_admin());
+create policy r_ins on reports for insert with check (reporter_id = auth.uid());
+create policy r_upd on reports for update using (is_admin());
+
+-- Consent requests policies
+drop policy if exists cr_sel on consent_requests;
+create policy cr_sel on consent_requests for select using (student_id = auth.uid() or is_admin());
+
+-- Announcements & Feedback & Config policies
 drop policy if exists ann_sel on announcements;
 drop policy if exists ann_adm on announcements;
 create policy ann_sel on announcements for select using (active or is_admin());
 create policy ann_adm on announcements for all using (is_admin()) with check (is_admin());
 
-create table if not exists feedback (
-  id bigint generated always as identity primary key,
-  name text not null,
-  email text not null,
-  topic text not null,
-  message text not null,
-  status text default 'New',
-  created_at timestamptz default now()
-);
-alter table feedback enable row level security;
 drop policy if exists fb_ins on feedback;
 drop policy if exists fb_adm on feedback;
 create policy fb_ins on feedback for insert with check (true);
 create policy fb_adm on feedback for all using (is_admin()) with check (is_admin());
 
--- 4. App Configuration (auto-verify toggle, etc.)
-create table if not exists app_config (
-  k text primary key,
-  v text
-);
-alter table app_config enable row level security;
 drop policy if exists cfg_adm on app_config;
 create policy cfg_adm on app_config for all using (is_admin()) with check (is_admin());
-insert into app_config (k, v) values ('auto_verify', 'on') on conflict (k) do nothing;
 
-create or replace function admin_get_config(k text) returns text
-language sql security definer set search_path = public as $$
-  select v from app_config where app_config.k = admin_get_config.k limit 1
-$$;
+-- 6. Storage Bucket for Guardian Consent Docs & Employer Permits
+insert into storage.buckets (id, name, public)
+values ('consent-docs', 'consent-docs', false)
+on conflict (id) do nothing;
 
-create or replace function admin_set_config(k text, v text) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  if not is_admin() then raise exception 'Admin only'; end if;
-  insert into app_config (k, v) values (k, v)
-  on conflict (k) do update set v = excluded.v;
-end $$;
+drop policy if exists cd_ins on storage.objects;
+drop policy if exists cd_sel on storage.objects;
+create policy cd_ins on storage.objects for insert
+  with check (bucket_id = 'consent-docs' and (auth.role() in ('authenticated', 'anon')));
+create policy cd_sel on storage.objects for select
+  using (bucket_id = 'consent-docs' and (is_admin() or auth.uid()::text = (storage.foldername(name))[1]));
 
--- 5. Guards & Triggers (gigs, slots, applications, notifications)
+-- 7. Guards & Triggers
 create or replace function gig_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -230,33 +497,55 @@ end $$;
 drop trigger if exists notify_app_t on applications;
 create trigger notify_app_t after insert or update on applications for each row execute function notify_app();
 
--- 6. Admin & Verification RPCs
-create or replace function admin_feature(g bigint, f boolean) returns void
-language sql security definer set search_path = public as $$
-  update gigs set featured = f where id = g and is_admin()
-$$;
+create or replace function notify_msg() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare g gigs; rec uuid; sn text;
+begin
+  select * into g from gigs where id = new.gig_id;
+  select full_name into sn from profiles where id = new.sender_id;
+  rec := case when new.sender_id = new.student_id then g.employer_id else new.student_id end;
+  insert into notifications (user_id, body)
+  values (rec, coalesce(sn, 'Someone') || ' sent a message about ' || g.title || '.');
+  return new;
+end $$;
+drop trigger if exists notify_msg_t on messages;
+create trigger notify_msg_t after insert on messages for each row execute function notify_msg();
 
-create or replace function admin_mark_fees(e uuid) returns void
-language sql security definer set search_path = public as $$
-  update applications set fee_paid = true
-  where status = 'Completed' and not coalesce(fee_paid, false) and is_admin()
-    and gig_id in (select id from gigs where employer_id = e)
-$$;
-
-create or replace function admin_gig_review(g bigint, s text, note text default null) returns void
-language sql security definer set search_path = public as $$
-  update gigs set review_status = s, review_note = note
-  where id = g and is_admin()
-$$;
-
-create or replace function submit_verification(p text) returns void
-language sql security definer set search_path = public as $$
-  update profiles set verification_path = p
-  where id = auth.uid() and role = 'employer'
-$$;
-
--- 7. Views (student_public & opt-in passport_public)
+-- 8. Views (public employer directory, stats, student cards, reviews & opt-in Passport)
+drop view if exists passport_public;
 drop view if exists student_public;
+drop view if exists student_stats;
+drop view if exists employer_public;
+drop view if exists employer_reviews;
+drop view if exists student_reviews;
+
+create view employer_public as
+  select
+    p.id,
+    coalesce(p.business_name, p.full_name) as name,
+    p.municipality,
+    p.verified,
+    p.suspended,
+    (
+      select avg(a.employer_rating)::numeric(3, 2)
+      from applications a
+      join gigs g on g.id = a.gig_id
+      where g.employer_id = p.id and a.employer_rating is not null
+    ) as rating
+  from profiles p
+  where p.role = 'employer';
+grant select on employer_public to anon, authenticated;
+
+create view student_stats as
+  select
+    a.student_id,
+    count(*) filter (where a.status = 'Completed') as done,
+    avg((coalesce(a.rating_quality, 0) + coalesce(a.rating_punctuality, 0) + coalesce(a.rating_attitude, 0)) / 3.0)
+      filter (where a.status = 'Completed' and a.rating_quality is not null)::numeric(3, 2) as avg_rating,
+    count(*) filter (where coalesce(a.no_show, false)) as no_shows
+  from applications a
+  group by a.student_id;
+
 create view student_public as
   select p.id, p.full_name, p.municipality, p.school, p.skills, p.consent_status,
     case when p.birthdate is null then null else date_part('year', age(p.birthdate))::int end as age,
@@ -274,7 +563,34 @@ create view student_public as
   );
 grant select on student_public to authenticated;
 
-drop view if exists passport_public;
+create view employer_reviews as
+  select
+    g.employer_id,
+    g.title,
+    coalesce(s.full_name, 'Gigler') as student,
+    a.employer_rating as rating,
+    a.employer_review as review,
+    a.created_at
+  from applications a
+  join gigs g on g.id = a.gig_id
+  left join profiles s on s.id = a.student_id
+  where a.employer_rating is not null;
+grant select on employer_reviews to anon, authenticated;
+
+create view student_reviews as
+  select
+    a.student_id,
+    g.title,
+    g.work_date,
+    coalesce(e.business_name, e.full_name, 'Employer') as employer,
+    round((coalesce(a.rating_quality, 0) + coalesce(a.rating_punctuality, 0) + coalesce(a.rating_attitude, 0)) / 3.0)::int as rating,
+    a.feedback
+  from applications a
+  join gigs g on g.id = a.gig_id
+  left join profiles e on e.id = g.employer_id
+  where a.status = 'Completed' and a.rating_quality is not null;
+grant select on student_reviews to authenticated;
+
 create view passport_public as
   select p.id, p.full_name, p.municipality, p.school, p.skills,
     (select count(*) from applications a where a.student_id = p.id and a.status = 'Completed') as done,
@@ -301,3 +617,226 @@ create view passport_public as
   from profiles p
   where p.role = 'student' and p.share_passport;
 grant select on passport_public to anon, authenticated;
+
+-- 9. Guardian Consent, Payout, Verification, Admin & Export RPCs
+create or replace function create_consent_request() returns text
+language plpgsql security definer set search_path = public as $$
+declare tok text;
+begin
+  if auth.uid() is null then raise exception 'Not logged in'; end if;
+  tok := encode(gen_random_bytes(16), 'hex');
+  insert into consent_requests (student_id, token, status) values (auth.uid(), tok, 'pending');
+  return tok;
+end $$;
+
+create or replace function consent_info(t text) returns json
+language sql security definer set search_path = public as $$
+  select json_build_object('status', c.status, 'student', coalesce(p.full_name, 'Gigler'))
+  from consent_requests c
+  join profiles p on p.id = c.student_id
+  where c.token = t
+  limit 1
+$$;
+grant execute on function consent_info(text) to anon, authenticated;
+
+create or replace function submit_guardian_consent(
+  t text, gname text, rel text, gphone text, gemail text, gaddr text, notes text, idp text, php text, sigp text
+) returns void
+language plpgsql security definer set search_path = public as $$
+declare sid uuid;
+begin
+  select student_id into sid from consent_requests where token = t and status = 'pending' limit 1;
+  if sid is null then raise exception 'Consent link is invalid or already used'; end if;
+  update consent_requests
+  set status = 'approved', guardian_name = gname, relationship = rel, guardian_phone = gphone,
+      guardian_email = gemail, guardian_address = gaddr, emergency_notes = notes,
+      id_path = idp, photo_path = php, signature_path = sigp, submitted_at = now()
+  where token = t;
+  update profiles
+  set consent_status = 'verified', guardian_name = gname, guardian_phone = gphone
+  where id = sid;
+end $$;
+grant execute on function submit_guardian_consent(text, text, text, text, text, text, text, text, text, text) to anon, authenticated;
+
+create or replace function emergency_info(s uuid) returns json
+language plpgsql security definer set search_path = public as $$
+declare ok boolean;
+begin
+  ok := is_admin() or s = auth.uid() or exists (
+    select 1 from applications a join gigs g on g.id = a.gig_id
+    where a.student_id = s and g.employer_id = auth.uid() and a.status in ('Accepted', 'Completed')
+  );
+  if not ok then return null; end if;
+  return (
+    select json_build_object(
+      'student', p.full_name,
+      'age', case when p.birthdate is null then null else date_part('year', age(p.birthdate))::int end,
+      'guardian_name', p.guardian_name,
+      'guardian_phone', p.guardian_phone,
+      'emergency_contact', p.emergency_contact,
+      'emergency_phone', p.emergency_phone,
+      'notes', (select c.emergency_notes from consent_requests c where c.student_id = s and c.status = 'approved' order by c.id desc limit 1)
+    )
+    from profiles p where p.id = s
+  );
+end $$;
+
+create or replace function payout_info(s uuid) returns json
+language plpgsql security definer set search_path = public as $$
+declare ok boolean;
+begin
+  ok := is_admin() or s = auth.uid() or exists (
+    select 1 from applications a join gigs g on g.id = a.gig_id
+    where a.student_id = s and g.employer_id = auth.uid() and a.status in ('Accepted', 'Completed')
+  );
+  if not ok then return null; end if;
+  return (
+    select json_build_object('method', p.payout_method, 'name', p.payout_name, 'number', p.payout_number)
+    from profiles p where p.id = s
+  );
+end $$;
+
+create or replace function submit_verification(p text) returns void
+language sql security definer set search_path = public as $$
+  update profiles set verification_path = p where id = auth.uid() and role = 'employer'
+$$;
+
+create or replace function admin_get_config(k text) returns text
+language sql security definer set search_path = public as $$
+  select v from app_config where app_config.k = admin_get_config.k limit 1
+$$;
+
+create or replace function admin_set_config(k text, v text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  insert into app_config (k, v) values (k, v) on conflict (k) do update set v = excluded.v;
+end $$;
+
+create or replace function admin_verify(u uuid, v boolean) returns void
+language sql security definer set search_path = public as $$
+  update profiles set verified = v where id = u and is_admin()
+$$;
+
+create or replace function admin_suspend(u uuid, s boolean) returns void
+language sql security definer set search_path = public as $$
+  update profiles set suspended = s where id = u and is_admin()
+$$;
+
+create or replace function admin_consent_ok(i bigint) returns void
+language sql security definer set search_path = public as $$
+  update profiles set consent_status = 'verified'
+  where id = (select student_id from consent_requests where id = i) and is_admin()
+$$;
+
+create or replace function admin_revoke_consent(u uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  update profiles set consent_status = 'revoked' where id = u;
+  update consent_requests set revoked = true where student_id = u;
+end $$;
+
+create or replace function admin_feature(g bigint, f boolean) returns void
+language sql security definer set search_path = public as $$
+  update gigs set featured = f where id = g and is_admin()
+$$;
+
+create or replace function admin_mark_fees(e uuid) returns void
+language sql security definer set search_path = public as $$
+  update applications set fee_paid = true
+  where status = 'Completed' and not coalesce(fee_paid, false) and is_admin()
+    and gig_id in (select id from gigs where employer_id = e)
+$$;
+
+create or replace function admin_gig_review(g bigint, s text, note text default null) returns void
+language sql security definer set search_path = public as $$
+  update gigs set review_status = s, review_note = note where id = g and is_admin()
+$$;
+
+create or replace function export_data(p_kind text, p_key text) returns json
+language plpgsql security definer set search_path = public as $$
+declare expected text;
+begin
+  select v into expected from app_config where k = 'export_key' limit 1;
+  if expected is null or expected = '' or p_key <> expected then
+    raise exception 'Invalid export key';
+  end if;
+  if p_kind = 'gigs' then
+    return (select coalesce(json_agg(g), '[]'::json) from gigs g);
+  elsif p_kind = 'applications' then
+    return (select coalesce(json_agg(a), '[]'::json) from applications a);
+  elsif p_kind = 'fees' then
+    return (select coalesce(json_agg(row_to_json(t)), '[]'::json) from (
+      select a.id, g.title, g.work_date, e.business_name, a.fee_paid
+      from applications a join gigs g on g.id = a.gig_id join profiles e on e.id = g.employer_id
+      where a.status = 'Completed'
+    ) t);
+  elsif p_kind = 'users' then
+    return (select coalesce(json_agg(row_to_json(t)), '[]'::json) from (
+      select id, role, full_name, business_name, municipality, verified, consent_status, created_at from profiles
+    ) t);
+  end if;
+  return '[]'::json;
+end $$;
+grant execute on function export_data(text, text) to anon, authenticated;
+
+create or replace function complete_oauth_profile(
+  p_role text,
+  p_municipality text,
+  p_birthdate date default null,
+  p_school text default null,
+  p_phone text default null,
+  p_emergency_contact text default null,
+  p_emergency_phone text default null,
+  p_business_name text default null
+) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  cur_role text;
+  av text := 'on';
+  has_activity boolean := false;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if p_role not in ('student', 'employer') then raise exception 'Invalid role'; end if;
+
+  select role into cur_role from profiles where id = uid;
+  select (
+    exists (select 1 from applications where student_id = uid)
+    or exists (select 1 from gigs where employer_id = uid)
+  ) into has_activity;
+
+  if has_activity and cur_role is not null and cur_role <> p_role then
+    raise exception 'Cannot change role after posting or applying';
+  end if;
+
+  if p_role = 'student' then
+    if p_birthdate is null then raise exception 'Birthdate is required'; end if;
+    if date_part('year', age(p_birthdate)) < 15 then raise exception 'Giglet is for ages 15 and up'; end if;
+  end if;
+
+  select v into av from app_config where k = 'auto_verify' limit 1;
+
+  update profiles set
+    role = p_role,
+    municipality = nullif(trim(p_municipality), ''),
+    birthdate = case when p_role = 'student' then coalesce(birthdate, p_birthdate) else null end,
+    school = case when p_role = 'student' then coalesce(nullif(trim(p_school), ''), school) else school end,
+    phone = coalesce(nullif(trim(p_phone), ''), phone),
+    emergency_contact = case when p_role = 'student' then coalesce(nullif(trim(p_emergency_contact), ''), emergency_contact) else emergency_contact end,
+    emergency_phone = case when p_role = 'student' then coalesce(nullif(trim(p_emergency_phone), ''), emergency_phone) else emergency_phone end,
+    business_name = case when p_role = 'employer' then coalesce(nullif(trim(p_business_name), ''), business_name) else business_name end,
+    consent_status = case
+      when p_role = 'student' and date_part('year', age(coalesce(birthdate, p_birthdate))) < 18 then
+        case when consent_status = 'verified' then 'verified' else 'pending' end
+      when p_role = 'student' then 'verified'
+      else 'none'
+    end,
+    verified = case
+      when p_role = 'employer' and coalesce(av, 'on') = 'on' then true
+      else verified
+    end
+  where id = uid;
+end $$;
+grant execute on function complete_oauth_profile(text, text, date, text, text, text, text, text) to authenticated;

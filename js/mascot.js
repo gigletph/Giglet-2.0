@@ -149,14 +149,28 @@ export function heroScene() {
           <stop offset="55%" stop-color="#2E7047"/>
           <stop offset="100%" stop-color="#489962"/>
         </linearGradient>
+        <linearGradient id="hs-night-bg" x1="0" y1="0" x2="0.4" y2="1">
+          <stop offset="0%" stop-color="#0A1B26"/>
+          <stop offset="55%" stop-color="#11322B"/>
+          <stop offset="100%" stop-color="#194B3A"/>
+        </linearGradient>
         <radialGradient id="hs-glow" cx="50%" cy="46%" r="54%">
           <stop offset="0%" stop-color="#FFF0A8" stop-opacity="0.42"/>
           <stop offset="55%" stop-color="#87EC72" stop-opacity="0.16"/>
           <stop offset="100%" stop-color="#215334" stop-opacity="0"/>
         </radialGradient>
+        <radialGradient id="hs-night-glow" cx="50%" cy="48%" r="54%">
+          <stop offset="0%" stop-color="#9CEB9A" stop-opacity="0.24"/>
+          <stop offset="60%" stop-color="#2F8F6E" stop-opacity="0.12"/>
+          <stop offset="100%" stop-color="#0A1B26" stop-opacity="0"/>
+        </radialGradient>
         <linearGradient id="hs-water" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#37B5C8" stop-opacity="0.72"/>
-          <stop offset="100%" stop-color="#196A8A" stop-opacity="0.92"/>
+          <stop offset="0%" stop-color="#37B5C8" stop-opacity="0.78"/>
+          <stop offset="100%" stop-color="#196A8A" stop-opacity="0.94"/>
+        </linearGradient>
+        <linearGradient id="hs-night-water" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#195C78" stop-opacity="0.88"/>
+          <stop offset="100%" stop-color="#0A2B3F" stop-opacity="0.96"/>
         </linearGradient>
         <linearGradient id="hs-pad" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#9EF34E"/>
@@ -167,6 +181,15 @@ export function heroScene() {
           <stop offset="0%" stop-color="#FFE680"/>
           <stop offset="100%" stop-color="#F7A724"/>
         </linearGradient>
+        <linearGradient id="hs-moon" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#FFFBE0"/>
+          <stop offset="100%" stop-color="#F6C453"/>
+        </linearGradient>
+        <radialGradient id="hs-firefly-glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#FFF59D" stop-opacity="1"/>
+          <stop offset="45%" stop-color="#D9FF70" stop-opacity="0.6"/>
+          <stop offset="100%" stop-color="#A3F046" stop-opacity="0"/>
+        </radialGradient>
         <radialGradient id="hs-lid-orb" cx="40%" cy="30%" r="70%">
           <stop offset="0%" stop-color="#C6FD6C"/>
           <stop offset="60%" stop-color="#7AD62E"/>
@@ -176,36 +199,79 @@ export function heroScene() {
       </defs>
 
       <g clip-path="url(#sc)">
-        <!-- Vibrant Emerald Studio Stage -->
-        <rect width="420" height="380" fill="url(#hs-bg)"/>
-        <!-- Subtle architectural grid dots -->
-        <g fill="#FFFFFF" opacity="0.09">
-          ${[44, 88, 132, 176, 220, 264, 308, 352, 396]
-            .map((x) => [36, 76, 116, 156, 196].map((y) => `<circle cx="${x}" cy="${y}" r="1.8"/>`).join(""))
-            .join("")}
-        </g>
-        <!-- Radial stage halo -->
-        <circle cx="210" cy="185" r="195" fill="url(#hs-glow)"/>
+        <!-- Day Sky (Light Mode) -->
+        <g class="hero-day-only">
+          <rect width="420" height="380" fill="url(#hs-bg)"/>
+          <g fill="#FFFFFF" opacity="0.09">
+            ${[44, 88, 132, 176, 220, 264, 308, 352, 396]
+              .map((x) => [36, 76, 116, 156, 196].map((y) => `<circle cx="${x}" cy="${y}" r="1.8"/>`).join(""))
+              .join("")}
+          </g>
+          <circle cx="210" cy="185" r="195" fill="url(#hs-glow)"/>
 
-        <!-- Floating Geometric Sun Accent -->
-        <g class="hero-sun">
-          <circle cx="348" cy="70" r="28" fill="url(#hs-sun)" stroke="#152C14" stroke-width="2.5"/>
-          <circle cx="341" cy="63" r="10" fill="#FFF7C2" opacity="0.55"/>
+          <!-- Floating Daytime Sun -->
+          <g class="hero-sun">
+            <circle cx="348" cy="70" r="38" fill="#FFE680" opacity="0.16"/>
+            <circle cx="348" cy="70" r="28" fill="url(#hs-sun)" stroke="#152C14" stroke-width="2.5"/>
+            <circle cx="341" cy="63" r="10" fill="#FFF7C2" opacity="0.55"/>
+          </g>
+
+          <!-- Soft Daytime Clouds -->
+          <g class="hero-cloud" opacity="0.24">
+            <rect x="34" y="96" width="84" height="24" rx="12" fill="#FFFFFF"/>
+            <circle cx="62" cy="96" r="15" fill="#FFFFFF"/>
+            <circle cx="88" cy="92" r="19" fill="#FFFFFF"/>
+          </g>
+          <g class="hero-cloud c2" opacity="0.18">
+            <rect x="242" y="54" width="66" height="18" rx="9" fill="#FFFFFF"/>
+            <circle cx="266" cy="54" r="12" fill="#FFFFFF"/>
+          </g>
+
+          <!-- Cute Fluttering Butterfly (Light Mode) -->
+          <g class="hero-butterfly" transform="translate(86 154)">
+            <g class="hero-bf-wings">
+              <ellipse cx="-8" cy="-5" rx="9" ry="7" fill="#FFB347" stroke="#152C14" stroke-width="1.8" transform="rotate(-22 -8 -5)"/>
+              <ellipse cx="8" cy="-5" rx="9" ry="7" fill="#FFB347" stroke="#152C14" stroke-width="1.8" transform="rotate(22 8 -5)"/>
+              <ellipse cx="-6" cy="4" rx="6" ry="5" fill="#FF7F70" stroke="#152C14" stroke-width="1.6"/>
+              <ellipse cx="6" cy="4" rx="6" ry="5" fill="#FF7F70" stroke="#152C14" stroke-width="1.6"/>
+            </g>
+            <rect x="-1.6" y="-7" width="3.2" height="15" rx="1.6" fill="#152C14"/>
+            <path d="M-1 -7 Q-5 -13 -7 -12 M1 -7 Q5 -13 7 -12" stroke="#152C14" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+          </g>
         </g>
 
-        <!-- Soft Studio Clouds -->
-        <g class="hero-cloud" opacity="0.22">
-          <rect x="34" y="96" width="84" height="24" rx="12" fill="#FFFFFF"/>
-          <circle cx="62" cy="96" r="15" fill="#FFFFFF"/>
-          <circle cx="88" cy="92" r="19" fill="#FFFFFF"/>
-        </g>
-        <g class="hero-cloud c2" opacity="0.16">
-          <rect x="242" y="54" width="66" height="18" rx="9" fill="#FFFFFF"/>
-          <circle cx="266" cy="54" r="12" fill="#FFFFFF"/>
+        <!-- Night Sky (Dark Mode: Moon + Twinkling Stars + Glowing Fireflies) -->
+        <g class="hero-night-only">
+          <rect width="420" height="380" fill="url(#hs-night-bg)"/>
+          <circle cx="210" cy="185" r="195" fill="url(#hs-night-glow)"/>
+
+          <!-- Twinkling Night Stars -->
+          <g fill="#FFF4B8">
+            <path class="hero-star" d="M62 66 l3 -8 3 8 8 3 -8 3 -3 8 -3 -8 -8 -3z"/>
+            <path class="hero-star s2" d="M168 48 l2.5 -6 2.5 6 6 2.5 -6 2.5 -2.5 6 -2.5 -6 -6 -2.5z"/>
+            <path class="hero-star s3" d="M276 82 l2.5 -6 2.5 6 6 2.5 -6 2.5 -2.5 6 -2.5 -6 -6 -2.5z"/>
+            <circle class="hero-star s2" cx="114" cy="112" r="2.2" opacity="0.8"/>
+            <circle class="hero-star" cx="222" cy="70" r="2" opacity="0.75"/>
+            <circle class="hero-star s3" cx="386" cy="136" r="2.2" opacity="0.8"/>
+            <circle class="hero-star" cx="44" cy="138" r="1.8" opacity="0.65"/>
+          </g>
+
+          <!-- Crescent Moon -->
+          <g class="hero-moon">
+            <circle cx="348" cy="70" r="40" fill="#FFE680" opacity="0.14"/>
+            <path d="M356 44 A26 26 0 1 0 374 86 A21 21 0 1 1 356 44 Z" fill="url(#hs-moon)" stroke="#152C14" stroke-width="2.2" stroke-linejoin="round"/>
+          </g>
+
+          <!-- Subtle Night Clouds -->
+          <g class="hero-cloud" opacity="0.1">
+            <rect x="38" y="98" width="82" height="22" rx="11" fill="#C7EBFF"/>
+            <circle cx="68" cy="96" r="14" fill="#C7EBFF"/>
+          </g>
         </g>
 
-        <!-- Tactile Water Pool Base -->
-        <path d="M-10 250 Q210 226 430 250 L430 390 L-10 390 Z" fill="url(#hs-water)" stroke="#152C14" stroke-width="2.5"/>
+        <!-- Tactile Water Pool Base (Day & Night) -->
+        <path class="hero-day-only" d="M-10 250 Q210 226 430 250 L430 390 L-10 390 Z" fill="url(#hs-water)" stroke="#152C14" stroke-width="2.5"/>
+        <path class="hero-night-only" d="M-10 250 Q210 226 430 250 L430 390 L-10 390 Z" fill="url(#hs-night-water)" stroke="#0A1A14" stroke-width="2.5"/>
         <ellipse class="hero-rip" cx="210" cy="300" rx="134" ry="38" fill="none" stroke="#9EEFFF" stroke-width="2.2" opacity="0.55"/>
         <ellipse class="hero-rip r2" cx="210" cy="300" rx="134" ry="38" fill="none" stroke="#9EEFFF" stroke-width="2.2" opacity="0.55"/>
 
@@ -225,8 +291,16 @@ export function heroScene() {
           <path d="M-10 6c-3-16 4-24 10-24s13 8 10 24z" fill="#FF85A1" stroke="#152C14" stroke-width="2"/>
         </g>
 
-        <!-- Sparkles around Gigi -->
-        <g class="hero-spark" fill="#F6C453">
+        <!-- Glowing Fireflies floating around the pond (Dark Mode) -->
+        <g class="hero-night-only">
+          <g class="hero-firefly f1"><circle cx="94" cy="214" r="14" fill="url(#hs-firefly-glow)"/><circle cx="94" cy="214" r="3.2" fill="#FFF9B0"/></g>
+          <g class="hero-firefly f2"><circle cx="332" cy="186" r="13" fill="url(#hs-firefly-glow)"/><circle cx="332" cy="186" r="3" fill="#FFF9B0"/></g>
+          <g class="hero-firefly f3"><circle cx="134" cy="146" r="11" fill="url(#hs-firefly-glow)"/><circle cx="134" cy="146" r="2.6" fill="#E3FF8C"/></g>
+          <g class="hero-firefly f4"><circle cx="304" cy="252" r="12" fill="url(#hs-firefly-glow)"/><circle cx="304" cy="252" r="2.8" fill="#FFF9B0"/></g>
+        </g>
+
+        <!-- Sparkles around Gigi (Light Mode) -->
+        <g class="hero-day-only hero-spark" fill="#F6C453">
           <path d="M108 158 l4 -10 4 10 10 4 -10 4 -4 10 -4 -10 -10 -4z"/>
           <path d="M318 142 l3 -7 3 7 7 3 -7 3 -3 7 -3 -7 -7 -3z"/>
         </g>
