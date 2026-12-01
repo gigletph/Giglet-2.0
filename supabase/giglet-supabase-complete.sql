@@ -163,6 +163,12 @@ create table if not exists app_config (
 insert into app_config (k, v) values ('auto_verify', 'on') on conflict (k) do nothing;
 
 -- 2. Upgrade Existing Tables Safely (adds any missing columns without touching data)
+alter table profiles add column if not exists full_name text default 'Gigler';
+alter table profiles add column if not exists business_name text;
+alter table profiles add column if not exists birthdate date;
+alter table profiles add column if not exists municipality text;
+alter table profiles add column if not exists school text;
+alter table profiles add column if not exists phone text;
 alter table profiles add column if not exists share_passport boolean default false;
 alter table profiles add column if not exists verification_path text;
 alter table profiles add column if not exists payout_method text;
@@ -211,6 +217,20 @@ language sql stable security definer set search_path = public as $$
     select 1 from profiles where id = auth.uid() and role = 'admin'
   )
 $$;
+
+do $$
+declare fn record;
+begin
+  for fn in
+    select p.oid::regprocedure as sig
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'owns_gig'
+      and pg_get_function_identity_arguments(p.oid) <> 'gid bigint'
+  loop
+    execute 'drop function if exists ' || fn.sig || ' cascade';
+  end loop;
+end $$;
 
 create or replace function owns_gig(gid bigint) returns boolean
 language sql stable security definer set search_path = public as $$
@@ -512,12 +532,12 @@ drop trigger if exists notify_msg_t on messages;
 create trigger notify_msg_t after insert on messages for each row execute function notify_msg();
 
 -- 8. Views (public employer directory, stats, student cards, reviews & opt-in Passport)
-drop view if exists passport_public;
-drop view if exists student_public;
-drop view if exists student_stats;
-drop view if exists employer_public;
-drop view if exists employer_reviews;
-drop view if exists student_reviews;
+drop view if exists passport_public cascade;
+drop view if exists student_public cascade;
+drop view if exists student_stats cascade;
+drop view if exists employer_public cascade;
+drop view if exists employer_reviews cascade;
+drop view if exists student_reviews cascade;
 
 create view employer_public as
   select
@@ -619,6 +639,39 @@ create view passport_public as
 grant select on passport_public to anon, authenticated;
 
 -- 9. Guardian Consent, Payout, Verification, Admin & Export RPCs
+-- Drop prior RPC versions first so changed return types or parameter names (42P13) never block upgrades
+do $$
+declare fn record;
+begin
+  for fn in
+    select p.oid::regprocedure as sig
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname = any (array[
+        'create_consent_request',
+        'consent_info',
+        'submit_guardian_consent',
+        'emergency_info',
+        'payout_info',
+        'submit_verification',
+        'admin_get_config',
+        'admin_set_config',
+        'admin_verify',
+        'admin_suspend',
+        'admin_consent_ok',
+        'admin_revoke_consent',
+        'admin_feature',
+        'admin_mark_fees',
+        'admin_gig_review',
+        'export_data',
+        'complete_oauth_profile'
+      ])
+  loop
+    execute 'drop function if exists ' || fn.sig || ' cascade';
+  end loop;
+end $$;
+
 create or replace function create_consent_request() returns text
 language plpgsql security definer set search_path = public as $$
 declare tok text;
