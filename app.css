@@ -1866,3 +1866,67 @@ details[open] summary { color: var(--forest-deep); }
   color: #192619;
   border-color: #D49514;
 }
+
+.stat.warn {
+  border-color: #D49514;
+  background: color-mix(in srgb, var(--sun) 12%, var(--card));
+}
+.payout-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 2px solid #D49514;
+  background: color-mix(in srgb, var(--sun) 14%, var(--card));
+}
+.payout-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+.payout-ch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 99px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border: 1.5px solid var(--bd);
+  background: var(--pale);
+  color: var(--ink);
+}
+.payout-ch-pill.active {
+  border-color: var(--forest);
+  background: color-mix(in srgb, var(--forest) 14%, var(--card));
+}
+.payout-amount-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--pale);
+  border: 2px solid var(--forest);
+  margin: 10px 0 12px;
+}
+.payout-amount-box b {
+  font: 800 1.65rem "Baloo 2", sans-serif;
+  color: var(--forest-deep);
+}
+.payout-guide {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1.5px dashed var(--bd);
+  background: var(--bg);
+  font-size: 0.86rem;
+  margin: 10px 0;
+}
+

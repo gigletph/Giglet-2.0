@@ -49,9 +49,11 @@ export function parseHoursFromText(hoursText) {
 
 export function computeEffectiveHours(gig) {
   if (!gig) return 0;
-  if (gig.stt && gig.ett) {
-    const s = parseTimeToken(gig.stt);
-    const e = parseTimeToken(gig.ett);
+  const stt = gig.stt || gig.start_time;
+  const ett = gig.ett || gig.end_time;
+  if (stt && ett) {
+    const s = parseTimeToken(stt);
+    const e = parseTimeToken(ett);
     if (s != null && e != null && e > s) {
       return Math.round(((e - s) / 60) * 100) / 100;
     }
@@ -308,3 +310,155 @@ export function inferNotificationTarget(note, context = {}) {
   if (matchedGig) return { type: "gig", id: matchedGig.id };
   return { type: "dash" };
 }
+
+export const PAYOUT_METHODS = [
+  {
+    id: "GCash",
+    label: "GCash",
+    short: "GCash",
+    icon: "💙",
+    kind: "ewallet",
+    needsAccount: true,
+    placeholder: "09XXXXXXXXX",
+    hint: "11-digit GCash mobile number (Express Send or QR Ph)",
+    steps: "Open GCash → Express Send (to GCash) or Transfer via QR Ph / InstaPay (to Maya/MariBank).",
+  },
+  {
+    id: "Maya (PayMaya)",
+    label: "Maya (PayMaya)",
+    short: "Maya",
+    icon: "💚",
+    kind: "ewallet",
+    needsAccount: true,
+    placeholder: "09XXXXXXXXX",
+    hint: "11-digit Maya / PayMaya mobile number",
+    steps: "Open Maya → Send Money (to Maya) or Bank Transfer / InstaPay (to GCash/MariBank).",
+  },
+  {
+    id: "MariBank",
+    label: "MariBank",
+    short: "MariBank",
+    icon: "🧡",
+    kind: "bank",
+    needsAccount: true,
+    placeholder: "11-digit account or 09XXXXXXXXX",
+    hint: "MariBank (SeaBank PH) account or registered mobile number — free InstaPay transfers",
+    steps: "Open MariBank → Transfer → Select GCash, Maya, or Bank via InstaPay (₱0 fee) and enter the exact amount.",
+  },
+  {
+    id: "Bank transfer",
+    label: "Bank transfer",
+    short: "Bank",
+    icon: "🏦",
+    kind: "bank",
+    needsAccount: true,
+    placeholder: "Account number (digits only)",
+    hint: "Any PH bank (BPI, BDO, LandBank, UnionBank, etc.) via InstaPay or PESONet",
+    steps: "Open your banking app → Transfer via InstaPay/PESONet → Enter the account details and exact amount.",
+  },
+  {
+    id: "Cash",
+    label: "Cash",
+    short: "Cash",
+    icon: "💵",
+    kind: "cash",
+    needsAccount: false,
+    placeholder: "Paid in person",
+    hint: "Hand cash directly at the gig meetup — both sides confirm inside Giglet",
+    steps: "Pay the exact cash amount directly at check-out, generate or enter a Cash Receipt Code, and both sides confirm.",
+  },
+];
+
+export function normalizePayoutMethod(method) {
+  const s = String(method || "").trim();
+  if (!s) return "";
+  const low = s.toLowerCase();
+  if (low === "gcash") return "GCash";
+  if (low === "maya" || low === "paymaya" || low === "maya (paymaya)") return "Maya (PayMaya)";
+  if (low === "maribank" || low === "seabank" || low === "mari bank") return "MariBank";
+  if (low.includes("bank")) return "Bank transfer";
+  if (low === "cash") return "Cash";
+  return s;
+}
+
+export function getPayoutMethodMeta(method) {
+  const norm = normalizePayoutMethod(method);
+  return PAYOUT_METHODS.find((m) => m.id === norm) || null;
+}
+
+export function isPayoutConfigured(profile) {
+  if (!profile) return false;
+  const norm = normalizePayoutMethod(profile.payout_method);
+  if (norm === "Cash") return true;
+  return !!(norm && String(profile.payout_number || "").trim().length >= 8);
+}
+
+export function computePayoutSummary(apps = [], gigLookup = {}) {
+  const list = Array.isArray(apps) ? apps : [];
+  const getGig = typeof gigLookup === "function" ? gigLookup : (id) => gigLookup?.[id] || null;
+  const byMethod = {};
+  PAYOUT_METHODS.forEach((m) => {
+    byMethod[m.id] = { count: 0, amount: 0 };
+  });
+
+  let completedCount = 0;
+  let confirmedCount = 0;
+  let awaitingConfirmCount = 0;
+  let unpaidCount = 0;
+  let upcomingCount = 0;
+  let confirmed = 0;
+  let awaitingConfirm = 0;
+  let unpaid = 0;
+  let upcoming = 0;
+
+  for (const a of list) {
+    if (!a) continue;
+    const g = getGig(a.gig_id);
+    const amount = g ? calculatePay(g) : 0;
+    if (a.status === "Accepted") {
+      upcomingCount += 1;
+      upcoming += amount;
+      continue;
+    }
+    if (a.status !== "Completed") continue;
+
+    completedCount += 1;
+    const ps = a.pay_status || "unpaid";
+    if (ps === "confirmed") {
+      confirmedCount += 1;
+      confirmed += amount;
+    } else if (ps === "paid") {
+      awaitingConfirmCount += 1;
+      awaitingConfirm += amount;
+    } else {
+      unpaidCount += 1;
+      unpaid += amount;
+    }
+
+    const mNorm = normalizePayoutMethod(a.pay_method);
+    if (mNorm && (ps === "paid" || ps === "confirmed")) {
+      if (!byMethod[mNorm]) byMethod[mNorm] = { count: 0, amount: 0 };
+      byMethod[mNorm].count += 1;
+      byMethod[mNorm].amount += amount;
+    }
+  }
+
+  const totalCompleted = confirmed + awaitingConfirm + unpaid;
+  return {
+    completedCount,
+    confirmedCount,
+    awaitingConfirmCount,
+    unpaidCount,
+    upcomingCount,
+    confirmed,
+    awaitingConfirm,
+    unpaid,
+    pendingTotal: unpaid + awaitingConfirm,
+    totalPaidOut: confirmed + awaitingConfirm,
+    totalCompleted,
+    upcoming,
+    avgPerGig: completedCount ? Math.round(totalCompleted / completedCount) : 0,
+    byMethod,
+  };
+}
+

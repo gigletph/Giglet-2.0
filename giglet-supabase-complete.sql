@@ -403,7 +403,13 @@ drop policy if exists cd_sel on storage.objects;
 create policy cd_ins on storage.objects for insert
   with check (bucket_id = 'consent-docs' and (auth.role() in ('authenticated', 'anon')));
 create policy cd_sel on storage.objects for select
-  using (bucket_id = 'consent-docs' and (is_admin() or auth.uid()::text = (storage.foldername(name))[1]));
+  using (
+    bucket_id = 'consent-docs' and (
+      is_admin()
+      or auth.uid()::text = (storage.foldername(name))[1]
+      or exists (select 1 from applications a where a.pay_proof_path = name and a.student_id = auth.uid())
+    )
+  );
 
 -- 7. Guards & Triggers
 create or replace function gig_guard() returns trigger
@@ -458,7 +464,7 @@ begin
        or new.endorsed is distinct from old.endorsed then
       raise exception 'Not allowed';
     end if;
-    if new.pay_status is distinct from old.pay_status and not (old.pay_status = 'paid' and new.pay_status = 'confirmed') then
+    if new.pay_status is distinct from old.pay_status and not (coalesce(old.pay_status, 'unpaid') = 'paid' and new.pay_status = 'confirmed') then
       raise exception 'You can only confirm a recorded payment';
     end if;
     if new.employer_rating is distinct from old.employer_rating and old.status <> 'Completed' then
@@ -478,7 +484,7 @@ begin
     if new.status not in ('Pending', 'Accepted', 'Rejected', 'Completed', 'Cancelled') then
       raise exception 'Bad status';
     end if;
-    if new.pay_status is distinct from old.pay_status and not (old.pay_status = 'unpaid' and new.pay_status = 'paid' and old.status = 'Completed') then
+    if new.pay_status is distinct from old.pay_status and not (coalesce(old.pay_status, 'unpaid') = 'unpaid' and new.pay_status = 'paid' and old.status = 'Completed') then
       raise exception 'Record payment after the gig is completed';
     end if;
   end if;

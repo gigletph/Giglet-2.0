@@ -6,9 +6,9 @@
   "description": "Giglet connects South Cotabato students with verified local businesses for short, flexible, one-day gigs.",
   "scripts": {
     "dev": "node server.js",
-    "build": "node --check server.js && node --check functions/api/gigi.js && node --check js/logic.js && node --check js/learn.js && node --check js/i18n.js && node --check js/mascot.js && node --check js/animations.js && node --check js/game.js && node --check js/app.js && node --test js/logic.test.js",
+    "build": "node --check server.js && node --check functions/api/gigi.js && node --check functions/api/payout-checkout.js && node --check js/logic.js && node --check js/learn.js && node --check js/i18n.js && node --check js/mascot.js && node --check js/animations.js && node --check js/game.js && node --check js/app.js && node --test js/logic.test.js",
     "start": "node server.js",
-    "lint": "node --check server.js && node --check functions/api/gigi.js && node --check js/logic.js && node --check js/learn.js && node --check js/i18n.js && node --check js/mascot.js && node --check js/animations.js && node --check js/game.js && node --check js/app.js"
+    "lint": "node --check server.js && node --check functions/api/gigi.js && node --check functions/api/payout-checkout.js && node --check js/logic.js && node --check js/learn.js && node --check js/i18n.js && node --check js/mascot.js && node --check js/animations.js && node --check js/game.js && node --check js/app.js"
   },
   "dependencies": {
     "express": "^4.21.2"

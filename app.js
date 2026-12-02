@@ -16,6 +16,11 @@ import {
   generateCheckInCode,
   matchGigiGigs,
   inferNotificationTarget,
+  PAYOUT_METHODS,
+  normalizePayoutMethod,
+  getPayoutMethodMeta,
+  isPayoutConfigured,
+  computePayoutSummary,
 } from "./logic.js";
 import { LANGUAGES, getTX } from "./i18n.js";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
@@ -41,7 +46,7 @@ const SK = [
   "Proactive", "Good communicator", "Punctual", "Honest", "Hardworking",
   "Team player", "Tech-savvy", "Customer service", "Cash handling", "Creative",
 ];
-const PAYM = ["GCash", "Maya", "Cash", "Bank transfer"];
+const PAYM = PAYOUT_METHODS.map((m) => m.id);
 const ICOL = ["", "g", "p", "t"];
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
@@ -268,7 +273,7 @@ const tdy = () => {
 const route = () => {
   const h = location.hash.slice(1);
   if (!h || h.startsWith("access_token=") || h.startsWith("error=") || h.startsWith("type=")) return "home";
-  return h;
+  return h.split("?")[0];
 };
 const go = (r) => {
   if (location.hash.slice(1) === r) {
@@ -560,16 +565,30 @@ async function act(p, ok) {
   }
 }
 
-async function refreshLive() {
-  if (!S.user) return;
+async function refreshLive(includeApps = false) {
+  if (!S.user) return false;
+  let changed = false;
   try {
-    const [ms, nt] = await Promise.all([
+    const reqs = [
       sb.from("messages").select("*").order("created_at"),
       sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(40),
-    ]);
-    if (ms.data) S.msgs = ms.data;
-    if (nt.data) S.notes = nt.data;
+    ];
+    if (includeApps) {
+      reqs.push(sb.from("applications").select("*").order("created_at", { ascending: false }));
+    }
+    const [ms, nt, ap] = await Promise.all(reqs);
+    if (ms?.data) S.msgs = ms.data;
+    if (nt?.data) S.notes = nt.data;
+    if (includeApps && ap?.data) {
+      const prevSig = S.apps.map((a) => `${a.id}:${a.status}:${a.pay_status}:${a.pay_method || ""}:${a.pay_ref || ""}`).join("|");
+      const nextSig = ap.data.map((a) => `${a.id}:${a.status}:${a.pay_status}:${a.pay_method || ""}:${a.pay_ref || ""}`).join("|");
+      if (prevSig !== nextSig) {
+        S.apps = ap.data;
+        changed = true;
+      }
+    }
   } catch {}
+  return changed;
 }
 
 /* ---------- Chrome: Role-Specific Navigation & Footer ---------- */
@@ -1292,10 +1311,10 @@ const views = {
     const t = TB.s;
     const ms = mine();
     const d = dn();
-    const sum = (f) => d.filter(f).reduce((x, a) => x + amt(a), 0);
-    const conf = sum((a) => pst(a) === "confirmed");
-    const wait = sum((a) => pst(a) === "paid");
-    const owed = sum((a) => pst(a) === "unpaid");
+    const pSum = computePayoutSummary(mine(), gg);
+    const conf = pSum.confirmed;
+    const wait = pSum.awaitingConfirm;
+    const owed = pSum.unpaid;
     const upc = ms.filter((a) => a.status === "Accepted");
     const lvl = d.length < 1 ? "Tadpole 🌱" : d.length < 5 ? "Tree Frog 🐸" : d.length < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
     const prefs = getPrefs();
@@ -1321,7 +1340,7 @@ const views = {
       const chk = [
         ["Add 3 or more skills", (S.p?.skills || []).length >= 3, "profile()", "Add skills"],
         ["Add an emergency contact", !!S.p?.emergency_contact, "profile()", "Add"],
-        ["Save a payout account", !!S.p?.payout_number, "profile()", "Add"],
+        ["Save a payout method (GCash/Maya/MariBank/Cash)", isPayoutConfigured(S.p), "TB.s='e';render()", "Set up"],
         ["Guardian consent approved", ageOf(S.p?.birthdate) >= 18 || S.p?.consent_status === "verified", S.p?.birthdate ? "profile()" : "setupModal()", S.p?.birthdate ? "Open" : "Add DOB"],
         ["Apply to your first gig", ms.length > 0, "go('gigs')", "Browse gigs"],
         ["Complete your first gig", d.length > 0, "go('gigs')", "Find a gig"],
@@ -1345,11 +1364,12 @@ const views = {
         </div>
 
         <div class="g4" style="margin-top:16px">
-          <div class="card stat">Confirmed earnings<b>₱${conf}</b></div>
-          <div class="card stat">Awaiting payment<b>₱${owed + wait}</b></div>
-          <div class="card stat">Upcoming pay<b>₱${upc.reduce((x, a) => x + amt(a), 0)}</b></div>
-          <div class="card stat">Gig XP<b>${xp}</b></div>
+          <div class="card stat">Confirmed received<b>₱${conf}</b><span class="note">${pSum.confirmedCount} confirmed</span></div>
+          <div class="card stat ${wait > 0 ? "warn" : ""}">Paid · confirm<b>₱${wait}</b><span class="note">${wait > 0 ? "Tap Earnings to confirm!" : "Awaiting confirmation"}</span></div>
+          <div class="card stat">Unpaid · pending<b>₱${owed}</b><span class="note">${pSum.unpaidCount} completed unpaid</span></div>
+          <div class="card stat">Upcoming pay<b>₱${pSum.upcoming}</b><span class="note">${pSum.upcomingCount} accepted · ⚡ ${xp} XP</span></div>
         </div>
+        ${wait > 0 ? `<div class="payout-banner"><div><b>💸 ₱${wait} sent by your employer!</b><div class="note">Check your ${esc(normalizePayoutMethod(S.p?.payout_method) || "wallet / cash")} and confirm receipt to update your Confirmed Earnings counter.</div></div><button class="btn sm sun" onclick="TB.s='e';render()">Confirm Payout →</button></div>` : ""}
 
         <div class="grid">
           <div class="card"><h3>Earnings, last 6 weeks</h3>${spark(wkEarn(d))}</div>
@@ -1464,33 +1484,55 @@ const views = {
     }
 
     if (t === "e") {
-      const avgGig = d.length ? Math.round(d.reduce((x, a) => x + amt(a), 0) / d.length) : 0;
+      const avgGig = pSum.avgPerGig;
       const bestWk = Math.max(...wkEarn(d), 0);
+      const curPM = normalizePayoutMethod(S.p?.payout_method);
+      const pmMeta = getPayoutMethodMeta(curPM);
       b = `<div class="g4">
-        <div class="card stat">Confirmed<b>₱${conf}</b></div>
-        <div class="card stat">Paid, please confirm<b>₱${wait}</b></div>
-        <div class="card stat">Avg per gig<b>₱${avgGig}</b></div>
-        <div class="card stat">Best week<b>₱${bestWk}</b></div>
+        <div class="card stat">Confirmed received<b>₱${conf}</b><span class="note">${pSum.confirmedCount} gig(s)</span></div>
+        <div class="card stat ${wait > 0 ? "warn" : ""}">Paid · tap confirm<b>₱${wait}</b><span class="note">${pSum.awaitingConfirmCount} awaiting you</span></div>
+        <div class="card stat">Unpaid · employer<b>₱${owed}</b><span class="note">${pSum.unpaidCount} pending transfer</span></div>
+        <div class="card stat">Total completed<b>₱${pSum.totalCompleted}</b><span class="note">Avg ₱${avgGig} · Best wk ₱${bestWk}</span></div>
       </div>
-      <div class="card">
-        <h3>💸 Payout preference</h3>
-        <select onchange="act(sb.from('profiles').update({payout_method:this.value}).eq('id','${S.user.id}'),'Saved')">
-          ${["", "GCash", "Maya", "Cash", "Bank transfer"].map((o) => `<option value="${o}" ${S.p?.payout_method === o ? "selected" : ""}>${o || "Choose…"}</option>`).join("")}
-        </select>
-        <p class="note">Employers pay you directly. Save your GCash, Maya, or bank details so accepted employers can pay you: <a href="#" onclick="profile();return false">Edit payout account</a>.</p>
-        <button class="btn sm sun" onclick="calc()">Pay calculator</button>
+      <div class="payout-channels">
+        ${PAYOUT_METHODS.map((m) => {
+          const st = pSum.byMethod[m.id] || { count: 0, amount: 0 };
+          return `<span class="payout-ch-pill ${curPM === m.id ? "active" : ""}">${m.icon} ${m.short}: <b>₱${st.amount}</b> (${st.count})</span>`;
+        }).join("")}
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h3>💸 My Payout Account (GCash · Maya · MariBank · Cash)</h3>
+        <p class="note">Employers pay 100% directly with ₱0 fees via <b>GCash</b>, <b>Maya (PayMaya)</b>, <b>MariBank</b> (free InstaPay), <b>Bank transfer</b>, or <b>Cash</b>. Your details stay hidden until an employer needs to pay you.</p>
+        <form onsubmit="svEarnPayout(event)">
+          <label>Preferred channel</label>
+          <select name="payout_method" id="earn-pm" onchange="onPayMethodUi(this.value,'earn')">
+            <option value="">Choose channel…</option>
+            ${PAYOUT_METHODS.map((m) => `<option value="${m.id}" ${curPM === m.id ? "selected" : ""}>${m.icon} ${m.label}</option>`).join("")}
+          </select>
+          <p class="note" id="earn-pm-hint" style="margin:6px 0">${pmMeta ? pmMeta.hint : "Pick how you want employers to send your earnings."}</p>
+          <div id="earn-pm-fields" style="display:${curPM === "Cash" ? "none" : "block"}">
+            <label>Account name (must match your wallet/bank)</label>
+            <input name="payout_name" value="${esc(S.p?.payout_name || myName())}" placeholder="e.g. Maria Santos">
+            <label>Mobile / Account number</label>
+            <input name="payout_number" id="earn-pm-num" value="${esc(S.p?.payout_number || "")}" inputmode="numeric" maxlength="20" placeholder="${esc(pmMeta?.placeholder || "09XXXXXXXXX")}" oninput="this.value=this.value.replace(/\\D/g,'')">
+          </div>
+          <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+            <button class="btn sm sun" type="submit">💾 Save payout account</button>
+            <button class="btn sm alt" type="button" onclick="calc()">🧮 Pay calculator</button>
+          </p>
+        </form>
       </div>
       <div class="card" style="margin-top:16px">
-        <h3>Earnings history</h3>
+        <h3>Earnings & Payout History (${d.length})</h3>
         ${d
           .map((a) => {
             const g = gg(a.gig_id);
             return g
-              ? `<div class="row"><span><b>${esc(g.t)}</b> · ${fmt(g.d)}<br><span class="note">${esc(en(g))}${a.pay_method ? " · " + esc(a.pay_method) : ""}${a.pay_ref ? " · ref " + esc(a.pay_ref) : ""}</span></span><span><b>₱${P(g)}</b> ${payChip(a)}${pst(a) === "paid" ? ` <button class="btn sm sun" onclick="confPay(${a.id})">Confirm</button>` : ""}</span></div>`
+              ? `<div class="row"><span><b>${esc(g.t)}</b> · ${fmt(g.d)}<br><span class="note">${esc(en(g))}${a.pay_method ? " · " + esc(normalizePayoutMethod(a.pay_method)) : ""}${a.pay_ref ? " · ref " + esc(a.pay_ref) : ""}</span></span><span><b>₱${P(g)}</b> ${payChip(a)}${pst(a) === "paid" ? ` <button class="btn sm sun" onclick="confPay(${a.id})">✔ Confirm Received</button>` : ""}${pst(a) === "unpaid" ? ` <button class="btn sm alt" onclick="chat('${g.id}|${S.user.id}')">💬 Remind</button>` : ""}</span></div>`
               : "";
           })
-          .join("") || '<p class="note">No completed gigs yet.</p>'}
-        <p><button class="btn sm alt" onclick="expEarnings()">⬇ Download CSV</button></p>
+          .join("") || '<p class="note">No completed gigs yet. Once an employer marks your gig Completed, it appears here with live payout tracking.</p>'}
+        <p style="margin-top:10px"><button class="btn sm alt" onclick="expEarnings()">⬇ Download CSV</button></p>
       </div>`;
     }
 
@@ -1698,15 +1740,28 @@ const views = {
       </div>`;
     }
     if (t === "y") {
-      b = `<div class="card"><h3>Payments to Giglers</h3><p class="note">Pay each Gigler directly (cash, GCash, Maya, or bank), then record it here so they can confirm.</p>
+      const ep = computePayoutSummary(S.apps, gg);
+      b = `<div class="g4">
+        <div class="card stat ${ep.unpaid > 0 ? "warn" : ""}">To pay now<b>₱${ep.unpaid}</b><span class="note">${ep.unpaidCount} unpaid gig(s)</span></div>
+        <div class="card stat">Sent · awaiting confirm<b>₱${ep.awaitingConfirm}</b><span class="note">${ep.awaitingConfirmCount} sent</span></div>
+        <div class="card stat">Confirmed paid<b>₱${ep.confirmed}</b><span class="note">${ep.confirmedCount} confirmed</span></div>
+        <div class="card stat">Total completed pay<b>₱${ep.totalCompleted}</b><span class="note">${ep.completedCount} completed</span></div>
+      </div>
+      <div class="payout-channels">
+        ${PAYOUT_METHODS.map((m) => {
+          const st = ep.byMethod[m.id] || { count: 0, amount: 0 };
+          return `<span class="payout-ch-pill ${st.count ? "active" : ""}">${m.icon} ${m.short}: <b>₱${st.amount}</b> (${st.count})</span>`;
+        }).join("")}
+      </div>
+      <div class="card" style="margin-top:12px"><h3>💳 Payments to Giglers</h3><p class="note">Pay directly via <b>GCash</b>, <b>Maya (PayMaya)</b>, <b>MariBank</b> (InstaPay/QR Ph), <b>Bank transfer</b>, or <b>Cash</b> with ₱0 platform cut. Tap <b>Pay</b> to open the Gigler's wallet info and record your transfer.</p>
         ${cd
           .map((a) => {
             const g = gg(a.gig_id);
             return g
-              ? `<div class="row"><span><b>${esc(S.stu[a.student_id]?.full_name || "Gigler")}</b> · ${esc(g.t)} · ${fmt(g.d)}<br><span class="note">${pst(a) !== "unpaid" ? esc(a.pay_method || "") + (a.pay_ref ? " · ref " + esc(a.pay_ref) : "") : "Not recorded yet"}</span></span><span><b>₱${P(g)}</b> ${payChip(a)}${pst(a) === "unpaid" ? ` <button class="btn sm alt" onclick="payTo('${a.student_id}')">💳 Pay to</button> <button class="btn sm sun" onclick="payModal(${a.id})">Record payment</button>` : ""}</span></div>`
+              ? `<div class="row"><span><b>${esc(S.stu[a.student_id]?.full_name || "Gigler")}</b> · ${esc(g.t)} · ${fmt(g.d)}<br><span class="note">${pst(a) !== "unpaid" ? esc(normalizePayoutMethod(a.pay_method || "")) + (a.pay_ref ? " · ref " + esc(a.pay_ref) : "") : "Waiting for your payout"}</span></span><span><b>₱${P(g)}</b> ${payChip(a)}${pst(a) === "unpaid" ? ` <button class="btn sm sun" onclick="payModal(${a.id})">💳 Pay ₱${P(g)}</button>` : ""}</span></div>`
               : "";
           })
-          .join("") || '<p class="note">Completed gigs will appear here.</p>'}
+          .join("") || '<p class="note">Completed gigs will appear here once you Confirm & rate a Gigler.</p>'}
       </div>`;
     }
     if (t === "c") b = calEmployer();
@@ -2768,7 +2823,7 @@ function empOv() {
   const pen = S.apps.filter((a) => a.status === "Pending").length;
   const hi = S.apps.filter((a) => a.status === "Accepted").length;
   const cd = S.apps.filter((a) => a.status === "Completed");
-  const sp = cd.reduce((x, a) => x + amt(a), 0);
+  const ep = computePayoutSummary(S.apps, gg);
   const rt = formatRating(S.emp[S.user.id]?.rating);
   const totalSlots = mg.reduce((s, g) => s + (g.n || 1), 0);
   const fillRate = totalSlots ? Math.min(100, Math.round(((hi + cd.length) / totalSlots) * 100)) : 0;
@@ -2783,16 +2838,16 @@ function empOv() {
     ${gigi("happy", "hat", 84)}
     <div style="flex:1;min-width:200px">
       <h3>${greet()}, ${esc(myName().split(" ")[0])}!</h3>
-      <p class="note">${pen ? `${pen} applicant${pen === 1 ? " is" : "s are"} waiting for your answer.` : "You're all caught up."}</p>
-      ${pen ? `<button class="btn sm sun" onclick="TB.e='a';render()">Review applicants</button>` : `<button class="btn sm sun" onclick="TB.e='p';render()">Post a gig</button>`}
+      <p class="note">${pen ? `${pen} applicant${pen === 1 ? " is" : "s are"} waiting for your answer.` : ep.unpaid > 0 ? `₱${ep.unpaid} in completed Gigler payouts waiting to be sent.` : "You're all caught up."}</p>
+      ${pen ? `<button class="btn sm sun" onclick="TB.e='a';render()">Review applicants</button>` : ep.unpaid > 0 ? `<button class="btn sm sun" onclick="TB.e='y';render()">💳 Pay Giglers (₱${ep.unpaid})</button>` : `<button class="btn sm sun" onclick="TB.e='p';render()">Post a gig</button>`}
     </div>
   </div>
   <div class="g4" style="margin-top:16px">
     <div class="card stat">Active gigs<b>${act2.length}</b></div>
     <div class="card stat">Waiting / Confirmed<b>${pen} / ${hi}</b></div>
     <div class="card stat">Fill rate<b>${fillRate}%</b></div>
-    <div class="card stat">Completed<b>${cd.length}</b></div>
-    <div class="card stat">Gigler pay<b>₱${sp}</b></div>
+    <div class="card stat ${ep.unpaid > 0 ? "warn" : ""}">To pay / Total pay<b>₱${ep.unpaid} / ₱${ep.totalCompleted}</b></div>
+    <div class="card stat">Confirmed paid<b>₱${ep.confirmed}</b></div>
     <div class="card stat">Rating<b style="font-size:1.5rem">${rt ? "⭐ " + rt : "New"}</b></div>
   </div>
   <div class="grid">
@@ -2821,13 +2876,14 @@ function arow(a, g) {
       ${a.status === "Accepted" ? `<div class="note">Check-in code for this Gigler: <span class="chip sun">${code}</span></div>` : ""}
     </div>
     <div>
-      <span class="st ${a.status}">${a.status}</span><br>
+      <span class="st ${a.status}">${a.status}</span>${a.status === "Completed" ? " " + payChip(a) : ""}<br>
       <button class="btn sm alt ${sl ? "shortlist-on" : ""}" onclick="togShortlist('${a.student_id}')" title="Shortlist applicant">${sl ? "⭐ Shortlisted" : "☆ Shortlist"}</button>
       <button class="btn sm alt" onclick="chat('${g.id}|${a.student_id}')" aria-label="Chat">💬</button>
       <button class="btn sm alt" onclick="viewS('${a.student_id}')" aria-label="View Gigler profile">👤</button>
       ${["Accepted", "Completed"].includes(a.status) ? ` <button class="btn sm alt" onclick="emerg('${a.student_id}')">🚑 Emergency</button>` : ""}
       ${a.status === "Pending" ? ` <button class="btn sm" onclick="setApp(${a.id},'Accepted')">Accept</button> <button class="btn sm bad" onclick="setApp(${a.id},'Rejected')">Reject</button>` : ""}
       ${a.status === "Accepted" ? ` <button class="btn sm sun" onclick="rateStu(${a.id})">Confirm & rate</button> <button class="btn sm bad" onclick="noShow(${a.id})">No-show</button>` : ""}
+      ${a.status === "Completed" && pst(a) === "unpaid" ? ` <button class="btn sm sun" onclick="payModal(${a.id})">💳 Pay ₱${P(g)}</button>` : ""}
     </div>
   </div>`;
 }
@@ -3065,9 +3121,12 @@ function pollInbox() {
 
 setInterval(async () => {
   if (!S.user || document.hidden) return;
-  await refreshLive();
+  const r = route();
+  const watchApps = r === "student" || r === "employer";
+  const appsChanged = await refreshLive(watchApps);
   chrome();
-  if (route() === "inbox" && !$("#mod")) pollInbox();
+  if (r === "inbox" && !$("#mod")) pollInbox();
+  if (appsChanged && watchApps && !$("#mod") && !dirty()) render();
 }, 10000);
 
 /* ---------- Notifications (Fixed Bug #10!) ---------- */
@@ -3703,20 +3762,172 @@ function rateEmp(id) {
     <p><button class="btn sun" onclick="const v=+$('#re').dataset.v,t=$('#rv').value;closeM();act(sb.from('applications').update({employer_rating:v,employer_review:t||null}).eq('id',${id}),'Thanks for your review!')">Submit</button></p>`);
 }
 
-function payModal(id) {
-  modal(`<h2>Record payment</h2>
-    <p class="note">Pay the Gigler directly, then record it here so they can confirm.</p>
-    <label>Method</label><select id="pm" onchange="$('#po').style.display=this.value==='Other'?'block':'none'">${[...PAYM, "Other"].map((m) => `<option>${m}</option>`).join("")}</select>
+let HAS_PAYMONGO = null;
+async function checkPayMongoStatus() {
+  if (HAS_PAYMONGO !== null) return HAS_PAYMONGO;
+  try {
+    const r = await fetch("/api/payout-checkout");
+    const j = await r.json();
+    HAS_PAYMONGO = !!j.hasPayMongo;
+  } catch {
+    HAS_PAYMONGO = false;
+  }
+  return HAS_PAYMONGO;
+}
+
+function onPayMethodUi(val, scope = "earn") {
+  const norm = normalizePayoutMethod(val);
+  const meta = getPayoutMethodMeta(norm);
+  const hintEl = $(`#${scope}-pm-hint`);
+  const fieldsEl = $(`#${scope}-pm-fields`);
+  const numEl = $(`#${scope}-pm-num`);
+  if (hintEl) hintEl.textContent = meta ? meta.hint : "Choose how you want to transact.";
+  if (fieldsEl) fieldsEl.style.display = norm === "Cash" ? "none" : "block";
+  if (numEl && meta) numEl.placeholder = meta.placeholder || "Account number";
+  if (scope === "modal") {
+    const guideEl = $("#pm-guide");
+    const cashBtn = $("#pm-cash-btn");
+    const otherEl = $("#po");
+    if (otherEl) otherEl.style.display = val === "Other" ? "block" : "none";
+    if (guideEl) {
+      guideEl.textContent = meta ? `${meta.icon} ${meta.steps}` : "Send directly using the agreed payment app, then save your reference below.";
+    }
+    if (cashBtn) cashBtn.style.display = norm === "Cash" ? "inline-flex" : "none";
+  }
+}
+
+function genCashRef() {
+  const el = $("#pr");
+  if (el) {
+    el.value = `CASH-${Math.floor(1000 + Math.random() * 9000)}`;
+    toast("Cash receipt code generated");
+  }
+}
+
+async function startPayMongoCheckout(appId) {
+  const btn = $("#pm-online-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Opening checkout…"; }
+  try {
+    const { data } = await sb.auth.getSession();
+    const token = data?.session?.access_token;
+    if (!token) {
+      toast("Please sign in again first.");
+      return;
+    }
+    const r = await fetch("/api/payout-checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ applicationId: appId }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.checkoutUrl) {
+      toast(j.error || "Could not start online checkout.");
+      return;
+    }
+    location.href = j.checkoutUrl;
+  } catch {
+    toast("Network error starting checkout.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "⚡ Pay Online (GCash · Maya · QR Ph / MariBank)"; }
+  }
+}
+
+async function svEarnPayout(e) {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const method = normalizePayoutMethod(fd.get("payout_method"));
+  const name = String(fd.get("payout_name") || "").trim();
+  const num = String(fd.get("payout_number") || "").trim();
+  if (!method) return toast("Choose a payout channel first.");
+  if (method !== "Cash" && num.length < 8) {
+    return toast(`Enter a valid ${method} mobile or account number.`);
+  }
+  const payload = {
+    payout_method: method,
+    payout_name: name || myName(),
+    payout_number: method === "Cash" ? null : num,
+  };
+  const r = await sb.from("profiles").update(payload).eq("id", S.user.id);
+  if (r.error) return toast(r.error.message);
+  Object.assign(S.p, payload);
+  toast(`Payout account saved (${method})`);
+  render();
+}
+
+async function payModal(id) {
+  const a = S.apps.find((x) => x.id === id);
+  const g = a ? gg(a.gig_id) : null;
+  const stuName = a ? (S.stu[a.student_id]?.full_name || "Gigler") : "Gigler";
+  const amountPhp = g ? P(g) : 0;
+
+  modal(`<h2>💳 Pay ${esc(stuName)}</h2>
+    ${g ? `<p class="note">${esc(g.t)} · ${fmt(g.d)}</p>` : ""}
+    <div class="payout-amount-box">
+      <div><span class="note" style="display:block">Exact amount due (100% goes to Gigler)</span><b>₱${amountPhp}</b></div>
+      ${amountPhp ? `<button type="button" class="btn sm alt" onclick="copyTxt('${amountPhp}','Amount copied!')">📋 Copy ₱${amountPhp}</button>` : ""}
+    </div>
+    <div id="pm-stu-wallet" class="card" style="box-shadow:none;background:var(--pale);margin-bottom:12px"><p class="note">Loading Gigler's saved wallet…</p></div>
+    <div id="pm-online-wrap" style="margin-bottom:12px"></div>
+    <div id="pm-guide" class="payout-guide">Select the channel you used to pay, enter the reference code, and record it so the Gigler can confirm.</div>
+    <label>Channel used</label>
+    <select id="pm" onchange="onPayMethodUi(this.value,'modal')">
+      ${[...PAYM, "Other"].map((m) => `<option value="${m}">${m}</option>`).join("")}
+    </select>
     <input id="po" placeholder="Describe the method" style="display:none;margin-top:6px">
-    <label>Reference no. (optional)</label><input id="pr">
-    <label>Photo of receipt or screenshot (optional)</label><input type="file" id="pf" accept="image/*">
-    <p><button class="btn sun" onclick="savePay(${id})">Save</button> <button class="btn alt" onclick="closeM()">Cancel</button></p>`);
+    <label>Reference no. / Transaction ID</label>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input id="pr" placeholder="e.g. GCash/Maya/MariBank Ref # or CASH-1234" style="flex:1">
+      <button type="button" id="pm-cash-btn" class="btn sm alt" style="display:none;flex:none" onclick="genCashRef()">💵 Cash code</button>
+    </div>
+    <label>Photo of receipt or screenshot (optional)</label>
+    <input type="file" id="pf" accept="image/*">
+    <p style="margin-top:12px"><button class="btn sun" onclick="savePay(${id})">✔ Record Payment & Notify Gigler</button> <button class="btn alt" onclick="closeM()">Cancel</button></p>`);
+
+  onPayMethodUi($("#pm")?.value || "GCash", "modal");
+
+  if (a?.student_id) {
+    const [walletRes, hasOnline] = await Promise.all([
+      sb.rpc("payout_info", { s: a.student_id }),
+      checkPayMongoStatus(),
+    ]);
+    const d = walletRes?.data;
+    const wEl = $("#pm-stu-wallet");
+    if (wEl) {
+      const mNorm = normalizePayoutMethod(d?.method);
+      const mMeta = getPayoutMethodMeta(mNorm);
+      if (d && mNorm === "Cash") {
+        wEl.innerHTML = `<p style="margin:0"><b>${mMeta?.icon || "💵"} Preferred: Cash (In-person)</b><br><span class="note">Hand ₱${amountPhp} directly, tap <b>Cash code</b> below, and record it so both sides confirm.</span></p>`;
+      } else if (d && d.number) {
+        wEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div>
+            <b>${mMeta?.icon || "💳"} ${esc(mNorm || d.method || "Wallet")}</b><br>
+            <span>Name: <b>${esc(d.name || stuName)}</b></span><br>
+            <span>Number: <b style="font-size:1.05rem">${esc(d.number)}</b></span>
+          </div>
+          <button type="button" class="btn sm sun" onclick="copyTxt('${esc(d.number)}','Account number copied!')">📋 Copy Number</button>
+        </div>`;
+      } else {
+        wEl.innerHTML = `<p class="note" style="margin:0">This Gigler hasn't saved a GCash/Maya/MariBank number yet. Ask them in chat or pay in Cash.</p>`;
+      }
+      if (mNorm && $("#pm") && PAYM.includes(mNorm)) {
+        $("#pm").value = mNorm;
+        onPayMethodUi(mNorm, "modal");
+      }
+    }
+    const oWrap = $("#pm-online-wrap");
+    if (oWrap) {
+      oWrap.innerHTML = hasOnline
+        ? `<button type="button" id="pm-online-btn" class="btn sun" style="width:100%" onclick="startPayMongoCheckout(${id})">⚡ Pay Online Now (GCash · Maya · QR Ph / MariBank)</button>`
+        : `<p class="note" style="margin:0">💡 <b>Direct Transfer = ₱0 fees</b> via GCash, Maya, MariBank (free InstaPay/QR Ph), or Cash. Send directly using the details above, then tap <b>Record Payment</b> below.</p>`;
+    }
+  }
 }
 
 async function savePay(id) {
   let m = $("#pm").value;
   if (m === "Other") m = $("#po").value.trim() || "Other";
-  const ref = $("#pr").value;
+  m = normalizePayoutMethod(m) || m;
+  const ref = ($("#pr").value || "").trim();
   const f = $("#pf").files[0];
   let path = null;
   if (f) {
@@ -3730,12 +3941,12 @@ async function savePay(id) {
     }
   }
   closeM();
-  act(sb.from("applications").update({ pay_status: "paid", pay_method: m, pay_ref: ref, paid_at: new Date().toISOString(), pay_proof_path: path }).eq("id", id), "Payment recorded");
+  await act(sb.from("applications").update({ pay_status: "paid", pay_method: m, pay_ref: ref || null, paid_at: new Date().toISOString(), pay_proof_path: path }).eq("id", id), "Payment recorded! Gigler notified to confirm.");
 }
 
-const confPay = (id) => act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payment confirmed. Salamat!");
+const confPay = (id) => act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payout confirmed! Counter updated 💚");
 const payChip = (a) =>
-  `<span class="st ${pst(a) === "confirmed" ? "Completed" : ""}">${pst(a) === "unpaid" ? "Unpaid" : pst(a) === "paid" ? "Paid, please confirm" : "Pay confirmed"}</span>${a.pay_proof_path && role() === "student" ? ` <button class="btn sm alt" onclick="viewC('${esc(a.pay_proof_path)}')">🧾 Proof</button>` : ""}`;
+  `<span class="st ${pst(a) === "confirmed" ? "Completed" : ""}">${pst(a) === "unpaid" ? "Unpaid" : pst(a) === "paid" ? "Paid · tap confirm" : "Pay confirmed"}</span>${a.pay_proof_path && role() === "student" ? ` <button class="btn sm alt" onclick="viewC('${esc(a.pay_proof_path)}')">🧾 Proof</button>` : ""}`;
 
 async function fillPD(id, ok) {
   if (!ok) return;
@@ -3794,10 +4005,13 @@ function profile() {
       <h3 style="margin-top:14px">Emergency contact</h3>
       <label>Contact name</label><input name="emergency_contact" value="${esc(p.emergency_contact || "")}" required>
       <label>Contact mobile number</label><input name="emergency_phone" value="${esc(p.emergency_phone || "")}" required ${PHA}>
-      <h3 style="margin-top:14px">Payout account</h3>
-      <label>Method</label><select name="payout_method">${["", "GCash", "Maya", "Bank transfer", "Cash"].map((o) => `<option value="${o}" ${p.payout_method === o ? "selected" : ""}>${o || "Choose…"}</option>`).join("")}</select>
-      <label>Account name</label><input name="payout_name" value="${esc(p.payout_name || "")}">
-      <label>Account number</label><input name="payout_number" value="${esc(p.payout_number || "")}" inputmode="numeric" maxlength="20" oninput="this.value=this.value.replace(/\\D/g,'')">
+      <h3 style="margin-top:14px">Payout account (GCash · Maya · MariBank · Cash)</h3>
+      <label>Method</label><select name="payout_method" onchange="onPayMethodUi(this.value,'prof')">${["", ...PAYM].map((o) => `<option value="${o}" ${normalizePayoutMethod(p.payout_method) === o ? "selected" : ""}>${o || "Choose…"}</option>`).join("")}</select>
+      <p class="note" id="prof-pm-hint" style="margin:4px 0">${getPayoutMethodMeta(p.payout_method)?.hint || "Save your wallet/bank number or choose Cash."}</p>
+      <div id="prof-pm-fields" style="display:${normalizePayoutMethod(p.payout_method) === "Cash" ? "none" : "block"}">
+        <label>Account name</label><input name="payout_name" value="${esc(p.payout_name || "")}">
+        <label>Account / mobile number</label><input name="payout_number" id="prof-pm-num" value="${esc(p.payout_number || "")}" inputmode="numeric" maxlength="20" oninput="this.value=this.value.replace(/\\D/g,'')">
+      </div>
       <h3 style="margin-top:14px">Notifications</h3>
       <label style="font-weight:600;display:flex;gap:8px;align-items:center"><input type="checkbox" name="email_notifs" ${p.email_notifs === false ? "" : "checked"}> Email me about messages and application updates</label>
       <label style="font-weight:600;display:flex;gap:8px;align-items:center"><input type="checkbox" name="gig_alerts" ${p.gig_alerts ? "checked" : ""}> Email me when new gigs are posted in my town</label>
@@ -3819,6 +4033,8 @@ async function svP(e) {
   const f = Object.fromEntries(fd);
   f.email_notifs = fd.has("email_notifs");
   f.gig_alerts = fd.has("gig_alerts");
+  f.payout_method = normalizePayoutMethod(f.payout_method);
+  if (f.payout_method === "Cash") f.payout_number = null;
   if (f.phone && !isPH(f.phone)) return toast("Your mobile number must be 11 digits starting with 09.");
   if (!isPH(f.emergency_phone)) return toast("Emergency contact number must be 11 digits starting with 09.");
   if (!f.municipality) return toast("Choose your city or municipality.");
@@ -4148,7 +4364,13 @@ async function payTo(sid) {
   modal(`<h2>💳 Pay this Gigler</h2><div id="pt"><p class="note">Loading…</p></div><button class="btn alt" onclick="closeM()">Close</button>`);
   const r = await sb.rpc("payout_info", { s: sid });
   const d = r.data;
-  $("#pt").innerHTML = d && d.number ? `<p>Method: <b>${esc(d.method || "")}</b><br>Account name: <b>${esc(d.name || "")}</b><br>Number: <b>${esc(d.number)}</b></p><button class="btn sm sun" onclick="navigator.clipboard?.writeText('${esc(d.number)}');toast('Copied')">Copy number</button>` : '<p class="note">No payout details saved yet. Ask in chat or pay in cash.</p>';
+  const mNorm = normalizePayoutMethod(d?.method);
+  const mMeta = getPayoutMethodMeta(mNorm);
+  $("#pt").innerHTML = d && mNorm === "Cash"
+    ? `<p><b>${mMeta?.icon || "💵"} Cash (In-person)</b><br><span class="note">Pay directly at the end of the gig, then record it under Payments.</span></p>`
+    : d && d.number
+      ? `<p>Method: <b>${mMeta?.icon || ""} ${esc(mNorm || d.method || "")}</b><br>Account name: <b>${esc(d.name || "")}</b><br>Number: <b>${esc(d.number)}</b></p><button class="btn sm sun" onclick="copyTxt('${esc(d.number)}','Account number copied!')">📋 Copy number</button>`
+      : '<p class="note">No payout details saved yet. Ask in chat or pay in cash.</p>';
 }
 
 /* ---------- Reviews, Public Passport & Profile Modals ---------- */
@@ -4639,7 +4861,7 @@ Object.assign(window, {
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
   detail, tog, apply, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
-  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, emerg, pdet, editPD, svPD,
+  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
   ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, syncNow, downloadBackup, copyTxt, retestGoogle,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
@@ -4712,10 +4934,14 @@ async function boot() {
     setTimeout(() => toast(oauthErr), 400);
   }
 
+  const hashQuery = location.hash.includes("?") ? location.hash.slice(location.hash.indexOf("?") + 1) : "";
+  const paidReturnId = Number(new URLSearchParams(hashQuery).get("paid") || 0);
+  if (paidReturnId) TB.e = "y";
+
   const { data: sessionData } = await sb.auth.getSession();
   S.user = sessionData?.session?.user || null;
 
-  if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=")) {
+  if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=") || paidReturnId) {
     try { history.replaceState(null, "", `${location.pathname}${route() === "home" ? "" : "#" + route()}`); } catch {}
   }
 
@@ -4726,6 +4952,15 @@ async function boot() {
 
   await load();
   if (!wasGamePlaying()) render();
+  if (paidReturnId && S.user && role() === "employer") {
+    const paidApp = S.apps.find((x) => x.id === paidReturnId);
+    if (paidApp && pst(paidApp) === "unpaid") {
+      setTimeout(() => {
+        if (!$("#mod")) payModal(paidReturnId);
+        toast("Checkout complete! Enter your reference no. to notify the Gigler.");
+      }, 250);
+    }
+  }
   if (S.user && needsSetup()) {
     setTimeout(() => { if (!$("#mod")) setupModal(); }, 250);
   }

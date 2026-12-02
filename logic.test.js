@@ -17,6 +17,10 @@ import {
   generateCheckInCode,
   matchGigiGigs,
   inferNotificationTarget,
+  PAYOUT_METHODS,
+  normalizePayoutMethod,
+  isPayoutConfigured,
+  computePayoutSummary,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 
@@ -126,6 +130,37 @@ test("inferNotificationTarget routes SQL trigger notifications accurately", () =
   assert.deepEqual(inferNotificationTarget({ body: "Your application for Fiesta Booth Assistant is now Accepted." }, ctx), { type: "app", gigId: 1 });
   assert.deepEqual(inferNotificationTarget({ body: "Payment recorded for Fiesta Booth Assistant. Please confirm you received it." }, ctx), { type: "pay", gigId: 1 });
   assert.deepEqual(inferNotificationTarget({ body: "New message about Fiesta Booth Assistant", link: "chat:1|stu-1" }, ctx), { type: "chat", thread: "1|stu-1" });
+});
+
+test("payout channels include GCash, Maya (PayMaya), MariBank, Bank transfer, Cash & computePayoutSummary counts accurately", () => {
+  assert.ok(PAYOUT_METHODS.some((m) => m.id === "MariBank"));
+  assert.equal(normalizePayoutMethod("PayMaya"), "Maya (PayMaya)");
+  assert.equal(normalizePayoutMethod("seabank"), "MariBank");
+  assert.equal(isPayoutConfigured({ payout_method: "Cash", payout_number: "" }), true);
+  assert.equal(isPayoutConfigured({ payout_method: "MariBank", payout_number: "09171234567" }), true);
+  assert.equal(isPayoutConfigured({ payout_method: "GCash", payout_number: "" }), false);
+
+  const gigs = {
+    1: { id: 1, r: 100, hr: 4, stt: "08:00", ett: "12:00" }, // P400
+    2: { id: 2, r: 90, hr: 4, stt: "08:00", ett: "12:00" },  // P360
+    3: { id: 3, r: 80, hr: 3, stt: "09:00", ett: "12:00" },  // P240
+    4: { id: 4, r: 100, hr: 2, stt: "13:00", ett: "15:00" }, // P200
+  };
+  const apps = [
+    { id: 10, gig_id: 1, status: "Completed", pay_status: "confirmed", pay_method: "GCash" },
+    { id: 11, gig_id: 2, status: "Completed", pay_status: "paid", pay_method: "MariBank" },
+    { id: 12, gig_id: 3, status: "Completed", pay_status: null, pay_method: null },
+    { id: 13, gig_id: 4, status: "Accepted", pay_status: "unpaid" },
+  ];
+  const s = computePayoutSummary(apps, gigs);
+  assert.equal(s.confirmed, 400);
+  assert.equal(s.awaitingConfirm, 360);
+  assert.equal(s.unpaid, 240);
+  assert.equal(s.pendingTotal, 600);
+  assert.equal(s.upcoming, 200);
+  assert.equal(s.totalCompleted, 1000);
+  assert.equal(s.byMethod.GCash.amount, 400);
+  assert.equal(s.byMethod.MariBank.amount, 360);
 });
 
 test("i18n translations have full key parity across en, fil, ceb, hil", () => {

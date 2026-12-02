@@ -4,6 +4,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { buildNotifyEmailHtml } from "./functions/api/notify.js";
 import { buildGigiSystemPrompt } from "./functions/api/gigi.js";
+import { calculatePay } from "./js/logic.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -171,6 +172,110 @@ app.get("/api/export", async (req, res) => {
   } catch (err) {
     console.error("Export error:", err);
     return res.status(502).send("Export failed");
+  }
+});
+
+app.get("/api/payout-checkout", (req, res) => {
+  return res.json({ ok: true, hasPayMongo: !!process.env.PAYMONGO_SECRET_KEY });
+});
+
+app.post("/api/payout-checkout", async (req, res) => {
+  const secret = process.env.PAYMONGO_SECRET_KEY;
+  if (!secret) {
+    return res.status(503).json({
+      error: "PayMongo online checkout is not configured. Use Direct Transfer (GCash, Maya, MariBank, or Cash) for ₱0 fees.",
+    });
+  }
+  const auth = String(req.headers.authorization || "");
+  if (!auth.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Sign in required" });
+  }
+  const token = auth.slice(7).trim();
+  const appId = Number(req.body?.applicationId);
+  if (!token) return res.status(401).json({ error: "Sign in required" });
+  if (!Number.isInteger(appId) || appId <= 0) {
+    return res.status(400).json({ error: "Invalid application ID" });
+  }
+
+  try {
+    const uRes = await fetch(`${SB_URL}/auth/v1/user`, {
+      headers: { apikey: SB_PK, Authorization: `Bearer ${token}` },
+    });
+    if (!uRes.ok) return res.status(401).json({ error: "Invalid session" });
+    const user = await uRes.json();
+
+    const aRes = await fetch(
+      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time)`,
+      { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+    );
+    if (!aRes.ok) return res.status(403).json({ error: "Could not verify gig application" });
+    const rows = await aRes.json();
+    const appRow = Array.isArray(rows) ? rows[0] : null;
+    if (!appRow || !appRow.gigs || appRow.gigs.employer_id !== user.id) {
+      return res.status(403).json({ error: "Only the gig employer can initiate checkout" });
+    }
+    if (appRow.status !== "Completed") {
+      return res.status(400).json({ error: "Mark the gig as Completed before paying" });
+    }
+    if (appRow.pay_status === "confirmed") {
+      return res.status(400).json({ error: "This payout is already confirmed" });
+    }
+
+    const amountPhp = calculatePay(appRow.gigs);
+    if (amountPhp < 20) {
+      return res.status(400).json({ error: "Online checkout requires at least ₱20" });
+    }
+
+    const rawHost = String(req.get("host") || "");
+    const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : "localhost:3000";
+    const base = process.env.SITE_URL || `${req.protocol}://${safeHost}`;
+    const pmAuth = Buffer.from(`${secret}:`).toString("base64");
+    const gigTitle = String(appRow.gigs.title || "Giglet Payout").slice(0, 100);
+
+    const pmRes = await fetch("https://api.paymongo.com/v1/checkout_sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${pmAuth}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        data: {
+          attributes: {
+            send_email_receipt: true,
+            show_description: true,
+            show_line_items: true,
+            description: `Giglet Payout #${appId} — ${gigTitle}`,
+            line_items: [
+              {
+                currency: "PHP",
+                amount: Math.round(amountPhp * 100),
+                name: `Giglet Payout: ${gigTitle}`,
+                quantity: 1,
+              },
+            ],
+            payment_method_types: ["gcash", "paymaya", "qrph", "dob", "card"],
+            success_url: `${base}/#employer?paid=${appId}`,
+            cancel_url: `${base}/#employer`,
+            reference_number: `GIGLET-${appId}`,
+          },
+        },
+      }),
+    });
+    const pmJson = await pmRes.json();
+    const checkoutUrl = pmJson?.data?.attributes?.checkout_url;
+    if (!pmRes.ok || !checkoutUrl) {
+      return res.status(502).json({ error: pmJson?.errors?.[0]?.detail || "PayMongo checkout failed" });
+    }
+    return res.json({
+      ok: true,
+      checkoutUrl,
+      sessionId: pmJson?.data?.id || "",
+      amountPhp,
+    });
+  } catch (err) {
+    console.error("Payout checkout error:", err);
+    return res.status(502).json({ error: "Checkout failed" });
   }
 });
 
