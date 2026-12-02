@@ -382,11 +382,13 @@ drop policy if exists ann_sel on announcements;
 drop policy if exists ann_adm on announcements;
 create policy ann_sel on announcements for select using (active or is_admin());
 create policy ann_adm on announcements for all using (is_admin()) with check (is_admin());
+grant select on announcements, gigs to anon, authenticated;
 
 drop policy if exists fb_ins on feedback;
 drop policy if exists fb_adm on feedback;
 create policy fb_ins on feedback for insert with check (true);
 create policy fb_adm on feedback for all using (is_admin()) with check (is_admin());
+grant insert on feedback to anon, authenticated;
 
 drop policy if exists cfg_adm on app_config;
 create policy cfg_adm on app_config for all using (is_admin()) with check (is_admin());

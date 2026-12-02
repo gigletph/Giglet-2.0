@@ -1500,29 +1500,87 @@ const views = {
       const port = getPortfolio();
       const prv = getPrivacy();
       const trExp = explainTrustScore(S.stu[S.user.id]);
-      const B = [["🌱", "First Hop!", 1], ["🐸", "Pond Regular", 5], ["🏆", "Pond Champion", 10]];
+      const pStats = getGameStats();
+      const pXp = d.length * 10 + certs.length * 50 + (pStats.xp || 0);
+      const pRank = d.length < 1 ? "Tadpole 🌱" : d.length < 5 ? "Tree Frog 🐸" : d.length < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
+      const pNextXp = pXp < 50 ? 50 : pXp < 150 ? 150 : pXp < 300 ? 300 : Math.ceil((pXp + 50) / 100) * 100;
+      const pPrevXp = pXp < 50 ? 0 : pXp < 150 ? 50 : pXp < 300 ? 150 : pNextXp - 100;
+      const pXpPct = Math.min(100, Math.max(8, Math.round(((pXp - pPrevXp) / Math.max(1, pNextXp - pPrevXp)) * 100)));
       const r3 = (a) => Math.round(((a.rating_quality || 0) + (a.rating_punctuality || 0) + (a.rating_attitude || 0)) / 3);
+      const emptySlots = Math.max(0, 3 - d.length);
+      const quests = [
+        ["First Hop!", d.length >= 1, `${Math.min(d.length, 1)}/1 gig`, "🌱", "+10 XP"],
+        ["Pond Regular", d.length >= 5, `${Math.min(d.length, 5)}/5 gigs`, "🐸", "+50 XP"],
+        ["Pond Champion", d.length >= 10, `${Math.min(d.length, 10)}/10 gigs`, "🏆", "+100 XP"],
+        ["Trusted 5★", d.some((a) => r3(a) >= 5), "5-star employer review", "⭐", "+30 XP"],
+        ["Skill Explorer", (S.p?.skills || []).length >= 3, `${Math.min((S.p?.skills || []).length, 3)}/3 skills`, "🧰", "+20 XP"],
+        ["Learning Grad", certs.length >= 2, `${Math.min(certs.length, 2)}/2 micro-certs`, "🎓", "+100 XP"],
+        ["Pond Hop Pro", (pStats.best || 0) >= 250, `Best: ${pStats.best || 0}/250 pts`, "🕹️", "+Game XP"],
+        ["Public Ready", !!S.p?.share_passport, "Shareable CV link on", "🔗", "+Bonus"],
+      ];
+      const unlockedCnt = quests.filter((q) => q[1]).length;
       b =
+        `<div class="passport-hero">
+          <div class="passport-top">
+            <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+              ${gigi(d.length >= 1 ? "wink" : "happy", ageOf(S.p?.birthdate) >= 18 || S.p?.consent_status === "verified" ? "shield" : "cap", 76)}
+              <div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+                  <span class="passport-rank-pill">${pRank}</span>
+                  <span class="chip" style="margin:0;background:rgba(255,255,255,0.16);color:#FFF;border-color:rgba(255,255,255,0.3)">🛂 ${d.length} Stamp${d.length === 1 ? "" : "s"}</span>
+                </div>
+                <h2 style="margin:0;font-size:1.75rem">${esc(myName())} · Giglet Passport</h2>
+                <p style="margin:2px 0 0;opacity:0.9;font-size:0.88rem">${esc(S.p?.school || "South Cotabato Student")} ${S.p?.municipality ? "· " + esc(S.p.municipality) : ""}</p>
+              </div>
+            </div>
+            <button class="btn sm sun" onclick="printPassport()">🖨️ Print / Save PDF</button>
+          </div>
+          <div class="passport-xp-box">
+            <div class="passport-xp-head">
+              <span>⚡ ${pXp} Passport XP (${d.length * 10} Gigs + ${certs.length * 50} Learn + ${pStats.xp || 0} Pond Hop)</span>
+              <span>Next milestone: ${pNextXp} XP</span>
+            </div>
+            <div class="passport-xp-bar"><span class="passport-xp-fill" style="width:${pXpPct}%"></span></div>
+          </div>
+          <div class="passport-stats-row">
+            <div class="passport-mini-stat"><span>Trust Score</span><b>${trExp.score != null ? `${trExp.score}/100` : "New"}</b></div>
+            <div class="passport-mini-stat"><span>Verified Stamps</span><b>${d.length}</b></div>
+            <div class="passport-mini-stat"><span>Badges Unlocked</span><b>${unlockedCnt}/${quests.length}</b></div>
+            <div class="passport-mini-stat"><span>Pond Hop Best</span><b>${pStats.best || 0} pts</b></div>
+          </div>
+        </div>` +
         consentCard() +
         `<div class="card" style="margin-top:16px">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <h3 style="margin:0">🛂 Giglet Passport & Trust</h3>
-            <button class="btn sm alt" onclick="printPassport()">🖨️ Print / Save PDF</button>
+            <h3 style="margin:0">🛂 Verified Stamp Book (${d.length})</h3>
+            <span class="note">${esc(trExp.summary)}</span>
           </div>
-          <p class="note" style="margin-top:6px"><b>Trust Score:</b> ${trExp.score != null ? `${trExp.score}/100` : "Unlocks after 1 gig"} — ${esc(trExp.summary)}</p>
-          ${d
-            .map((a) => {
-              const g = gg(a.gig_id);
-              return g
-                ? `<div class="row"><div><b>✔ ${esc(g.t)}</b> at ${esc(en(g))}<div class="note">${esc(g.m)} · ${fmt(g.d)} · ${effHrs(g)} hrs · ₱${P(g)} · ${"⭐".repeat(r3(a))}<br>“${esc(a.feedback || "")}”</div></div><span class="chip v">Verified</span></div>`
-                : "";
-            })
-            .join("") || '<p class="note">Completed gigs get stamped here.</p>'}
+          <div class="stamp-grid">
+            ${d
+              .map((a) => {
+                const g = gg(a.gig_id);
+                return g
+                  ? `<div class="stamp-card">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px">
+                        <span class="stamp-seal">✔ Verified Stamp</span>
+                        <span class="stamp-stars">${"⭐".repeat(Math.max(1, r3(a)))}</span>
+                      </div>
+                      <b style="font-size:1rem;display:block">${esc(g.t)}</b>
+                      <div class="note" style="margin:3px 0 6px">${esc(en(g))} · 📍 ${esc(g.m)}</div>
+                      <div style="font-size:0.82rem;font-weight:800;color:var(--forest-deep)">${fmt(g.d)} · ${effHrs(g)} hrs · ₱${P(g)}</div>
+                      ${a.feedback ? `<p class="note" style="margin:6px 0 0;font-style:italic">“${esc(a.feedback)}”</p>` : ""}
+                    </div>`
+                  : "";
+              })
+              .join("")}
+            ${Array.from({ length: emptySlots }, (_, idx) => `<div class="stamp-slot-empty"><div style="font-size:1.5rem;opacity:0.7">🪷</div><b>Stamp Slot #${d.length + idx + 1}</b><div class="note">Complete a verified gig to ink this Passport stamp!</div></div>`).join("")}
+          </div>
+          ${!d.length ? `<p style="margin-top:12px"><button class="btn sm sun" onclick="go('gigs')">Find Your First Stamp →</button></p>` : ""}
         </div>
         <div class="card" style="margin-top:16px">
           <h3>🎓 Learning Micro-Certificates (${certs.length}/${COURSES.length})</h3>
-          ${certs.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div>` : '<p class="note">Complete quick quizzes in the Learning Corner to earn verified badges for your Passport.</p>'}
-          <p style="margin-top:10px"><button class="btn sm sun" onclick="go('learn')">Open Learning Corner</button></p>
+          ${certs.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div>` : '<p class="note">Complete quick quizzes in the Learning Corner to earn verified badges (+50 XP each) for your Passport.</p>'}
+          <p style="margin-top:10px"><button class="btn sm sun" onclick="go('learn')">Open Learning Corner</button> <button class="btn sm alt" onclick="go('play')">Play Pond Hop (+XP)</button></p>
         </div>
         <div class="card" style="margin-top:16px">
           <h3>📁 Gigler Portfolio & Bio</h3>
@@ -1543,12 +1601,18 @@ const views = {
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hideTown ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hideTown:this.checked});toast('Privacy updated')"> Hide home town on Passport preview</label>
           ${S.p?.share_passport ? `<input readonly value="${location.origin}/#passport-${S.user.id}" onclick="this.select()"><p><button class="btn sm sun" onclick="navigator.clipboard?.writeText('${location.origin}/#passport-${S.user.id}');toast('Link copied')">Copy link</button> <button class="btn sm alt" onclick="go('passport-${S.user.id}')">Preview public Passport</button></p>` : ""}
         </div>
-        <h3 style="margin-top:18px">Achievements</h3>
+        <h3 style="margin-top:18px">🏆 Passport Quests & Achievements (${unlockedCnt}/${quests.length})</h3>
         <div class="g4">
-          ${B.map(([i, n, k]) => `<div class="card" style="opacity:${d.length >= k ? 1 : 0.45}"><b style="font-size:2rem">${i}</b><h3>${n}</h3><p class="note">${d.length >= k ? "Unlocked" : d.length + "/" + k + " gigs"}</p></div>`).join("")}
-          <div class="card" style="opacity:${d.some((a) => r3(a) >= 5) ? 1 : 0.45}"><b style="font-size:2rem">🤝</b><h3>Trusted 5★</h3><p class="note">Earn a 5-star review</p></div>
-          <div class="card" style="opacity:${(S.p?.skills || []).length >= 3 ? 1 : 0.45}"><b style="font-size:2rem">🧰</b><h3>Skill Explorer</h3><p class="note">${(S.p?.skills || []).length >= 3 ? "Unlocked (3+ skills)" : "Add 3+ skills"}</p></div>
-          <div class="card" style="opacity:${certs.length >= 2 ? 1 : 0.45}"><b style="font-size:2rem">🎓</b><h3>Learning Grad</h3><p class="note">${certs.length >= 2 ? "Unlocked" : `${certs.length}/2 micro-certs`}</p></div>
+          ${quests
+            .map(
+              ([title, doneFlag, sub, ico, xpTag]) => `<div class="card ach-card ${doneFlag ? "unlocked" : "locked"}">
+                <span class="ach-xp-tag">${doneFlag ? "✔ Unlocked" : xpTag}</span>
+                <b style="font-size:2rem">${ico}</b>
+                <h3>${title}</h3>
+                <p class="note">${doneFlag ? "Unlocked! " : ""}${sub}</p>
+              </div>`
+            )
+            .join("")}
         </div>`;
     }
     if (t === "s") b = `<div class="grid">${S.saved.map(gg).filter(Boolean).map(card).join("") || `<div class="card" style="grid-column:1/-1;text-align:center">${gigi("happy", "", 72)}<p class="note">No saved gigs yet. Tap ☆ Save on any listing to bookmark it for later!</p><button class="btn sm sun" onclick="go('gigs')">Browse gigs</button></div>`}</div>`;
@@ -3048,15 +3112,46 @@ async function openN(id) {
   }
 }
 
-/* ---------- Gigi Smart Chatbox (Actionable Mini Gig Cards, Nav Chips, Clear Chat) ---------- */
-function say(x, me = false, matchedGigs = [], actions = []) {
+/* ---------- Gigi Smart Chatbox (AI On Badge, Expandable Drawer, Live Moods & Reactions) ---------- */
+function inferGigiMood(txt = "") {
+  const t = String(txt).toLowerCase();
+  if (/sorry|stress|tough|breather|careful|under 15|cannot register|nervous|scam|never pay/.test(t)) return "sad";
+  if (/congrat|unlocked|xp|stamp|100%|take-home|verified|got this|cheering|great/.test(t)) return "wink";
+  if (/₱|\!|alert|important|tip|note:/.test(t)) return "wow";
+  return "happy";
+}
+
+function setGigiHeadMood(mood = "happy", pop = false) {
+  const el = $("#gigi-head-ava");
+  if (!el) return;
+  el.innerHTML = gigi(mood, "", 26);
+  if (pop) {
+    el.classList.remove("pop");
+    void el.offsetWidth;
+    el.classList.add("pop");
+    setTimeout(() => el.classList.remove("pop"), 320);
+  }
+}
+
+function say(x, me = false, matchedGigs = [], actions = [], mood = "") {
+  const gm = $("#gm");
+  if (!gm) return;
   const wrap = document.createElement("div");
   wrap.className = "b" + (me ? " me" : "");
   const p = document.createElement("div");
   p.textContent = x;
   wrap.append(p);
 
-  if (!me && matchedGigs.length) {
+  if (me) {
+    gm.append(wrap);
+    gm.scrollTop = gm.scrollHeight;
+    return;
+  }
+
+  const botMood = mood || inferGigiMood(x);
+  setGigiHeadMood(botMood, true);
+
+  if (matchedGigs.length) {
     matchedGigs.forEach((g) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -3070,7 +3165,7 @@ function say(x, me = false, matchedGigs = [], actions = []) {
     });
   }
 
-  if (!me && actions.length) {
+  if (actions.length) {
     const row = document.createElement("div");
     actions.forEach((actItem) => {
       const nb = document.createElement("button");
@@ -3086,11 +3181,55 @@ function say(x, me = false, matchedGigs = [], actions = []) {
     wrap.append(row);
   }
 
-  const gm = $("#gm");
-  if (gm) {
-    gm.append(wrap);
-    gm.scrollTop = gm.scrollHeight;
-  }
+  const rowOuter = document.createElement("div");
+  rowOuter.className = "b-row";
+  const ava = document.createElement("span");
+  ava.className = "gigi-react-ava bounce";
+  ava.setAttribute("aria-hidden", "true");
+  ava.innerHTML = gigi(botMood, "", 28);
+
+  const reactBar = document.createElement("div");
+  reactBar.className = "gigi-reactions";
+  const reactNote = document.createElement("div");
+  reactNote.className = "gigi-react-note";
+  reactNote.style.display = "none";
+
+  [
+    ["❤️", "Helpful", "Gigi is glad that helped! 💚", "wink"],
+    ["🐸", "Ribbit!", "Ribbit back at you! 🐸✨", "wink"],
+    ["⚡", "Got it!", "Ready when you are! ⚡", "happy"],
+    ["🙌", "Thanks", "Cheering for your next gig! 🎉", "wow"],
+  ].forEach(([emo, lbl, replyMsg, nextMood]) => {
+    const rb = document.createElement("button");
+    rb.type = "button";
+    rb.className = "gigi-react-btn";
+    rb.innerHTML = `<span>${emo}</span><span>${lbl}</span>`;
+    rb.onclick = () => {
+      const wasOn = rb.classList.contains("on");
+      reactBar.querySelectorAll(".gigi-react-btn").forEach((b) => b.classList.remove("on"));
+      if (wasOn) {
+        reactNote.style.display = "none";
+        ava.innerHTML = gigi(botMood, "", 28);
+        setGigiHeadMood(botMood, false);
+        return;
+      }
+      rb.classList.add("on");
+      ava.innerHTML = gigi(nextMood, "", 28);
+      ava.classList.remove("bounce");
+      void ava.offsetWidth;
+      ava.classList.add("bounce");
+      setGigiHeadMood(nextMood, true);
+      reactNote.textContent = replyMsg;
+      reactNote.style.display = "block";
+      if (lbl === "Ribbit!" || lbl === "Thanks") confetti(18);
+    };
+    reactBar.append(rb);
+  });
+
+  wrap.append(reactBar, reactNote);
+  rowOuter.append(ava, wrap);
+  gm.append(rowOuter);
+  gm.scrollTop = gm.scrollHeight;
 }
 
 const KB = [
@@ -3263,13 +3402,17 @@ async function checkGigiAI() {
     AIST = false;
   }
   const statusEl = $("#gigi-status");
-  if (statusEl) statusEl.textContent = AIST ? "Cloudflare AI" : T().chat.gigiAI;
+  if (statusEl) {
+    statusEl.textContent = AIST ? "AI On" : "Smart Guide";
+    statusEl.className = AIST ? "ai-on-badge" : "ai-on-badge smart";
+  }
   return AIST;
 }
 
 async function gask(q) {
   if (!q) return;
   say(q, true);
+  setGigiHeadMood("wow", true);
   const hasAI = await checkGigiAI();
   if (hasAI) {
     const ty = document.createElement("div");
@@ -3290,14 +3433,17 @@ function initGigiWidget() {
   const cb = $("#cb");
   const chatBox = $("#chat");
   const closeBtn = $("#chat-close");
+  const expandBtn = $("#chat-expand");
   const clearBtn = $("#chat-clear");
   const gf = $("#gf");
   if (!cb || !chatBox || !gf) return;
 
+  setGigiHeadMood("happy", false);
+
   const seedChat = () => {
     if ($("#gm")) $("#gm").innerHTML = "";
     HIST = [];
-    say(T().chat.gigiHi);
+    say(T().chat.gigiHi, false, [], [], "happy");
     $("#gc").innerHTML = ["Match gigs for me", "4 hrs at 90", "Stressed with school", "How do I get paid?"]
       .map((x) => `<button type="button">${x}</button>`)
       .join("");
@@ -3317,6 +3463,18 @@ function initGigiWidget() {
     }
   };
 
+  if (expandBtn) {
+    expandBtn.onclick = () => {
+      const exp = chatBox.classList.toggle("expanded");
+      expandBtn.textContent = exp ? "⤡" : "⤢";
+      expandBtn.title = exp ? "Shrink chat" : "Expand chat";
+      expandBtn.setAttribute("aria-label", exp ? "Shrink Gigi chat" : "Expand Gigi chat");
+      expandBtn.setAttribute("aria-expanded", String(exp));
+      if ($("#gm")) $("#gm").scrollTop = $("#gm").scrollHeight;
+      $("#gi")?.focus();
+    };
+  }
+
   if (clearBtn) {
     clearBtn.onclick = () => {
       seedChat();
@@ -3325,7 +3483,15 @@ function initGigiWidget() {
   }
 
   if (closeBtn) {
-    closeBtn.onclick = () => chatBox.classList.remove("open");
+    closeBtn.onclick = () => {
+      chatBox.classList.remove("open");
+      chatBox.classList.remove("expanded");
+      if (expandBtn) {
+        expandBtn.textContent = "⤢";
+        expandBtn.title = "Expand chat";
+        expandBtn.setAttribute("aria-expanded", "false");
+      }
+    };
   }
 
   gf.onsubmit = (e) => {
@@ -3528,7 +3694,7 @@ async function fin(id) {
     endorsed: [...document.querySelectorAll(".en:checked")].map((x) => x.value),
   };
   closeM();
-  if (await act(sb.from("applications").update(o).eq("id", id), "Passport stamped! Kroakser to your goal! 🐸")) confetti();
+  if (await act(sb.from("applications").update(o).eq("id", id), "Passport stamped! Another milestone unlocked! 🐸")) confetti();
 }
 
 function rateEmp(id) {
@@ -4040,13 +4206,49 @@ async function passPub(id) {
   const metaParts = [prv.hideSchool ? "" : p?.school, prv.hideTown ? "" : p?.municipality].filter(Boolean).map(esc).join(" · ");
   const validLinks = (port.links || []).map(safeUrl).filter(Boolean);
 
+  const pubRank = !p ? "" : p.done < 1 ? "Tadpole 🌱" : p.done < 5 ? "Tree Frog 🐸" : p.done < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
   $("#app").innerHTML = p
-    ? `<section><div class="band"><span class="chip sun">🛂 Giglet Passport</span><h1 style="font-size:2.3rem">${esc(p.full_name)}</h1>${metaParts ? `<p>${metaParts}</p>` : ""}${port.bio ? `<p style="margin-top:6px">${esc(port.bio)}</p>` : ""}${validLinks.length ? `<p style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">${validLinks.map((u, i) => `<a class="btn sm alt" href="${esc(u)}" target="_blank" rel="noopener noreferrer">🔗 Portfolio ${i + 1}</a>`).join("")}</p>` : ""}</div>
-       <div class="g4" style="margin-top:18px"><div class="card stat">Completed gigs<b>${p.done}</b></div></div>
-       <div class="card"><h3>Skills</h3>${(p.skills || []).map((s) => `<span class="sk">${esc(s)}</span>`).join("") || "—"}</div>
-       ${certs.length ? `<div class="card" style="margin-top:16px"><h3>🎓 Learning Micro-Certificates</h3><div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div></div>` : ""}
-       <div class="card" style="margin-top:16px"><h3>Verified work history</h3>${(p.stamps || []).map((s) => `<div class="row"><div><b>✔ ${esc(s.title)}</b> at ${esc(s.employer)}<div class="note">${esc(s.town)} · ${esc(s.date)} · ${s.hours} hrs · ${"⭐".repeat(s.rating || 0)}<br>“${esc(s.feedback || "")}”</div></div><span class="chip v">Verified</span></div>`).join("") || '<p class="note">No completed gigs yet.</p>'}</div>
-       <p class="note" style="margin-top:12px">Verified by Giglet. Work records come from employers and cannot be edited by the Gigler.</p></section>`
+    ? `<section>
+        <div class="passport-hero">
+          <div class="passport-top">
+            <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+              ${gigi(p.done >= 1 ? "wink" : "happy", "cap", 72)}
+              <div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+                  <span class="passport-rank-pill">${pubRank}</span>
+                  <span class="chip" style="margin:0;background:rgba(255,255,255,0.16);color:#FFF;border-color:rgba(255,255,255,0.3)">🛂 ${p.done} Verified Stamp${p.done === 1 ? "" : "s"}</span>
+                </div>
+                <h1 style="font-size:2.2rem;margin:0;color:#FFF">${esc(p.full_name)}</h1>
+                ${metaParts ? `<p style="margin:2px 0 0;opacity:0.9">${metaParts}</p>` : ""}
+              </div>
+            </div>
+          </div>
+          ${port.bio ? `<p style="margin:10px 0 0;opacity:0.95">${esc(port.bio)}</p>` : ""}
+          ${validLinks.length ? `<p style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">${validLinks.map((u, i) => `<a class="btn sm alt" href="${esc(u)}" target="_blank" rel="noopener noreferrer">🔗 Portfolio ${i + 1}</a>`).join("")}</p>` : ""}
+        </div>
+        <div class="card" style="margin-top:16px"><h3>🧰 Endorsed Skills</h3>${(p.skills || []).map((s) => `<span class="sk">${esc(s)}</span>`).join("") || "—"}</div>
+        ${certs.length ? `<div class="card" style="margin-top:16px"><h3>🎓 Learning Micro-Certificates</h3><div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div></div>` : ""}
+        <div class="card" style="margin-top:16px">
+          <h3>🛂 Verified Passport Stamps (${(p.stamps || []).length})</h3>
+          <div class="stamp-grid">
+            ${(p.stamps || [])
+              .map(
+                (s) => `<div class="stamp-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px">
+                    <span class="stamp-seal">✔ Verified Stamp</span>
+                    <span class="stamp-stars">${"⭐".repeat(Math.max(1, s.rating || 0))}</span>
+                  </div>
+                  <b style="font-size:1rem;display:block">${esc(s.title)}</b>
+                  <div class="note" style="margin:3px 0 6px">${esc(s.employer)} · 📍 ${esc(s.town)}</div>
+                  <div style="font-size:0.82rem;font-weight:800;color:var(--forest-deep)">${esc(s.date)} · ${s.hours} hrs</div>
+                  ${s.feedback ? `<p class="note" style="margin:6px 0 0;font-style:italic">“${esc(s.feedback)}”</p>` : ""}
+                </div>`
+              )
+              .join("") || '<p class="note">No completed gigs yet.</p>'}
+          </div>
+        </div>
+        <p class="note" style="margin-top:12px">Verified by Giglet. Work records come from employers and cannot be edited by the Gigler.</p>
+      </section>`
     : '<section class="card"><h2>Passport not found</h2><p>This link may be private or incorrect.</p></section>';
 }
 
