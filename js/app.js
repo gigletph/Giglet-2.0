@@ -10,6 +10,7 @@ import {
   trustScore as trust,
   explainTrustScore,
   distanceBetweenTowns,
+  distanceToGig,
   hasScheduleConflict,
   scoreSmartMatch,
   formatRating,
@@ -21,6 +22,9 @@ import {
   getPayoutMethodMeta,
   isPayoutConfigured,
   computePayoutSummary,
+  POND_REWARDS,
+  computePondRewards,
+  computePassportRank,
 } from "./logic.js";
 import { LANGUAGES, getTX } from "./i18n.js";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
@@ -115,6 +119,9 @@ let HERO_IDX = 0;
 let CAL = { y: new Date().getFullYear(), m: new Date().getMonth(), sel: null };
 let LEARN_TAB = "courses";
 let CLOUD_SYNCED_AT = null;
+let POST_MAP = null;
+let POST_MARKER = null;
+let FOCUS_GIG_ID = null;
 let sb = null;
 
 const ukey = (k) => `${k}_${S.user?.id || "guest"}`;
@@ -142,8 +149,14 @@ const togShortlist = (sid) => {
   syncCloudBackup();
   render();
 };
-const getGameStats = () => readStore(ukey("game"), { best: 0, plays: 0, xp: 0, lastScore: 0 });
+const getGameStats = () => readStore(ukey("game"), { best: 0, plays: 0, xp: 0, coins: 0, lastScore: 0, hat: "" });
 const saveGameStats = (v) => { writeStore(ukey("game"), v); syncCloudBackup(); };
+function equipGigiHat(hat) {
+  const cur = getGameStats();
+  saveGameStats({ ...cur, hat: hat || "" });
+  toast("Updated your Gigi companion look! 🐸");
+  render();
+}
 const getTips = () => readStore("community_tips", DEFAULT_TIPS);
 const addTip = (tip) => writeStore("community_tips", [tip, ...getTips()].slice(0, 24));
 
@@ -183,7 +196,7 @@ function hydrateCloudBackup() {
   if (!S.user) return;
   const cloud = (S.p && typeof S.p.app_state === "object" && S.p.app_state) ? S.p.app_state : {};
   const gCerts = readStore("certs_guest", []);
-  const gGame = readStore("game_guest", { best: 0, plays: 0, xp: 0, lastScore: 0 });
+  const gGame = readStore("game_guest", { best: 0, plays: 0, xp: 0, coins: 0, lastScore: 0, hat: "" });
   const gPrefs = readStore("prefs_guest", null);
   const gAvail = readStore("avail_guest", {});
   const gPort = readStore("port_guest", null);
@@ -208,7 +221,9 @@ function hydrateCloudBackup() {
     best: Math.max(localGame.best || 0, gGame.best || 0, cloudGame.best || 0),
     plays: Math.max(localGame.plays || 0, gGame.plays || 0, cloudGame.plays || 0),
     xp: Math.max(localGame.xp || 0, gGame.xp || 0, cloudGame.xp || 0),
+    coins: Math.max(localGame.coins || 0, gGame.coins || 0, cloudGame.coins || 0),
     lastScore: localGame.lastScore || cloudGame.lastScore || gGame.lastScore || 0,
+    hat: localGame.hat || cloudGame.hat || gGame.hat || "",
   };
   writeStore(ukey("game"), mergedGame);
 
@@ -388,6 +403,7 @@ function modal(h) {
 }
 
 function closeM() {
+  if (POST_MAP && !$("#post-pin-map")) destroyPinPicker();
   $("#mod")?.remove();
   CONFIRM_CB = null;
   document.body.style.overflow = "";
@@ -464,6 +480,9 @@ async function load() {
       t: g.title,
       c: g.category,
       m: g.municipality,
+      loc: g.location_address || "",
+      lat: g.lat != null ? Number(g.lat) : null,
+      lng: g.lng != null ? Number(g.lng) : null,
       d: g.work_date,
       h: g.hours_text,
       hr: +g.hours,
@@ -853,6 +872,7 @@ function card(g) {
   const isPast = !!(g.d && g.d < tdy());
   const tx = T();
   const modeLabel = g.mode === "online" ? "💻 Online · 18+" : "🏢 Physical · 15+";
+  const whereLine = g.mode === "online" ? "💻 Online (Remote)" : `📍 ${esc(g.loc ? `${g.loc}, ${g.m}` : g.m)}`;
   return `<div class="card interactive-card anim-card gig-card">
     <div class="gig-top">
       <span class="gig-cat-label">${CI[g.c] || "🧰"} ${esc(g.c)}</span>
@@ -866,7 +886,7 @@ function card(g) {
       </div>
     </div>
     <h3 style="margin:0 0 4px">${esc(g.t)}</h3>
-    <div class="note">${esc(en(g))}${ver(g) ? " ✔" : ""} · 📍 ${esc(g.m)}${r ? ` · ⭐ ${r}` : ""}</div>
+    <div class="note">${esc(en(g))}${ver(g) ? " ✔" : ""} · ${whereLine}${r ? ` · ⭐ ${r}` : ""}</div>
     <div class="gig-meta-line">
       📅 ${fmt(g.d)} · ${esc(g.h)} (${hrs} hr${hrs === 1 ? "" : "s"}) · ${modeLabel}<br>
       👥 ${g.st === "open" && !isPast ? `${spotsLeft}/${g.n} open` : `${g.n} ${esc(tx.gigs.needed)}`}${g.p && g.p !== "—" ? " · 🎁 " + esc(g.p) : ""}<br>
@@ -1318,7 +1338,6 @@ const views = {
     const wait = pSum.awaitingConfirm;
     const owed = pSum.unpaid;
     const upc = ms.filter((a) => a.status === "Accepted");
-    const lvl = d.length < 1 ? "Tadpole 🌱" : d.length < 5 ? "Tree Frog 🐸" : d.length < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
     const prefs = getPrefs();
     const rec = live()
       .filter((g) => !ms.some((a) => a.gig_id === g.id))
@@ -1328,11 +1347,9 @@ const views = {
 
     const certs = getCerts();
     const gameStats = getGameStats();
-    const xp = d.length * 10 + certs.length * 15 + (gameStats.xp || 0);
-    const nextXp = xp < 10 ? 10 : xp < 50 ? 50 : xp < 100 ? 100 : Math.ceil((xp + 25) / 50) * 50;
-    const prevXp = xp < 10 ? 0 : xp < 50 ? 10 : xp < 100 ? 50 : nextXp - 50;
-    const nextRank = xp < 10 ? "Tree Frog 🐸" : xp < 50 ? "Rising Hopper ⭐" : xp < 100 ? "Pond Champion 🏆" : "Pond Legend 🌟";
-    const xpPct = Math.min(100, Math.max(8, Math.round(((xp - prevXp) / Math.max(1, nextXp - prevXp)) * 100)));
+    const rankInfo = computePassportRank(d.length, certs.length, gameStats);
+    const { xp, rank: lvl, nextXp, nextRank, xpPct, rewards: pondRw } = rankInfo;
+    const heroHat = pondRw.equippedHat || "cap";
 
     const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["a", "Applications"], ["e", "Earnings"], ["c", "Calendar"], ["p", "Passport"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button><button class="btn sm alt" onclick="go('play')">🐸 Play</button></div>`;
     let b = "";
@@ -1352,13 +1369,19 @@ const views = {
 
       b = `
         <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
-          ${gigi("happy", "cap", 84)}
+          ${gigi("happy", heroHat, 84)}
           <div style="flex:1;min-width:220px">
             <h3>${greet()}, Gigler ${esc(myName().split(" ")[0])}! 🍃</h3>
-            <p class="note">${["Reply to employers within a day—it boosts your Trust score!", "Arrive 10 minutes early and say hello with a smile.", "Save part of each payout. Every hop adds up!"][new Date().getDate() % 3]}</p>
-            <p><span class="chip sun">${lvl}</span><span class="chip">🔥 ${d.length} gigs done</span><span class="chip v">🎓 ${certs.length} certs</span><span class="chip">🏆 ${gameStats.best || 0} Pond Hop</span></p>
+            <p class="note">${["Reply to employers within a day—it boosts your Trust score!", "Arrive 10 minutes early and say hello with a smile.", "Play Pond Hop or finish courses to level up your Passport Rank & unlock badges!"][new Date().getDate() % 3]}</p>
+            <p>
+              <span class="chip sun">${lvl}</span>
+              <span class="chip">🔥 ${d.length} gigs done</span>
+              <span class="chip v">🎓 ${certs.length} certs</span>
+              <span class="chip">🪙 ${pondRw.stats.coins} coins · 🏆 ${pondRw.stats.best} best</span>
+              ${pondRw.scamSpotterReady ? '<span class="chip v">🛡️ Scam-Spotter Ready</span>' : ""}
+            </p>
             <div class="xp-strip">
-              <div class="xp-head"><span>⚡ ${xp} XP</span><span>Next: ${nextRank} (${nextXp} XP)</span></div>
+              <div class="xp-head"><span>⚡ ${xp} Passport XP</span><span>Next: ${nextRank} (${nextXp} XP)</span></div>
               <div class="xp-bar"><span class="xp-fill" style="width:${xpPct}%"></span></div>
             </div>
           </div>
@@ -1545,33 +1568,34 @@ const views = {
       const prv = getPrivacy();
       const trExp = explainTrustScore(S.stu[S.user.id]);
       const pStats = getGameStats();
-      const pXp = d.length * 10 + certs.length * 50 + (pStats.xp || 0);
-      const pRank = d.length < 1 ? "Tadpole 🌱" : d.length < 5 ? "Tree Frog 🐸" : d.length < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
-      const pNextXp = pXp < 50 ? 50 : pXp < 150 ? 150 : pXp < 300 ? 300 : Math.ceil((pXp + 50) / 100) * 100;
-      const pPrevXp = pXp < 50 ? 0 : pXp < 150 ? 50 : pXp < 300 ? 150 : pNextXp - 100;
-      const pXpPct = Math.min(100, Math.max(8, Math.round(((pXp - pPrevXp) / Math.max(1, pNextXp - pPrevXp)) * 100)));
+      const pInfo = computePassportRank(d.length, certs.length, pStats);
+      const { xp: pXp, rank: pRank, nextXp: pNextXp, xpPct: pXpPct, rewards: pRw } = pInfo;
       const r3 = (a) => Math.round(((a.rating_quality || 0) + (a.rating_punctuality || 0) + (a.rating_attitude || 0)) / 3);
       const emptySlots = Math.max(0, 3 - d.length);
       const quests = [
-        ["First Hop!", d.length >= 1, `${Math.min(d.length, 1)}/1 gig`, "🌱", "+10 XP"],
-        ["Pond Regular", d.length >= 5, `${Math.min(d.length, 5)}/5 gigs`, "🐸", "+50 XP"],
-        ["Pond Champion", d.length >= 10, `${Math.min(d.length, 10)}/10 gigs`, "🏆", "+100 XP"],
+        ["First Hop!", d.length >= 1, `${Math.min(d.length, 1)}/1 gig`, "🌱", "+35 XP"],
+        ["Pond Regular", d.length >= 5, `${Math.min(d.length, 5)}/5 gigs`, "🐸", "+175 XP"],
+        ["Pond Champion", d.length >= 10, `${Math.min(d.length, 10)}/10 gigs`, "🏆", "+350 XP"],
         ["Trusted 5★", d.some((a) => r3(a) >= 5), "5-star employer review", "⭐", "+30 XP"],
         ["Skill Explorer", (S.p?.skills || []).length >= 3, `${Math.min((S.p?.skills || []).length, 3)}/3 skills`, "🧰", "+20 XP"],
         ["Learning Grad", certs.length >= 2, `${Math.min(certs.length, 2)}/2 micro-certs`, "🎓", "+100 XP"],
-        ["Pond Hop Pro", (pStats.best || 0) >= 250, `Best: ${pStats.best || 0}/250 pts`, "🕹️", "+Game XP"],
+        ["Lily Hopper", pRw.unlockedIds.includes("lily_hopper"), `${Math.min(pRw.stats.coins, 30)}/30 Pond Coins`, "🪷", "+15 XP & Cap"],
+        ["Scam-Spotter Ready", pRw.scamSpotterReady, `Best: ${pRw.stats.best}/120 pts`, "🛡️", "Employer badge"],
+        ["Golden Lotus", pRw.unlockedIds.includes("golden_lotus"), `${Math.min(pRw.stats.coins, 120)}/120 Pond Coins`, "👑", "+40 XP & Crown"],
         ["Public Ready", !!S.p?.share_passport, "Shareable CV link on", "🔗", "+Bonus"],
       ];
       const unlockedCnt = quests.filter((q) => q[1]).length;
+      const passportAcc = pRw.equippedHat || (ageOf(S.p?.birthdate) >= 18 || S.p?.consent_status === "verified" ? "shield" : "cap");
       b =
         `<div class="passport-hero">
           <div class="passport-top">
             <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
-              ${gigi(d.length >= 1 ? "wink" : "happy", ageOf(S.p?.birthdate) >= 18 || S.p?.consent_status === "verified" ? "shield" : "cap", 76)}
+              ${gigi(d.length >= 1 || pRw.unlocked.length ? "wink" : "happy", passportAcc, 76)}
               <div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
                   <span class="passport-rank-pill">${pRank}</span>
                   <span class="chip" style="margin:0;background:rgba(255,255,255,0.16);color:#FFF;border-color:rgba(255,255,255,0.3)">🛂 ${d.length} Stamp${d.length === 1 ? "" : "s"}</span>
+                  ${pRw.scamSpotterReady ? '<span class="chip" style="margin:0;background:#22C55E;color:#fff;border-color:#16A34A">🛡️ Scam-Spotter Ready</span>' : ""}
                 </div>
                 <h2 style="margin:0;font-size:1.75rem">${esc(myName())} · Giglet Passport</h2>
                 <p style="margin:2px 0 0;opacity:0.9;font-size:0.88rem">${esc(S.p?.school || "South Cotabato Student")} ${S.p?.municipality ? "· " + esc(S.p.municipality) : ""}</p>
@@ -1581,7 +1605,7 @@ const views = {
           </div>
           <div class="passport-xp-box">
             <div class="passport-xp-head">
-              <span>⚡ ${pXp} Passport XP (${d.length * 10} Gigs + ${certs.length * 50} Learn + ${pStats.xp || 0} Pond Hop)</span>
+              <span>⚡ ${pXp} Passport XP (${d.length * 35} Gigs + ${certs.length * 50} Learn + ${pRw.stats.xp + pRw.bonusXp} Pond Hop)</span>
               <span>Next milestone: ${pNextXp} XP</span>
             </div>
             <div class="passport-xp-bar"><span class="passport-xp-fill" style="width:${pXpPct}%"></span></div>
@@ -1589,12 +1613,26 @@ const views = {
           <div class="passport-stats-row">
             <div class="passport-mini-stat"><span>Trust Score</span><b>${trExp.score != null ? `${trExp.score}/100` : "New"}</b></div>
             <div class="passport-mini-stat"><span>Verified Stamps</span><b>${d.length}</b></div>
-            <div class="passport-mini-stat"><span>Badges Unlocked</span><b>${unlockedCnt}/${quests.length}</b></div>
-            <div class="passport-mini-stat"><span>Pond Hop Best</span><b>${pStats.best || 0} pts</b></div>
+            <div class="passport-mini-stat"><span>Quests Done</span><b>${unlockedCnt}/${quests.length}</b></div>
+            <div class="passport-mini-stat"><span>Pond Coins</span><b>🪙 ${pRw.stats.coins}</b></div>
           </div>
         </div>` +
         consentCard() +
         `<div class="card" style="margin-top:16px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <h3 style="margin:0">🐸 Pond Hop Rewards & Gigi Companion Look (${pRw.unlocked.length}/${POND_REWARDS.length})</h3>
+            <button class="btn sm sun" onclick="go('play')">🐸 Play Pond Hop</button>
+          </div>
+          <p class="note" style="margin:4px 0 8px">Collect Pond Coins & beat high scores to rank up faster, equip Gigi accessories on your Passport, and unlock the <b>🛡️ Scam-Spotter Ready</b> badge employers see on your applications.</p>
+          ${
+            pRw.unlocked.length
+              ? `<div class="hat-picker">
+                  ${pRw.unlocked.map((u) => `<button type="button" class="btn sm ${pRw.equippedHat === u.hat ? "sun" : "alt"}" onclick="equipGigiHat('${u.hat}')">${u.icon} Equip ${u.title}</button>`).join("")}
+                </div>`
+              : `<div class="note">Next up: <b>${pRw.next.icon} ${pRw.next.title}</b> — ${pRw.next.reqLabel} (${pRw.next.current}/${pRw.next.target})</div>`
+          }
+        </div>
+        <div class="card" style="margin-top:16px">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <h3 style="margin:0">🛂 Verified Stamp Book (${d.length})</h3>
             <span class="note">${esc(trExp.summary)}</span>
@@ -1610,7 +1648,7 @@ const views = {
                         <span class="stamp-stars">${"⭐".repeat(Math.max(1, r3(a)))}</span>
                       </div>
                       <b style="font-size:1rem;display:block">${esc(g.t)}</b>
-                      <div class="note" style="margin:3px 0 6px">${esc(en(g))} · 📍 ${esc(g.m)}</div>
+                      <div class="note" style="margin:3px 0 6px">${esc(en(g))} · 📍 ${esc(g.loc ? `${g.loc}, ${g.m}` : g.m)}</div>
                       <div style="font-size:0.82rem;font-weight:800;color:var(--forest-deep)">${fmt(g.d)} · ${effHrs(g)} hrs · ₱${P(g)}</div>
                       ${a.feedback ? `<p class="note" style="margin:6px 0 0;font-style:italic">“${esc(a.feedback)}”</p>` : ""}
                     </div>`
@@ -1624,7 +1662,7 @@ const views = {
         <div class="card" style="margin-top:16px">
           <h3>🎓 Learning Micro-Certificates (${certs.length}/${COURSES.length})</h3>
           ${certs.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div>` : '<p class="note">Complete quick quizzes in the Learning Corner to earn verified badges (+50 XP each) for your Passport.</p>'}
-          <p style="margin-top:10px"><button class="btn sm sun" onclick="go('learn')">Open Learning Corner</button> <button class="btn sm alt" onclick="go('play')">Play Pond Hop (+XP)</button></p>
+          <p style="margin-top:10px"><button class="btn sm sun" onclick="go('learn')">Open Learning Corner</button> <button class="btn sm alt" onclick="go('play')">Play Pond Hop (+Rewards)</button></p>
         </div>
         <div class="card" style="margin-top:16px">
           <h3>📁 Gigler Portfolio & Bio</h3>
@@ -1703,7 +1741,8 @@ const views = {
             (g) => `<div>${card(g)}<p style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 4px">
               <button class="btn sm alt" onclick="g2(${g.id},'${g.st === "closed" ? "open" : "closed"}')">${g.st === "closed" ? "Reopen" : "Close"}</button>
               <button class="btn sm alt" onclick="ed(${g.id})">Edit pay</button>
-              <button class="btn sm alt" onclick="editPD(${g.id})">📍 Details</button>
+              ${g.mode !== "online" ? `<button class="btn sm alt" onclick="editGigLoc(${g.id})">📍 Pin / Address</button>` : ""}
+              <button class="btn sm alt" onclick="editPD(${g.id})">🔐 Private notes</button>
               <button class="btn sm alt" onclick="DUP=gg(${g.id});TB.e='p';render()">Duplicate</button>
               <button class="btn sm bad" onclick="rm(${g.id})">Remove</button>
             </p></div>`
@@ -1712,6 +1751,8 @@ const views = {
       }</div>`;
     }
     if (t === "p") {
+      const defTown = DUP?.m || S.p?.municipality || "Koronadal City";
+      const defCoords = DUP?.lat != null && DUP?.lng != null ? [DUP.lat, DUP.lng] : MU[defTown] || [6.503, 124.847];
       b = `<div class="card"><h3>Post a new gig</h3>
         <form onsubmit="postGig(event)" oninput="est()">
           <label>Start from a template (optional)</label>
@@ -1719,7 +1760,7 @@ const views = {
           <label>Job title</label><input name="t" required value="${v("t")}">
           <div class="g4">
             <div><label>Mode</label><select name="mode" onchange="empModeSw(this.value)"><option value="physical" ${DUP?.mode !== "online" ? "selected" : ""}>🏢 Physical (in person)</option><option value="online" ${DUP?.mode === "online" ? "selected" : ""}>💻 Online (remote, 18+)</option></select></div>
-            <div id="emp-mu-wrap" ${DUP?.mode === "online" ? 'style="display:none"' : ""}><label>City / Municipality</label><select name="m">${Object.keys(MU).map((m) => `<option ${DUP?.m === m ? "selected" : ""}>${m}</option>`).join("")}</select></div>
+            <div id="emp-mu-wrap" ${DUP?.mode === "online" ? 'style="display:none"' : ""}><label>City / Municipality</label><select name="m" id="post-mu" onchange="onTownChangePost(this.value,'post')">${Object.keys(MU).map((m) => `<option ${defTown === m ? "selected" : ""}>${m}</option>`).join("")}</select></div>
             <div><label>Category</label><select name="c">${CATS.map((m) => `<option ${DUP?.c === m ? "selected" : ""}>${m}</option>`).join("")}</select></div>
             <div><label>Date</label><input type="date" name="d" required min="${tdy()}"></div>
             <div><label>Start time</label><input type="time" name="st" required value="${DUP?.stt || "09:00"}"></div>
@@ -1728,10 +1769,23 @@ const views = {
             <div><label>Giglers needed</label><input type="number" name="n" min="1" value="${DUP?.n || 1}"></div>
             <div><label>Perks</label><input name="p" value="${DUP && DUP.p !== "—" ? v("p") : ""}"></div>
           </div>
+          <div id="emp-loc-wrap" ${DUP?.mode === "online" ? 'style="display:none"' : ""}>
+            <label>Venue / Street / Barangay address <span class="note">(shown on gig card & map)</span></label>
+            <div class="pin-addr-row">
+              <input name="loc_addr" id="post-loc-addr" ${DUP?.mode === "online" ? "" : "required"} maxlength="160" value="${v("loc")}" placeholder="e.g. KCC Mall of Marbel, Morales Ave or Brgy. Sto. Niño Public Market">
+              <button type="button" class="btn sm alt" id="post-find-pin" onclick="geocodeGigPin('post')">📍 Find on Map</button>
+            </div>
+            <input type="hidden" name="lat" id="post-lat" value="${DUP?.lat != null ? DUP.lat : defCoords[0]}">
+            <input type="hidden" name="lng" id="post-lng" value="${DUP?.lng != null ? DUP.lng : defCoords[1]}">
+            <div id="post-pin-map" class="pin-picker-map" aria-label="Exact gig location pin picker"></div>
+            <div class="pin-status">
+              <span id="post-pin-label">📍 Pin set near ${esc(defTown)} (${defCoords[0].toFixed(4)}, ${defCoords[1].toFixed(4)}) — tap or drag the pin to the exact venue!</span>
+            </div>
+          </div>
           <label>Requirements</label><input name="q" value="${DUP && DUP.q !== "—" ? v("q") : ""}">
           <label>Description</label><textarea name="x" required>${v("x")}</textarea>
-          <h3 style="margin-top:14px">📍 Private meeting details <span class="note">(only accepted Giglers see these)</span></h3>
-          <label>Exact address / meeting point</label><input name="addr">
+          <h3 style="margin-top:14px">🔐 Private meeting details <span class="note">(room/gate/contact person — only accepted Giglers see these)</span></h3>
+          <label>Exact meetup spot / booth / room</label><input name="addr" placeholder="e.g. Ground Floor Main Atrium, Booth #4">
           <label>Contact person</label><input name="cp">
           <label>Contact number</label><input name="cn" ${PHA}>
           <label>Instructions (dress code, what to bring)</label><textarea name="ins"></textarea>
@@ -1952,7 +2006,8 @@ const views = {
     const gameStats = getGameStats();
     const courseXp = certs.length * 50;
     const maxXp = COURSES.length * 50;
-    const totalXp = courseXp + (gameStats.xp || 0);
+    const rw = computePondRewards(gameStats);
+    const totalXp = courseXp + (gameStats.xp || 0) + rw.bonusXp;
     const pct = maxXp ? Math.min(100, Math.round((courseXp / maxXp) * 100)) : 0;
     const backDest = S.user ? dash() : "home";
     const backLabel = S.user ? "← Return to Dashboard" : "← Return Home";
@@ -1962,13 +2017,13 @@ const views = {
         ${LEARN_TAB !== "courses" ? `<button type="button" class="btn sm alt" onclick="setLearnTab('courses')">🎓 Back to Courses</button>` : ""}
       </div>
       <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
-        ${gigi("happy", "cap", 84)}
+        ${gigi("happy", rw.equippedHat || "cap", 84)}
         <div style="flex:1;min-width:220px">
           <span class="chip sun">🎓 Micro-Certificates, Pond Hop & Tips</span>
           <h1 style="font-size:2.1rem;margin:4px 0">Giglet Learning Corner</h1>
-          <p class="note" style="margin:0">Take 3-minute mini-lessons, play <b>Pond Hop: Shift Rush</b> to stack bonus XP, and unlock badges for your Giglet Passport.</p>
+          <p class="note" style="margin:0">Take 3-minute mini-lessons or play <b>Pond Hop: Shift Rush</b> to stack <b>Passport XP</b>, unlock <b>Gigi Hats</b>, and earn your <b>🛡️ Scam-Spotter</b> badge.</p>
           <div class="xp-strip">
-            <div class="xp-head"><span>⚡ ${totalXp} Total XP (${courseXp} Learn + ${gameStats.xp || 0} Game)</span><span>${certs.length}/${COURSES.length} badges unlocked</span></div>
+            <div class="xp-head"><span>⚡ ${totalXp} Total XP (${courseXp} Learn + ${rw.stats.xp + rw.bonusXp} Pond Hop · 🪙 ${rw.stats.coins} coins)</span><span>${certs.length}/${COURSES.length} certs · ${rw.unlocked.length}/${POND_REWARDS.length} rewards</span></div>
             <div class="xp-bar"><i class="xp-fill" style="width:${Math.max(4, pct)}%"></i></div>
           </div>
           <div class="learn-seg" role="tablist" aria-label="Learning Corner views">
@@ -2410,7 +2465,7 @@ function drawList() {
   const tx = T();
   let L = live().filter(
     (g) =>
-      (!f.q || (g.t + en(g) + g.x + g.c + g.m).toLowerCase().includes(f.q.toLowerCase())) &&
+      (!f.q || (g.t + en(g) + g.x + g.c + g.m + (g.loc || "")).toLowerCase().includes(f.q.toLowerCase())) &&
       (!f.m || g.m === f.m) &&
       (!f.c || g.c === f.c) &&
       (!f.mo || g.mode === f.mo) &&
@@ -2535,7 +2590,7 @@ function detail(id) {
     <p>${esc(g.x)}</p>
     <p>
       <b>Employer:</b> <a href="#" onclick="ecard('${g.eid}');return false">${esc(en(g))}</a><br>
-      <b>Where:</b> ${on ? "Online (remote). Meeting link is shared after acceptance." : esc(g.m) + (ok ? " (exact address below)" : " (exact spot shared after acceptance)") + ` · <a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(g.m + ", South Cotabato")}">Directions</a>`}<br>
+      <b>Where:</b> ${on ? "Online (remote). Meeting link is shared after acceptance." : esc(g.loc ? `${g.loc}, ${g.m}` : g.m) + (ok ? " (meetup notes unlocked below)" : !g.loc ? " (exact spot shared after acceptance)" : "") + ` · <a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(g.lat != null && g.lng != null ? `${g.lat},${g.lng}` : (g.loc ? `${g.loc}, ` : "") + g.m + ", South Cotabato")}">Directions</a> · <a href="#" onclick="focusGigOnMap(${g.id});return false">🗺️ View on Map</a>`}<br>
       <b>When:</b> ${fmt(g.d)}, ${esc(g.h)} (${hrs} hr${hrs === 1 ? "" : "s"})<br>
       <b>Needs:</b> ${esc(g.q)}<br>
       <b>Perks:</b> ${esc(g.p)} · <b>Spots:</b> ${g.n}<br>
@@ -2772,8 +2827,102 @@ function est() {
 }
 
 function empModeSw(mode) {
+  const on = mode === "online";
   const w = $("#emp-mu-wrap");
-  if (w) w.style.display = mode === "online" ? "none" : "";
+  const lw = $("#emp-loc-wrap");
+  const locIn = $("#post-loc-addr");
+  if (w) w.style.display = on ? "none" : "";
+  if (lw) lw.style.display = on ? "none" : "";
+  if (locIn) locIn.required = !on;
+  if (!on) {
+    setTimeout(() => {
+      if (POST_MAP) POST_MAP.invalidateSize();
+      else {
+        const lat = parseFloat($("#post-lat")?.value);
+        const lng = parseFloat($("#post-lng")?.value);
+        const town = $("#post-mu")?.value || "Koronadal City";
+        initPinPicker("post", Number.isFinite(lat) ? lat : null, Number.isFinite(lng) ? lng : null, town);
+      }
+    }, 60);
+  }
+}
+
+function destroyPinPicker() {
+  if (POST_MAP) {
+    try { POST_MAP.remove(); } catch {}
+    POST_MAP = null;
+    POST_MARKER = null;
+  }
+}
+
+function updatePinInputs(prefix, lat, lng, town) {
+  const latEl = $(`#${prefix}-lat`);
+  const lngEl = $(`#${prefix}-lng`);
+  const lbl = $(`#${prefix}-pin-label`);
+  if (latEl) latEl.value = lat.toFixed(6);
+  if (lngEl) lngEl.value = lng.toFixed(6);
+  if (lbl) lbl.textContent = `📍 Exact pin set${town ? ` in ${town}` : ""} (${lat.toFixed(4)}, ${lng.toFixed(4)}) — drag or tap map to adjust`;
+}
+
+function initPinPicker(prefix = "post", initLat = null, initLng = null, town = "Koronadal City") {
+  const box = $(`#${prefix}-pin-map`);
+  if (!box || !window.L) return;
+  destroyPinPicker();
+  const base = MU[town] || [6.503, 124.847];
+  const lat = Number.isFinite(initLat) ? initLat : base[0];
+  const lng = Number.isFinite(initLng) ? initLng : base[1];
+  POST_MAP = L.map(box, { zoomControl: true }).setView([lat, lng], 14);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(POST_MAP);
+  POST_MARKER = L.marker([lat, lng], { draggable: true }).addTo(POST_MAP);
+  const sync = (ll) => updatePinInputs(prefix, ll.lat, ll.lng, $(`#${prefix}-mu`)?.value || town);
+  POST_MARKER.on("dragend", () => sync(POST_MARKER.getLatLng()));
+  POST_MAP.on("click", (ev) => {
+    POST_MARKER.setLatLng(ev.latlng);
+    sync(ev.latlng);
+  });
+  setTimeout(() => POST_MAP?.invalidateSize(), 80);
+}
+
+function onTownChangePost(town, prefix = "post") {
+  const c = MU[town];
+  if (!c) return;
+  updatePinInputs(prefix, c[0], c[1], town);
+  if (POST_MAP && POST_MARKER) {
+    POST_MARKER.setLatLng(c);
+    POST_MAP.flyTo(c, 14);
+  }
+}
+
+async function geocodeGigPin(prefix = "post") {
+  const qRaw = ($(`#${prefix}-loc-addr`)?.value || "").trim();
+  const town = $(`#${prefix}-mu`)?.value || "Koronadal City";
+  if (!qRaw) return toast("Type a venue, street, or barangay first.");
+  const btn = $(`#${prefix}-find-pin`);
+  if (btn) { btn.disabled = true; btn.textContent = "Finding…"; }
+  try {
+    const query = `${qRaw}, ${town}, South Cotabato, Philippines`;
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ph&viewbox=124.3,6.8,125.4,5.9&q=${encodeURIComponent(query)}`;
+    const r = await fetch(url);
+    const data = r.ok ? await r.json() : [];
+    if (Array.isArray(data) && data[0]) {
+      const lat = parseFloat(data[0].lat);
+      const lng = parseFloat(data[0].lon);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        updatePinInputs(prefix, lat, lng, town);
+        if (POST_MAP && POST_MARKER) {
+          POST_MARKER.setLatLng([lat, lng]);
+          POST_MAP.flyTo([lat, lng], 16);
+        }
+        toast("Found address on map! Drag pin slightly if needed 📍");
+        return;
+      }
+    }
+    toast("Landmark not in map search — drag or tap the map pin directly to set the exact spot!");
+  } catch {
+    toast("Map lookup offline — tap or drag the pin on the map manually.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📍 Find on Map"; }
+  }
 }
 
 async function postGig(e) {
@@ -2787,45 +2936,117 @@ async function postGig(e) {
   if (+f.r < MIN_RATE) return toast(`Minimum rate is ₱${MIN_RATE}/hr (Region XII minimum wage).`);
   if (f.d < tdy()) return toast("Pick today or a future date.");
   if (!on && !f.m) return toast("Choose a city or municipality.");
+  const locAddr = on ? null : (f.loc_addr || "").trim() || null;
+  if (!on && !locAddr) return toast("Please enter the venue, street, or barangay address.");
   if (f.cn && !isPH(f.cn)) return toast("Contact number must be 11 digits starting with 09.");
+  const latVal = !on && f.lat !== "" && Number.isFinite(Number(f.lat)) ? Number(f.lat) : null;
+  const lngVal = !on && f.lng !== "" && Number.isFinite(Number(f.lng)) ? Number(f.lng) : null;
   if (b) b.disabled = true;
   try {
-    const r = await sb
+    const basePayload = {
+      employer_id: S.user.id,
+      title: f.t,
+      category: f.c,
+      municipality: on ? "Online" : f.m,
+      mode: f.mode || "physical",
+      work_date: f.d,
+      hours_text: t12(f.st) + " – " + t12(f.et),
+      start_time: f.st,
+      end_time: f.et,
+      hours: hrs,
+      rate: +f.r,
+      slots: +f.n,
+      perks: f.p || null,
+      requirements: f.q || null,
+      description: f.x,
+    };
+    let r = await sb
       .from("gigs")
-      .insert({
-        employer_id: S.user.id,
-        title: f.t,
-        category: f.c,
-        municipality: on ? "Online" : f.m,
-        mode: f.mode || "physical",
-        work_date: f.d,
-        hours_text: t12(f.st) + " – " + t12(f.et),
-        start_time: f.st,
-        end_time: f.et,
-        hours: hrs,
-        rate: +f.r,
-        slots: +f.n,
-        perks: f.p || null,
-        requirements: f.q || null,
-        description: f.x,
-      })
+      .insert({ ...basePayload, location_address: locAddr, lat: latVal, lng: lngVal })
       .select("id,review_status,review_note")
       .single();
 
+    if (r.error && /location_address|lat|lng|column/i.test(r.error.message || "")) {
+      r = await sb.from("gigs").insert(basePayload).select("id,review_status,review_note").single();
+    }
     if (r.error) return toast(r.error.message);
-    if (f.addr || f.cp || f.cn || f.ins) {
-      await sb.from("gig_private").insert({ gig_id: r.data.id, address: f.addr, contact_person: f.cp, contact_number: f.cn, instructions: f.ins });
+
+    const privAddr = (f.addr || locAddr || "").trim();
+    if (privAddr || f.cp || f.cn || f.ins) {
+      await sb.from("gig_private").insert({
+        gig_id: r.data.id,
+        address: privAddr,
+        contact_person: f.cp,
+        contact_number: f.cn,
+        instructions: f.ins,
+      });
     }
     DUP = null;
+    destroyPinPicker();
     TB.e = "l";
     await load();
     render();
     if (r.data.review_status === "flagged") {
       modal(`<h2>⚠ Your gig is under review</h2><p>It was held back automatically: <b>${esc(r.data.review_note || "needs a quick check")}</b>.</p><button class="btn sun" onclick="closeM()">OK</button>`);
     } else {
-      toast(S.p?.verified ? "Gig published! 🐸" : "Saved. It shows as Unverified until you're verified.");
+      toast(S.p?.verified ? "Gig published with exact location pin! 📍🐸" : "Saved. It shows as Unverified until you're verified.");
       confetti(30);
     }
+  } finally {
+    if (b) b.disabled = false;
+  }
+}
+
+function editGigLoc(id) {
+  const g = gg(id);
+  if (!g || g.mode === "online") return;
+  const town = g.m && MU[g.m] ? g.m : "Koronadal City";
+  const coords = g.lat != null && g.lng != null ? [g.lat, g.lng] : MU[town] || [6.503, 124.847];
+  modal(`<h2>📍 Edit gig address & map pin</h2>
+    <p class="note">${esc(g.t)} · ${esc(town)}</p>
+    <form onsubmit="saveGigLoc(event,${id})">
+      <label>Town / Municipality</label>
+      <select name="m" id="edit-mu" onchange="onTownChangePost(this.value,'edit')">${Object.keys(MU).map((m) => `<option ${town === m ? "selected" : ""}>${m}</option>`).join("")}</select>
+      <label>Venue / Street / Barangay address</label>
+      <div class="pin-addr-row">
+        <input name="loc_addr" id="edit-loc-addr" required maxlength="160" value="${esc(g.loc || "")}" placeholder="e.g. Robinsons Place Gensan / Morales Ave">
+        <button type="button" class="btn sm alt" id="edit-find-pin" onclick="geocodeGigPin('edit')">📍 Find on Map</button>
+      </div>
+      <input type="hidden" name="lat" id="edit-lat" value="${coords[0]}">
+      <input type="hidden" name="lng" id="edit-lng" value="${coords[1]}">
+      <div id="edit-pin-map" class="pin-picker-map" aria-label="Edit gig map pin"></div>
+      <div class="pin-status"><span id="edit-pin-label">📍 Pin set (${coords[0].toFixed(4)}, ${coords[1].toFixed(4)}) — tap or drag marker</span></div>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button class="btn sun">Save location & pin</button>
+        <button type="button" class="btn alt" onclick="destroyPinPicker();closeM()">Cancel</button>
+      </p>
+    </form>`);
+  setTimeout(() => initPinPicker("edit", coords[0], coords[1], town), 60);
+}
+
+async function saveGigLoc(e, id) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const lat = Number(f.lat);
+  const lng = Number(f.lng);
+  const b = e.target.querySelector("button.sun");
+  if (b) b.disabled = true;
+  try {
+    const r = await sb
+      .from("gigs")
+      .update({
+        municipality: f.m,
+        location_address: (f.loc_addr || "").trim() || null,
+        lat: Number.isFinite(lat) ? lat : null,
+        lng: Number.isFinite(lng) ? lng : null,
+      })
+      .eq("id", id);
+    if (r.error) return toast(r.error.message);
+    destroyPinPicker();
+    closeM();
+    await load();
+    render();
+    toast("Gig location & map pin updated! 📍");
   } finally {
     if (b) b.disabled = false;
   }
@@ -2880,11 +3101,12 @@ function empOv() {
 
 function arow(a, g) {
   const s = S.stu[a.student_id] || {};
+  const rw = computePondRewards({ best: s.game_best || 0, coins: s.game_coins || 0, xp: s.game_xp || 0 });
   const code = generateCheckInCode(g.id, a.student_id);
   const sl = getShortlist().includes(a.student_id);
   return `<div class="row">
     <div>
-      <b>${esc(s.full_name || "Gigler")}</b> ${trChip(a.student_id)}
+      <b>${esc(s.full_name || "Gigler")}</b> ${trChip(a.student_id)}${rw.scamSpotterReady ? ' <span class="chip v">🛡️ Scam-Spotter</span>' : ""}
       <div>${(s.skills || []).map((x) => `<span class="sk">${esc(x)}</span>`).join("")}</div>
       <div class="note">${esc(a.availability)}${a.message ? " · “" + esc(a.message) + "”" : ""}${a.checked_in ? " · ⏱ In " + tm(a.checked_in) : ""}${a.checked_out ? " · Out " + tm(a.checked_out) : ""}</div>
       ${a.status === "Accepted" ? `<div class="note">Check-in code for this Gigler: <span class="chip sun">${code}</span></div>` : ""}
@@ -2915,8 +3137,9 @@ function compareApps(gigId) {
       ${sorted.map((a) => {
         const s = S.stu[a.student_id] || {};
         const t = trust(s);
+        const rw = computePondRewards({ best: s.game_best || 0, coins: s.game_coins || 0, xp: s.game_xp || 0 });
         return `<tr>
-          <td>${sl.includes(a.student_id) ? "⭐ " : ""}<b>${esc(s.full_name || "Gigler")}</b><br><span class="note">${esc(s.municipality || "")}</span></td>
+          <td>${sl.includes(a.student_id) ? "⭐ " : ""}<b>${esc(s.full_name || "Gigler")}</b>${rw.scamSpotterReady ? ' <span class="chip v">🛡️</span>' : ""}<br><span class="note">${esc(s.municipality || "")}</span></td>
           <td>${t == null ? "New" : `<b>${t}/100</b>`}</td>
           <td>${s.done || 0}${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}` : ""}</td>
           <td>${(s.skills || []).slice(0, 3).map((x) => `<span class="sk">${esc(x)}</span>`).join("") || "—"}</td>
@@ -3613,6 +3836,24 @@ function setNotifFilter(f) {
   render();
 }
 
+let MAP_GIG_MARKERS = {};
+
+function gigPinCoords(g, townCounts) {
+  if (g.lat != null && g.lng != null) {
+    return { coords: [g.lat, g.lng], exact: true };
+  }
+  const base = MU[g.m] || MU["Koronadal City"];
+  const idx = townCounts[g.m] || 0;
+  townCounts[g.m] = idx + 1;
+  // Spread unpinned gigs on a clean spiral ring around town center so multiple gigs don't overlap on one spot
+  const angle = idx * 2.39996 + (g.id % 7) * 0.4;
+  const radius = 0.0042 + Math.floor(idx / 5) * 0.0032;
+  return {
+    coords: [base[0] + Math.sin(angle) * radius * 0.8, base[1] + Math.cos(angle) * radius],
+    exact: false,
+  };
+}
+
 function pl() {
   if (!$("#mh") || !$("#ml")) return;
   document.querySelectorAll("#map-modes button").forEach((b) => {
@@ -3625,7 +3866,7 @@ function pl() {
   const origin = USER_GEO || MS || S.p?.municipality || "Koronadal City";
   let list = live().filter((g) => (!MS || g.m === MS) && (!MAP_MODE_F || g.mode === MAP_MODE_F));
   list = list
-    .map((g) => ({ g, dist: distanceBetweenTowns(origin, g.m) }))
+    .map((g) => ({ g, dist: distanceToGig(origin, g) }))
     .sort((a, b) => (a.dist ?? 999) - (b.dist ?? 999) || b.g.r - a.g.r);
 
   $("#mh").textContent = MS ? `${MS} (${list.length})` : `Nearby gigs (${list.length})`;
@@ -3633,7 +3874,10 @@ function pl() {
     list
       .map(
         ({ g, dist }) => `<div>
-          ${dist != null ? `<span class="chip">📍 ~${dist} km${USER_GEO ? " from you" : ` from ${esc(typeof origin === "string" ? origin : "you")}`}</span>` : ""}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px">
+            ${dist != null ? `<span class="chip">📍 ~${dist} km${USER_GEO ? " from you" : ` from ${esc(typeof origin === "string" ? origin : "you")}`}</span>` : ""}
+            ${g.lat != null && g.lng != null ? `<button type="button" class="chip v" style="cursor:pointer" onclick="focusGigOnMap(${g.id})">📌 Exact pin</button>` : ""}
+          </div>
           ${card(g)}
         </div>`
       )
@@ -3664,25 +3908,67 @@ function renderMapPins() {
   if (!LM || !window.L) return;
   if (!MAP_PIN_GRP) MAP_PIN_GRP = L.layerGroup().addTo(LM);
   MAP_PIN_GRP.clearLayers();
+  MAP_GIG_MARKERS = {};
+
+  const filteredGigs = live().filter((g) => !MAP_MODE_F || g.mode === MAP_MODE_F);
+
+  // Town hubs (0-gig towns or subtle town summary hubs)
   Object.entries(MU).forEach(([n, c]) => {
-    const k = live().filter((g) => g.m === n).length;
+    const k = filteredGigs.filter((g) => g.m === n).length;
     if (k === 0 && !SHOW_EMPTY_PINS) return;
     const cls = k > 0 ? "mk" : "mk muted";
-    const size = k > 0 ? [30, 30] : [24, 24];
-    const anchor = k > 0 ? [15, 30] : [12, 24];
-    L.marker(c, { icon: L.divIcon({ className: "", html: `<div class="${cls}"><b>${k}</b></div>`, iconSize: size, iconAnchor: anchor }) })
+    const size = k > 0 ? [28, 28] : [22, 22];
+    const anchor = k > 0 ? [14, 28] : [11, 22];
+    L.marker(c, {
+      icon: L.divIcon({ className: "", html: `<div class="${cls}" title="${esc(n)} (${k})"><b>${k}</b></div>`, iconSize: size, iconAnchor: anchor }),
+      zIndexOffset: k > 0 ? 50 : 0,
+    })
       .addTo(MAP_PIN_GRP)
       .on("click", () => {
         MS = n;
-        LM.flyTo(c, 12);
+        LM.flyTo(c, 13);
         pl();
       });
   });
+
+  // Individual clickable gig pins (spread around town if unpinned, exact lat/lng if pinned)
+  const townCounts = {};
+  filteredGigs.forEach((g) => {
+    const { coords, exact } = gigPinCoords(g, townCounts);
+    const whereTxt = g.mode === "online" ? "💻 Online (Remote)" : esc(g.loc ? `${g.loc}, ${g.m}` : `${g.m} (approx. town area)`);
+    const popupHtml = `<div style="min-width:190px;font-family:inherit">
+      <div style="font-weight:800;font-size:.95rem;margin-bottom:2px">${esc(g.t)}</div>
+      <div style="font-size:.78rem;opacity:.8;margin-bottom:4px">${esc(en(g))} · ₱${g.r}/hr</div>
+      <div style="font-size:.78rem;margin-bottom:8px">📍 ${whereTxt}${exact ? " · <b>Exact pin</b>" : ""}</div>
+      <button type="button" class="btn sm sun" onclick="detail(${g.id})">View gig →</button>
+    </div>`;
+    const m = L.marker(coords, {
+      icon: L.divIcon({
+        className: "",
+        html: `<div class="mk-gig ${exact ? "exact" : ""}">${CI[g.c] || "🐸"} ₱${g.r}</div>`,
+        iconSize: [74, 24],
+        iconAnchor: [37, 24],
+      }),
+      zIndexOffset: exact ? 250 : 150,
+    })
+      .bindPopup(popupHtml)
+      .addTo(MAP_PIN_GRP);
+    MAP_GIG_MARKERS[g.id] = m;
+  });
+
   if (USER_GEO) {
     L.circleMarker(USER_GEO, { radius: 8, color: "#192619", weight: 2, fillColor: "#4285F4", fillOpacity: 0.95 })
       .bindPopup("You are here")
       .addTo(MAP_PIN_GRP);
   }
+}
+
+function focusGigOnMap(gigId) {
+  closeM();
+  FOCUS_GIG_ID = gigId;
+  MS = "";
+  MAP_MODE_F = "";
+  go("map");
 }
 
 function setMapMode(mode) {
@@ -3717,6 +4003,7 @@ function toggleEmptyPins() {
 
 function setMapFilter(mode) {
   MAP_MODE_F = mode || "";
+  renderMapPins();
   pl();
 }
 
@@ -3738,12 +4025,20 @@ function initMap() {
     MAP_PIN_GRP = null;
   }
   if (!$("#lm")) return;
-  LM = L.map("lm", { zoomControl: false }).setView(MS && MU[MS] ? MU[MS] : [6.38, 124.85], MS ? 12 : 9);
+  LM = L.map("lm", { zoomControl: false }).setView(MS && MU[MS] ? MU[MS] : [6.38, 124.85], MS ? 12 : 10);
   MAP_TILE_GRP = L.layerGroup().addTo(LM);
   MAP_PIN_GRP = L.layerGroup().addTo(LM);
   renderMapTiles();
   renderMapPins();
   pl();
+  if (FOCUS_GIG_ID && MAP_GIG_MARKERS[FOCUS_GIG_ID]) {
+    const target = MAP_GIG_MARKERS[FOCUS_GIG_ID];
+    FOCUS_GIG_ID = null;
+    setTimeout(() => {
+      LM?.flyTo(target.getLatLng(), 15);
+      target.openPopup();
+    }, 150);
+  }
 }
 
 function loc() {
@@ -4647,22 +4942,26 @@ async function passPub(id) {
   const p = r.data;
   const isOwner = S.user?.id === id;
   const prv = isOwner ? getPrivacy() : { hideSchool: false, hideTown: false };
-  const certs = isOwner ? getCerts() : [];
+  const certs = isOwner ? getCerts() : (Array.isArray(p?.certs) ? p.certs : []);
   const port = isOwner ? getPortfolio() : { bio: "", links: [] };
+  const pubGame = isOwner ? getGameStats() : { best: p?.game_best || 0, coins: p?.game_coins || 0, xp: p?.game_xp || 0 };
   const metaParts = [prv.hideSchool ? "" : p?.school, prv.hideTown ? "" : p?.municipality].filter(Boolean).map(esc).join(" · ");
   const validLinks = (port.links || []).map(safeUrl).filter(Boolean);
 
-  const pubRank = !p ? "" : p.done < 1 ? "Tadpole 🌱" : p.done < 5 ? "Tree Frog 🐸" : p.done < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
+  const pubInfo = p ? computePassportRank(p.done || 0, certs.length, pubGame) : null;
+  const pubAcc = pubInfo?.rewards?.equippedHat || (p && p.done >= 1 ? "cap" : "");
   $("#app").innerHTML = p
     ? `<section>
         <div class="passport-hero">
           <div class="passport-top">
             <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
-              ${gigi(p.done >= 1 ? "wink" : "happy", "cap", 72)}
+              ${gigi(p.done >= 1 || pubInfo.rewards.unlocked.length ? "wink" : "happy", pubAcc, 72)}
               <div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
-                  <span class="passport-rank-pill">${pubRank}</span>
+                  <span class="passport-rank-pill">${pubInfo.rank}</span>
                   <span class="chip" style="margin:0;background:rgba(255,255,255,0.16);color:#FFF;border-color:rgba(255,255,255,0.3)">🛂 ${p.done} Verified Stamp${p.done === 1 ? "" : "s"}</span>
+                  ${pubInfo.rewards.scamSpotterReady ? '<span class="chip" style="margin:0;background:#22C55E;color:#fff;border-color:#16A34A">🛡️ Scam-Spotter Ready</span>' : ""}
+                  ${pubInfo.rewards.unlockedIds.includes("pond_star") ? '<span class="chip sun" style="margin:0">🌟 Pond Star</span>' : ""}
                 </div>
                 <h1 style="font-size:2.2rem;margin:0;color:#FFF">${esc(p.full_name)}</h1>
                 ${metaParts ? `<p style="margin:2px 0 0;opacity:0.9">${metaParts}</p>` : ""}
@@ -4908,7 +5207,8 @@ function ics(id) {
   if (!g) return;
   const n = new Date(+g.d.slice(0, 4), +g.d.slice(5, 7) - 1, +g.d.slice(8, 10) + 1);
   const e = n.getFullYear() + pad2(n.getMonth() + 1) + pad2(n.getDate());
-  const t = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Giglet//EN", "BEGIN:VEVENT", "UID:g" + id + "@giglet", "DTSTAMP:" + new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z", "DTSTART;VALUE=DATE:" + g.d.replace(/-/g, ""), "DTEND;VALUE=DATE:" + e, "SUMMARY:Giglet: " + g.t, "DESCRIPTION:" + g.h + " with " + en(g), "LOCATION:" + g.m + ", South Cotabato", "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  const where = g.mode === "online" ? "Online (Remote)" : `${g.loc ? g.loc + ", " : ""}${g.m}, South Cotabato`;
+  const t = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Giglet//EN", "BEGIN:VEVENT", "UID:g" + id + "@giglet", "DTSTAMP:" + new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z", "DTSTART;VALUE=DATE:" + g.d.replace(/-/g, ""), "DTEND;VALUE=DATE:" + e, "SUMMARY:Giglet: " + g.t, "DESCRIPTION:" + g.h + " with " + en(g), "LOCATION:" + where, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([t], { type: "text/calendar" }));
   a.download = "giglet-" + id + ".ics";
@@ -5010,16 +5310,20 @@ function afterRender(r) {
         stats,
         onSaveStats: (next) => saveGameStats(next),
         onDone: (res) => {
-          if (res?.isNewBest) {
+          if (res?.newlyUnlocked?.length) {
+            confetti(65);
+            toast(`Unlocked ${res.newlyUnlocked[0].icon} ${res.newlyUnlocked[0].title}! Check your Giglet Passport 🛂`);
+          } else if (res?.isNewBest) {
             confetti(55);
-            toast(`New Pond Hop record: ${res.score}! (+${res.xpEarned} XP) 🏆`);
+            toast(`New Pond Hop record: ${res.score}! (+${res.xpEarned} XP, +${res.coinsEarned || 0} Coins) 🏆`);
           } else if (res?.xpEarned) {
-            toast(`Pond Hop complete! +${res.xpEarned} XP backed up 🐸`);
+            toast(`+${res.xpEarned} XP & +${res.coinsEarned || 0} Pond Coins banked to your Passport! 🐸`);
           }
           const xpHead = document.querySelector(".xp-head span");
           if (xpHead) {
-            const totalXp = getCerts().length * 50 + (getGameStats().xp || 0);
-            xpHead.textContent = `⚡ ${totalXp} Total XP (${getCerts().length * 50} Learn + ${getGameStats().xp || 0} Game)`;
+            const rwNow = computePondRewards(getGameStats());
+            const totalXp = getCerts().length * 50 + (rwNow.stats.xp || 0) + rwNow.bonusXp;
+            xpHead.textContent = `⚡ ${totalXp} Passport XP · 🪙 ${rwNow.stats.coins} Pond Coins · ${rwNow.unlocked.length}/${POND_REWARDS.length} Rewards`;
           }
         },
       });
@@ -5035,7 +5339,17 @@ function afterRender(r) {
   if (r === "employer" && TB.e === "p") {
     est();
     const f = document.querySelector("#app form[onsubmit^=postGig]");
-    if (f) empModeSw(f.elements.mode?.value);
+    if (f) {
+      empModeSw(f.elements.mode?.value);
+      if (f.elements.mode?.value !== "online") {
+        const lat = parseFloat($("#post-lat")?.value);
+        const lng = parseFloat($("#post-lng")?.value);
+        const town = $("#post-mu")?.value || S.p?.municipality || "Koronadal City";
+        initPinPicker("post", Number.isFinite(lat) ? lat : null, Number.isFinite(lng) ? lng : null, town);
+      }
+    }
+  } else if (!$("#edit-pin-map")) {
+    destroyPinPicker();
   }
   if (r === "home") {
     updateHeroTicker();
@@ -5083,12 +5397,12 @@ function render() {
 Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   S, TB, $, act, toast, gg, ss, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
-  setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown,
+  setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap,
   detail, tog, apply, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
-  postGig, empModeSw, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
+  postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
-  ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, syncNow, downloadBackup, copyTxt, retestGoogle,
+  ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
   calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, ageInfo, ageMsg,
   syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset,

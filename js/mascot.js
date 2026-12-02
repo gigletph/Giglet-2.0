@@ -134,6 +134,8 @@ export function gigi(mood = "happy", acc = "", size = 96) {
     cap: '<g transform="translate(69 68) rotate(8)"><circle cx="10" cy="10" r="11" fill="#F6C453" stroke="#152C14" stroke-width="2"/><path d="M4 10l6-3.5 6 3.5-6 3.5z" fill="#152C14"/><path d="M16 10v4" stroke="#152C14" stroke-width="1.5"/></g>',
     hat: '<g transform="translate(69 68)"><circle cx="10" cy="10" r="11" fill="#F6C453" stroke="#152C14" stroke-width="2"/><path d="M5 12h10l-1-5H6z" fill="#4da63b" stroke="#152C14" stroke-width="1.4"/></g>',
     shield: '<g transform="translate(68 66)"><path d="M11 2l8 3v5.5c0 5-3.5 8-8 9.5-4.5-1.5-8-4.5-8-9.5V5z" fill="#F6C453" stroke="#152C14" stroke-width="2"/><path d="M7.5 10.5l2.5 2.5 4.5-4.5" fill="none" stroke="#152C14" stroke-width="2" stroke-linecap="round"/></g>',
+    crown: '<g transform="translate(67 65)"><circle cx="12" cy="12" r="12" fill="#FFF3B8" stroke="#152C14" stroke-width="2"/><path d="M5 16L4 8l4.5 3.5L12 6l3.5 5.5L20 8l-1 8z" fill="#F6C453" stroke="#152C14" stroke-width="1.6" stroke-linejoin="round"/></g>',
+    star: '<g transform="translate(67 65)"><circle cx="12" cy="12" r="12" fill="#58CC02" stroke="#152C14" stroke-width="2"/><path d="M12 5l2.1 4.4 4.8.7-3.5 3.4.8 4.8-4.2-2.2-4.2 2.2.8-4.8-3.5-3.4 4.8-.7z" fill="#FFE382" stroke="#152C14" stroke-width="1.4" stroke-linejoin="round"/></g>',
   }[acc] || "";
 
   return `<svg class="gg" viewBox="0 0 100 100" width="${size}" height="${size}" role="img" aria-label="Gigi the Giglet frog mascot"><use href="#frogb" width="100" height="100"/>${mouth}${badge}</svg>`;

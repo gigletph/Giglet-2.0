@@ -147,6 +147,23 @@ export function distanceBetweenTowns(fromTownOrCoords, toTown) {
   return haversineKm(origin[0], origin[1], dest[0], dest[1]);
 }
 
+export function distanceToGig(fromTownOrCoords, gig) {
+  if (!gig) return null;
+  const dest =
+    gig.lat != null && gig.lng != null && !Number.isNaN(Number(gig.lat)) && !Number.isNaN(Number(gig.lng))
+      ? [Number(gig.lat), Number(gig.lng)]
+      : MUNICIPALITIES[gig.m];
+  if (!dest) return null;
+  let origin = null;
+  if (Array.isArray(fromTownOrCoords) && fromTownOrCoords.length === 2) {
+    origin = fromTownOrCoords;
+  } else if (typeof fromTownOrCoords === "string" && MUNICIPALITIES[fromTownOrCoords]) {
+    origin = MUNICIPALITIES[fromTownOrCoords];
+  }
+  if (!origin) return null;
+  return haversineKm(origin[0], origin[1], dest[0], dest[1]);
+}
+
 export function hasScheduleConflict(candidateGig, existingGigs = []) {
   if (!candidateGig || !candidateGig.d) return null;
   const cs = parseTimeToken(candidateGig.stt || "08:00") ?? 480;
@@ -461,4 +478,127 @@ export function computePayoutSummary(apps = [], gigLookup = {}) {
     byMethod,
   };
 }
+
+export const POND_REWARDS = [
+  {
+    id: "lily_hopper",
+    icon: "🪷",
+    hat: "cap",
+    title: "Lily Hopper",
+    reqLabel: "Collect 30 Pond Coins",
+    metric: "coins",
+    target: 30,
+    bonusXp: 15,
+    perk: "Unlocks Gigi Explorer Cap 🎓 on your profile + +15 Passport XP",
+  },
+  {
+    id: "scam_spotter",
+    icon: "🛡️",
+    hat: "shield",
+    title: "Scam-Spotter Ready",
+    reqLabel: "Reach 120+ Best Score",
+    metric: "best",
+    target: 120,
+    bonusXp: 25,
+    perk: "Shows '🛡️ Scam-Spotter Ready' badge to employers when you apply",
+  },
+  {
+    id: "golden_lotus",
+    icon: "👑",
+    hat: "crown",
+    title: "Golden Lotus",
+    reqLabel: "Collect 120 Pond Coins",
+    metric: "coins",
+    target: 120,
+    bonusXp: 40,
+    perk: "Unlocks Gigi Golden Crown 👑 on your Passport + +40 Passport XP",
+  },
+  {
+    id: "pond_star",
+    icon: "🌟",
+    hat: "star",
+    title: "Pond Star",
+    reqLabel: "Reach 300+ Best Score or 300 Coins",
+    metric: "star",
+    target: 300,
+    bonusXp: 60,
+    perk: "VIP 🌟 Pond Star badge on your public Passport CV + +60 Passport XP",
+  },
+];
+
+export function computePondRewards(gameStats = {}) {
+  const s = {
+    best: Number(gameStats?.best || 0),
+    coins: Number(gameStats?.coins || 0),
+    xp: Number(gameStats?.xp || 0),
+    plays: Number(gameStats?.plays || 0),
+    hat: gameStats?.hat || "",
+  };
+  const unlocked = [];
+  let bonusXp = 0;
+  let next = null;
+  for (const r of POND_REWARDS) {
+    const val = r.metric === "star" ? Math.max(s.best, s.coins) : s[r.metric] || 0;
+    const done = val >= r.target;
+    if (done) {
+      unlocked.push(r);
+      bonusXp += r.bonusXp;
+    } else if (!next) {
+      next = {
+        ...r,
+        current: val,
+        pct: Math.min(99, Math.max(4, Math.round((val / r.target) * 100))),
+      };
+    }
+  }
+  const availableHats = unlocked.map((u) => u.hat).filter(Boolean);
+  const equippedHat = availableHats.includes(s.hat) ? s.hat : availableHats[availableHats.length - 1] || "";
+  return {
+    stats: s,
+    unlocked,
+    unlockedIds: unlocked.map((u) => u.id),
+    bonusXp,
+    next,
+    availableHats,
+    equippedHat,
+    scamSpotterReady: unlocked.some((u) => u.id === "scam_spotter"),
+  };
+}
+
+export function computePassportRank(doneCount = 0, certsCount = 0, gameStats = {}) {
+  const rewards = computePondRewards(gameStats);
+  const done = Number(doneCount) || 0;
+  const certs = Number(certsCount) || 0;
+  const gameXp = Number(gameStats?.xp || 0);
+  const xp = done * 35 + certs * 50 + gameXp + rewards.bonusXp;
+
+  let rank = "Tadpole 🌱";
+  let nextRank = "Tree Frog 🐸";
+  let prevXp = 0;
+  let nextXp = 40;
+  if (xp >= 400 || done >= 10) {
+    rank = "Pond Legend 🌟";
+    nextRank = "Max Pond Rank";
+    prevXp = 400;
+    nextXp = Math.max(500, Math.ceil((xp + 50) / 100) * 100);
+  } else if (xp >= 220 || done >= 6) {
+    rank = "Pond Champion 🏆";
+    nextRank = "Pond Legend 🌟";
+    prevXp = 220;
+    nextXp = 400;
+  } else if (xp >= 110 || done >= 3) {
+    rank = "Rising Hopper ⭐";
+    nextRank = "Pond Champion 🏆";
+    prevXp = 110;
+    nextXp = 220;
+  } else if (xp >= 40 || done >= 1) {
+    rank = "Tree Frog 🐸";
+    nextRank = "Rising Hopper ⭐";
+    prevXp = 40;
+    nextXp = 110;
+  }
+  const xpPct = xp >= 400 && done >= 10 ? 100 : Math.min(100, Math.max(8, Math.round(((xp - prevXp) / Math.max(1, nextXp - prevXp)) * 100)));
+  return { xp, rank, nextRank, prevXp, nextXp, xpPct, rewards };
+}
+
 

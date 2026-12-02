@@ -42,6 +42,9 @@ create table if not exists gigs (
   title text not null,
   category text not null,
   municipality text not null,
+  location_address text,
+  lat double precision,
+  lng double precision,
   work_date date not null,
   hours_text text not null,
   hours numeric not null default 1,
@@ -190,6 +193,9 @@ alter table profiles add column if not exists app_state jsonb default '{}'::json
 
 alter table gigs add column if not exists featured boolean default false;
 alter table gigs add column if not exists mode text default 'physical';
+alter table gigs add column if not exists location_address text;
+alter table gigs add column if not exists lat double precision;
+alter table gigs add column if not exists lng double precision;
 alter table gigs add column if not exists start_time text;
 alter table gigs add column if not exists end_time text;
 alter table gigs add column if not exists review_status text default 'approved';
@@ -593,6 +599,10 @@ create view student_public as
   select p.id, p.full_name, p.municipality, p.school, p.skills, p.consent_status,
     case when p.birthdate is null then null else date_part('year', age(p.birthdate))::int end as age,
     coalesce(st.done, 0) as done, st.avg_rating, coalesce(st.no_shows, 0) as no_shows,
+    coalesce((p.app_state->'game'->>'best')::int, 0) as game_best,
+    coalesce((p.app_state->'game'->>'coins')::int, 0) as game_coins,
+    coalesce((p.app_state->'game'->>'xp')::int, 0) as game_xp,
+    coalesce(p.app_state->'certs', '[]'::jsonb) as certs,
     (
       select coalesce(jsonb_object_agg(k, c), '{}'::jsonb)
       from (select unnest(a.endorsed) as k, count(*) as c from applications a where a.student_id = p.id group by 1) t
@@ -636,6 +646,10 @@ grant select on student_reviews to authenticated;
 
 create view passport_public as
   select p.id, p.full_name, p.municipality, p.school, p.skills,
+    coalesce((p.app_state->'game'->>'best')::int, 0) as game_best,
+    coalesce((p.app_state->'game'->>'coins')::int, 0) as game_coins,
+    coalesce((p.app_state->'game'->>'xp')::int, 0) as game_xp,
+    coalesce(p.app_state->'certs', '[]'::jsonb) as certs,
     (select count(*) from applications a where a.student_id = p.id and a.status = 'Completed') as done,
     (
       select coalesce(

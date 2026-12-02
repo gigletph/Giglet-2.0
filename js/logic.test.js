@@ -11,6 +11,7 @@ import {
   trustScore,
   explainTrustScore,
   distanceBetweenTowns,
+  distanceToGig,
   hasScheduleConflict,
   scoreSmartMatch,
   formatRating,
@@ -21,6 +22,9 @@ import {
   normalizePayoutMethod,
   isPayoutConfigured,
   computePayoutSummary,
+  POND_REWARDS,
+  computePondRewards,
+  computePassportRank,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 
@@ -83,10 +87,17 @@ test("trustScore & explainTrustScore calculate bounded 0-100 score with breakdow
   assert.equal(exp.donePts, 8);
 });
 
-test("distanceBetweenTowns calculates approximate distance in South Cotabato", () => {
+test("distanceBetweenTowns & distanceToGig compute exact coordinate and fallback town distances", () => {
   assert.equal(distanceBetweenTowns("Koronadal City", "Koronadal City"), 0);
   const km = distanceBetweenTowns("Koronadal City", "Polomolok");
   assert.ok(km > 30 && km < 48);
+
+  const exactGig = { m: "Koronadal City", lat: 6.493, lng: 124.857 };
+  const exactKm = distanceToGig("Koronadal City", exactGig);
+  assert.ok(exactKm > 0 && exactKm < 4);
+
+  const legacyGig = { m: "Polomolok" };
+  assert.equal(distanceToGig("Koronadal City", legacyGig), km);
 });
 
 test("hasScheduleConflict detects overlapping time shifts on the same date", () => {
@@ -161,6 +172,27 @@ test("payout channels include GCash, Maya (PayMaya), MariBank, Bank transfer, Ca
   assert.equal(s.totalCompleted, 1000);
   assert.equal(s.byMethod.GCash.amount, 400);
   assert.equal(s.byMethod.MariBank.amount, 360);
+});
+
+test("computePondRewards & computePassportRank unlock tangible perks and advance rank", () => {
+  assert.equal(POND_REWARDS.length, 4);
+
+  const starter = computePondRewards({ best: 0, coins: 0, xp: 0 });
+  assert.equal(starter.unlocked.length, 0);
+  assert.equal(starter.scamSpotterReady, false);
+  assert.equal(starter.next.id, "lily_hopper");
+
+  const mid = computePondRewards({ best: 140, coins: 40, xp: 25, hat: "cap" });
+  assert.ok(mid.unlockedIds.includes("lily_hopper"));
+  assert.ok(mid.unlockedIds.includes("scam_spotter"));
+  assert.equal(mid.scamSpotterReady, true);
+  assert.equal(mid.bonusXp, 40);
+  assert.equal(mid.equippedHat, "cap");
+
+  const top = computePassportRank(0, 1, { best: 320, coins: 150, xp: 260 });
+  assert.equal(top.rank, "Pond Legend 🌟");
+  assert.equal(top.rewards.unlocked.length, 4);
+  assert.equal(top.rewards.equippedHat, "star");
 });
 
 test("i18n translations have full key parity across en, fil, ceb, hil", () => {

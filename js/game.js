@@ -1,4 +1,5 @@
 // Pond Hop: Shift Rush — Interactive 2D Student Mini-Game for Giglet
+import { POND_REWARDS, computePondRewards } from "./logic.js";
 
 let activeCleanup = null;
 
@@ -38,7 +39,9 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
 
   const bestScore = Number(stats?.best || 0);
   const totalXp = Number(stats?.xp || 0);
+  const totalCoins = Number(stats?.coins || 0);
   const gamesPlayed = Number(stats?.plays || 0);
+  let lastUnlockedCount = computePondRewards(stats).unlocked.length;
 
   const playFx = (kind) => {
     if (muted) return;
@@ -126,6 +129,7 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
       <p class="note" style="margin:10px 0 0;text-align:center">
         Swipe or slide your finger across the pond (or tap pads / <b>← →</b>). Catch 🪙 coins, 🪷 lilies, and 🛡️ shields — dodge ⚡ storms and ⚠ scam traps!
       </p>
+      <div id="pg-rewards-box" class="pond-rewards-strip"></div>
     </div>
   `;
 
@@ -162,23 +166,56 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
     pauseBtn.textContent = gameState === "PAUSED" ? "Resume" : "Pause";
   };
 
+  const rewardsBox = container.querySelector("#pg-rewards-box");
+  const renderRewardsBox = () => {
+    if (!rewardsBox) return;
+    const rw = computePondRewards(stats);
+    rewardsBox.innerHTML = `
+      <div class="pond-rw-head">
+        <div>
+          <b>🎁 What are Pond Coins & Score for?</b>
+          <div class="note">Every run boosts your <b>Giglet Passport Rank</b> (Tadpole → Pond Legend), unlocks <b>Gigi Mascot Accessories</b>, and earns the <b>🛡️ Scam-Spotter Ready</b> badge that employers see on your applications!</div>
+        </div>
+        <span class="chip sun">🪙 ${rw.stats.coins} Banked Coins · 🏆 ${rw.unlocked.length}/${POND_REWARDS.length} Unlocked</span>
+      </div>
+      ${
+        rw.next
+          ? `<div class="pond-rw-next">
+              <div class="xp-head"><span>Next Reward: <b>${rw.next.icon} ${rw.next.title}</b> (${rw.next.reqLabel})</span><span>${rw.next.current}/${rw.next.target}</span></div>
+              <div class="xp-bar"><i class="xp-fill" style="width:${rw.next.pct}%"></i></div>
+            </div>`
+          : `<div class="chip v" style="margin-top:8px">🌟 All Pond Hop rewards unlocked! Equip any Gigi look on your Passport.</div>`
+      }
+      <div class="pond-rw-grid">
+        ${POND_REWARDS.map((r) => {
+          const isOk = rw.unlockedIds.includes(r.id);
+          return `<div class="pond-rw-item ${isOk ? "on" : ""}">
+            <div class="pond-rw-top"><span>${r.icon} <b>${r.title}</b></span><span class="chip ${isOk ? "v" : ""}" style="margin:0">${isOk ? "✔ Unlocked" : r.reqLabel}</span></div>
+            <div class="note">${r.perk}</div>
+          </div>`;
+        }).join("")}
+      </div>
+    `;
+  };
+
   const renderOverlay = () => {
     if (gameState === "PLAYING") {
       overlay.style.display = "none";
       return;
     }
     overlay.style.display = "flex";
+    const rw = computePondRewards(stats);
     if (gameState === "TITLE_MENU") {
       overlay.innerHTML = `
         <div class="pond-modal-box">
           <div style="font-size:2.1rem;line-height:1">🐸🪷</div>
           <h2>Pond Hop: Shift Rush</h2>
-          <p class="note" style="margin:0">Hop between lily pads, collect gig pay coins & lotus blooms, and dodge storm & scam hazards to stack XP!</p>
+          <p class="note" style="margin:0">Collect 🪙 Pond Coins & dodge ⚠ scam traps to level up your <b>Passport Rank</b>, unlock <b>Gigi Hats</b>, and earn your <b>🛡️ Scam-Spotter</b> badge!</p>
           <div class="pond-diff-row" role="group" aria-label="Game speed">
             <button type="button" data-diff="chill" class="${difficulty === "chill" ? "on" : ""}">🌤️ Chill Morning</button>
             <button type="button" data-diff="rush" class="${difficulty === "rush" ? "on" : ""}">⚡ Rush Hour</button>
           </div>
-          <p class="note" style="margin:0 0 14px">Personal Best: <b>${bestScore}</b> · Game XP: <b>${totalXp}</b> · Runs: <b>${gamesPlayed}</b></p>
+          <p class="note" style="margin:0 0 14px">Best: <b>${rw.stats.best}</b> · Coins: <b>${rw.stats.coins}</b> · XP: <b>${rw.stats.xp}</b> · Rewards: <b>${rw.unlocked.length}/${POND_REWARDS.length}</b></p>
           <button type="button" class="btn sun" id="pg-start">Start Hopping</button>
         </div>
       `;
@@ -203,17 +240,25 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
       overlay.querySelector("#pg-resume").onclick = togglePause;
       overlay.querySelector("#pg-restart").onclick = startRun;
     } else if (gameState === "GAME_OVER") {
-      const xpEarned = Math.max(5, Math.min(60, Math.round(score / 15)));
+      const xpEarned = Math.max(5, Math.min(60, Math.round(score / 15) + Math.floor(coinsCaught / 3)));
       const prevBest = Number(bestEl.textContent || 0);
       const isRecord = score > 0 && score >= prevBest;
+      const newUnlocks = rw.unlocked.slice(lastUnlockedCount);
       overlay.innerHTML = `
         <div class="pond-modal-box">
           <div style="font-size:2rem;line-height:1">${isRecord ? "🏆🎉" : "🐸✨"}</div>
           <h2>${isRecord ? "New Pond Record!" : "Shift Complete!"}</h2>
-          <p style="margin:6px 0 12px;font-size:1.05rem">
-            Score: <b>${score}</b> · Coins: <b>${coinsCaught}</b> · Max Streak: <b>${bestRunStreak}</b>
+          <p style="margin:6px 0 8px;font-size:1.05rem">
+            Score: <b>${score}</b> · 🪙 +<b>${coinsCaught}</b> Coins · Streak: <b>${bestRunStreak}</b>
           </p>
-          <p class="note" style="margin:0 0 14px">+<b>${xpEarned} Game XP</b> saved to your Giglet account backup.</p>
+          <p class="note" style="margin:0 0 10px">+<b>${xpEarned} Pond XP</b> added · Banked Coins: <b>${rw.stats.coins}</b></p>
+          ${
+            newUnlocks.length
+              ? `<div class="pond-unlock-toast">🎉 <b>Unlocked:</b> ${newUnlocks.map((u) => `${u.icon} ${u.title}`).join(", ")}! Check your Passport.</div>`
+              : rw.next
+                ? `<p class="note" style="margin:0 0 12px">Next reward: <b>${rw.next.icon} ${rw.next.title}</b> (${rw.next.current}/${rw.next.target})</p>`
+                : ""
+          }
           <p style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
             <button type="button" class="btn sun" id="pg-again">Play Again</button>
             <button type="button" class="btn alt" id="pg-menu">Back to Menu</button>
@@ -279,18 +324,36 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
 
   const finishRun = () => {
     gameState = "GAME_OVER";
-    const xpEarned = Math.max(5, Math.min(60, Math.round(score / 15)));
+    const beforeUnlockCount = computePondRewards(stats).unlocked.length;
+    lastUnlockedCount = beforeUnlockCount;
+    const xpEarned = Math.max(5, Math.min(60, Math.round(score / 15) + Math.floor(coinsCaught / 3)));
     const nextStats = {
       best: Math.max(Number(bestEl.textContent || 0), score),
       plays: Number(stats?.plays || 0) + 1,
       xp: Number(stats?.xp || 0) + xpEarned,
+      coins: Number(stats?.coins || 0) + coinsCaught,
       lastScore: score,
+      hat: stats?.hat || "",
     };
+    const afterRw = computePondRewards(nextStats);
+    const newlyUnlocked = afterRw.unlocked.slice(beforeUnlockCount);
+    if (!nextStats.hat && afterRw.equippedHat) nextStats.hat = afterRw.equippedHat;
     bestEl.textContent = String(nextStats.best);
     if (stats) Object.assign(stats, nextStats);
     if (typeof onSaveStats === "function") onSaveStats(nextStats);
-    if (typeof onDone === "function") onDone({ score, coinsCaught, bestRunStreak, xpEarned, isNewBest: score >= nextStats.best && score > 0 });
+    if (typeof onDone === "function") {
+      onDone({
+        score,
+        coinsCaught,
+        totalCoins: nextStats.coins,
+        bestRunStreak,
+        xpEarned,
+        newlyUnlocked,
+        isNewBest: score >= nextStats.best && score > 0,
+      });
+    }
     updateHud();
+    renderRewardsBox();
     renderOverlay();
   };
 
@@ -768,6 +831,7 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
   window.addEventListener("resize", resize);
   resize();
   updateHud();
+  renderRewardsBox();
   renderOverlay();
   lastTs = performance.now();
   rafId = requestAnimationFrame(loop);
