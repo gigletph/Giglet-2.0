@@ -876,6 +876,7 @@ section { padding: 30px 0; }
 .tgl {
   display: inline-flex; border: 2px solid var(--bd);
   border-radius: 99px; overflow: hidden; background: var(--card);
+  position: relative; z-index: 2;
 }
 .tgl button {
   border: 0; background: none; padding: 8px 18px;
@@ -1929,4 +1930,109 @@ details[open] summary { color: var(--forest-deep); }
   font-size: 0.86rem;
   margin: 10px 0;
 }
+
+.learn-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.pond-canvas {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+}
+
+.consent-card-organized {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.consent-section {
+  background: var(--bg);
+  border: 1.5px solid var(--bd);
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+
+.consent-section-title {
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mute);
+  margin-bottom: 8px;
+}
+
+.consent-kv-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.consent-kv-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--bd);
+}
+
+.consent-kv-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.consent-kv-label {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--mute);
+  min-width: 110px;
+}
+
+.consent-kv-val {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.consent-doc-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.consent-doc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 99px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1.5px solid var(--bd);
+  background: var(--card);
+  color: var(--mute);
+}
+
+.consent-doc-pill.ok {
+  border-color: var(--forest);
+  background: color-mix(in srgb, var(--forest) 12%, var(--card));
+  color: var(--forest-deep);
+}
+
+.consent-doc-pill.miss {
+  border-color: #D49514;
+  background: color-mix(in srgb, var(--sun) 18%, var(--card));
+  color: #7C5300;
+}
+
 

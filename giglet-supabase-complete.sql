@@ -135,6 +135,7 @@ create table if not exists consent_requests (
   id_path text,
   photo_path text,
   signature_path text,
+  reviewed boolean default false,
   revoked boolean default false,
   submitted_at timestamptz,
   created_at timestamptz default now()
@@ -206,6 +207,13 @@ alter table applications add column if not exists checked_out timestamptz;
 alter table applications add column if not exists employer_rating int;
 alter table applications add column if not exists employer_review text;
 alter table applications add column if not exists no_show boolean default false;
+
+alter table consent_requests add column if not exists reviewed boolean default false;
+do $$ begin
+  alter table consent_requests drop constraint if exists consent_requests_status_check;
+  alter table consent_requests add constraint consent_requests_status_check check (status in ('pending', 'submitted', 'approved', 'expired'));
+exception when others then null;
+end $$;
 
 do $$ begin
   alter table gigs add constraint min_rate check (rate >= 65) not valid;
@@ -408,6 +416,11 @@ create policy cd_sel on storage.objects for select
       is_admin()
       or auth.uid()::text = (storage.foldername(name))[1]
       or exists (select 1 from applications a where a.pay_proof_path = name and a.student_id = auth.uid())
+      or exists (
+        select 1 from consent_requests cr
+        where cr.student_id = auth.uid()
+          and name in (cr.id_path, cr.photo_path, cr.signature_path)
+      )
     )
   );
 
@@ -760,13 +773,16 @@ declare sid uuid;
 begin
   select student_id into sid from consent_requests where token = t and status = 'pending' limit 1;
   if sid is null then raise exception 'Consent link is invalid or already used'; end if;
+  if coalesce(trim(idp), '') = '' or coalesce(trim(php), '') = '' or coalesce(trim(sigp), '') = '' then
+    raise exception 'Guardian valid ID, guardian picture, and guardian signature are all required before submission.';
+  end if;
   update consent_requests
-  set status = 'approved', guardian_name = gname, relationship = rel, guardian_phone = gphone,
+  set status = 'submitted', reviewed = false, guardian_name = gname, relationship = rel, guardian_phone = gphone,
       guardian_email = gemail, guardian_address = gaddr, emergency_notes = notes,
       id_path = idp, photo_path = php, signature_path = sigp, submitted_at = now()
   where token = t;
   update profiles
-  set consent_status = 'verified', guardian_name = gname, guardian_phone = gphone
+  set consent_status = 'submitted', guardian_name = gname, guardian_phone = gphone
   where id = sid;
 end $$;
 grant execute on function submit_guardian_consent(text, text, text, text, text, text, text, text, text, text) to anon, authenticated;
@@ -788,7 +804,7 @@ begin
       'guardian_phone', p.guardian_phone,
       'emergency_contact', p.emergency_contact,
       'emergency_phone', p.emergency_phone,
-      'notes', (select c.emergency_notes from consent_requests c where c.student_id = s and c.status = 'approved' order by c.id desc limit 1)
+      'notes', (select c.emergency_notes from consent_requests c where c.student_id = s and c.status in ('submitted', 'approved') order by c.id desc limit 1)
     )
     from profiles p where p.id = s
   );
@@ -837,10 +853,24 @@ language sql security definer set search_path = public as $$
 $$;
 
 create or replace function admin_consent_ok(i bigint) returns void
-language sql security definer set search_path = public as $$
-  update profiles set consent_status = 'verified'
-  where id = (select student_id from consent_requests where id = i) and is_admin()
-$$;
+language plpgsql security definer set search_path = public as $$
+declare sid uuid;
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  select student_id into sid
+  from consent_requests
+  where id = i
+    and coalesce(trim(id_path), '') <> ''
+    and coalesce(trim(photo_path), '') <> ''
+    and coalesce(trim(signature_path), '') <> ''
+    and not coalesce(revoked, false)
+  limit 1;
+  if sid is null then
+    raise exception 'Cannot approve minor account: Guardian valid ID, picture, and signature are all required.';
+  end if;
+  update consent_requests set status = 'approved', reviewed = true where id = i;
+  update profiles set consent_status = 'verified' where id = sid;
+end $$;
 
 create or replace function admin_revoke_consent(u uuid) returns void
 language plpgsql security definer set search_path = public as $$
@@ -953,3 +983,9 @@ begin
   where id = uid;
 end $$;
 grant execute on function complete_oauth_profile(text, text, date, text, text, text, text, text) to authenticated;
+
+-- 10. Optional Admin Setup Helper (run after creating the user in Authentication -> Users)
+-- insert into public.profiles (id, role, full_name, verified)
+-- select id, 'admin', 'Giglet Admin', true from auth.users where email = 'usegiglet.ph+admin@gmail.com'
+-- on conflict (id) do update set role = 'admin', verified = true;
+

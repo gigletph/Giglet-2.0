@@ -124,7 +124,7 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
         <button type="button" class="pond-lane-btn" data-lane="2">Right Pad ➡</button>
       </div>
       <p class="note" style="margin:10px 0 0;text-align:center">
-        Tap a lane pad, click the pond, or use <b>← / →</b> (or <b>A / D</b>). Catch 🪙 coins, 🪷 lilies, and 🛡️ shields — dodge ⚡ storms and ⚠ scam traps!
+        Swipe or slide your finger across the pond (or tap pads / <b>← →</b>). Catch 🪙 coins, 🪷 lilies, and 🛡️ shields — dodge ⚡ storms and ⚠ scam traps!
       </p>
     </div>
   `;
@@ -696,12 +696,61 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
     }
   };
 
-  canvas.onclick = (e) => {
-    if (gameState !== "PLAYING") return;
+  const laneFromClientX = (clientX) => {
     const rect = canvas.getBoundingClientRect();
-    const rel = (e.clientX - rect.left) / (rect.width || 1);
-    hopTo(rel < 0.35 ? 0 : rel > 0.65 ? 2 : 1);
+    const rel = (clientX - rect.left) / (rect.width || 1);
+    return rel < 0.35 ? 0 : rel > 0.65 ? 2 : 1;
   };
+
+  let touchStartX = null;
+  let lastPointerX = null;
+  canvas.style.touchAction = "none";
+
+  const onTouchStart = (e) => {
+    if (gameState !== "PLAYING" || !e.touches?.[0]) return;
+    e.preventDefault();
+    touchStartX = e.touches[0].clientX;
+    hopTo(laneFromClientX(touchStartX));
+  };
+
+  const onTouchMove = (e) => {
+    if (gameState !== "PLAYING" || !e.touches?.[0]) return;
+    e.preventDefault();
+    const x = e.touches[0].clientX;
+    if (touchStartX != null && Math.abs(x - touchStartX) > 34) {
+      hopTo(currentLane + (x > touchStartX ? 1 : -1));
+      touchStartX = x;
+    } else {
+      hopTo(laneFromClientX(x));
+    }
+  };
+
+  const onTouchEnd = () => {
+    touchStartX = null;
+  };
+
+  const onPointerDown = (e) => {
+    if (gameState !== "PLAYING") return;
+    lastPointerX = e.clientX;
+    hopTo(laneFromClientX(e.clientX));
+  };
+
+  const onPointerMove = (e) => {
+    if (gameState !== "PLAYING") return;
+    if (e.pointerType === "touch") {
+      hopTo(laneFromClientX(e.clientX));
+      return;
+    }
+    if (lastPointerX != null && Math.abs(e.clientX - lastPointerX) < 6) return;
+    lastPointerX = e.clientX;
+    hopTo(laneFromClientX(e.clientX));
+  };
+
+  canvas.addEventListener("touchstart", onTouchStart, { passive: false });
+  canvas.addEventListener("touchmove", onTouchMove, { passive: false });
+  canvas.addEventListener("touchend", onTouchEnd);
+  canvas.addEventListener("pointerdown", onPointerDown);
+  canvas.addEventListener("pointermove", onPointerMove);
 
   laneBtns.forEach((b) => {
     b.onclick = () => {
@@ -725,6 +774,11 @@ export function mountPondGame(container, { stats, onSaveStats, onDone } = {}) {
 
   activeCleanup = () => {
     if (rafId) cancelAnimationFrame(rafId);
+    canvas.removeEventListener("touchstart", onTouchStart);
+    canvas.removeEventListener("touchmove", onTouchMove);
+    canvas.removeEventListener("touchend", onTouchEnd);
+    canvas.removeEventListener("pointerdown", onPointerDown);
+    canvas.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("keydown", onKey);
     window.removeEventListener("resize", resize);
     try { audioCtx?.close(); } catch {}

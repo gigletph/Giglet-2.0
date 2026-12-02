@@ -93,6 +93,8 @@ let SHOW_PAST_PREVIEW = false;
 let TB = { s: "o", e: "o", a: "q" };
 let MODE = "s";
 let LM = null;
+let MAP_TILE_GRP = null;
+let MAP_PIN_GRP = null;
 let tl = 0;
 let tf = 0;
 let HIST = [];
@@ -1030,11 +1032,11 @@ const views = {
 
       <section>
         <h2>${esc(tx.home.howWorks)}</h2>
-        <div class="tgl" role="tablist">
-          <button class="${HT === "s" ? "on" : ""}" onclick="HT='s';render()">${esc(tx.home.forStudents)}</button>
-          <button class="${HT === "e" ? "on" : ""}" onclick="HT='e';render()">${esc(tx.home.forEmployers)}</button>
+        <div class="tgl" id="how-tgl" role="tablist" aria-label="How Giglet works">
+          <button type="button" role="tab" aria-selected="${HT === "s" ? "true" : "false"}" class="${HT === "s" ? "on" : ""}" onclick="setHowTab('s')">${esc(tx.home.forStudents)}</button>
+          <button type="button" role="tab" aria-selected="${HT === "e" ? "true" : "false"}" class="${HT === "e" ? "on" : ""}" onclick="setHowTab('e')">${esc(tx.home.forEmployers)}</button>
         </div>
-        <div class="g4" style="margin-top:20px">
+        <div class="g4" id="how-steps" style="margin-top:20px">
           ${HOW[HT].map(
             ([i, a, b], k) =>
               `<div class="card step interactive-card anim-card"><span class="n">${k + 1}</span><span class="ibox ${ICOL[k % 4]}">${ic(i)}</span><h3>${a}</h3><p class="note">${b}</p></div>`
@@ -1167,12 +1169,12 @@ const views = {
     return `<section>
       <h2>${esc(tx.map.title)}</h2>
       <p class="note">${esc(tx.map.sub)}</p>
-      <div class="tabs">
-        ${[["s", tx.map.street], ["a", tx.map.sat], ["t", tx.map.terr]].map(([k, n]) => `<button class="btn sm ${MODE === k ? "sun" : "alt"}" onclick="MODE='${k}';render()">${n}</button>`).join("")}
-        <button class="btn sm alt" onclick="LM&&LM.zoomIn()" aria-label="Zoom in">＋</button>
-        <button class="btn sm alt" onclick="LM&&LM.zoomOut()" aria-label="Zoom out">－</button>
-        <button class="btn sm alt" onclick="loc()">${esc(tx.map.nearMe)}</button>
-        <button class="btn sm ${SHOW_EMPTY_PINS ? "sun" : "alt"}" onclick="SHOW_EMPTY_PINS=!SHOW_EMPTY_PINS;render()">${esc(tx.map.showEmpty)}</button>
+      <div class="tabs" id="map-ctrl-tabs">
+        ${[["s", tx.map.street], ["a", tx.map.sat], ["t", tx.map.terr]].map(([k, n]) => `<button type="button" class="btn sm map-mode-btn ${MODE === k ? "sun" : "alt"}" data-mapmode="${k}" onclick="setMapMode('${k}')">${n}</button>`).join("")}
+        <button type="button" class="btn sm alt" onclick="mapZoom(1)" aria-label="Zoom in">＋</button>
+        <button type="button" class="btn sm alt" onclick="mapZoom(-1)" aria-label="Zoom out">－</button>
+        <button type="button" class="btn sm alt" id="map-near-btn" onclick="loc()">${esc(tx.map.nearMe)}</button>
+        <button type="button" class="btn sm ${SHOW_EMPTY_PINS ? "sun" : "alt"}" id="map-empty-btn" onclick="toggleEmptyPins()">${esc(tx.map.showEmpty)}</button>
       </div>
       <div class="map-split">
         <div>
@@ -1182,10 +1184,10 @@ const views = {
         <div class="card">
           <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px">
             <h3 style="margin:0" id="mh"></h3>
-            ${MS ? `<button class="btn sm alt" onclick="MS='';pl()">All towns</button>` : ""}
+            <button type="button" class="btn sm alt" id="map-all-towns" style="display:${MS ? "inline-flex" : "none"}" onclick="clearMapTown()">All towns</button>
           </div>
           <div id="map-modes" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-            ${[["", "All"], ["physical", "🏢 Physical"], ["online", "💻 Online"]].map(([k, l]) => `<button type="button" class="btn sm ${MAP_MODE_F === k ? "sun" : "alt"}" data-mode="${k}" onclick="MAP_MODE_F='${k}';pl()">${l}</button>`).join("")}
+            ${[["", "All"], ["physical", "🏢 Physical"], ["online", "💻 Online"]].map(([k, l]) => `<button type="button" class="btn sm ${MAP_MODE_F === k ? "sun" : "alt"}" data-mode="${k}" onclick="setMapFilter('${k}')">${l}</button>`).join("")}
           </div>
           <div class="map-panel" id="ml"></div>
         </div>
@@ -1287,9 +1289,9 @@ const views = {
     return `<section>
       <h2>🔔 Notifications</h2>
       <div class="tabs">
-        <button class="btn sm ${NF === "all" ? "sun" : "alt"}" onclick="NF='all';render()">All</button>
-        <button class="btn sm ${NF === "unread" ? "sun" : "alt"}" onclick="NF='unread';render()">Unread (${unn()})</button>
-        <button class="btn sm alt" onclick="markRead2()">Mark all read</button>
+        <button type="button" class="btn sm ${NF === "all" ? "sun" : "alt"}" onclick="setNotifFilter('all')">All</button>
+        <button type="button" class="btn sm ${NF === "unread" ? "sun" : "alt"}" onclick="setNotifFilter('unread')">Unread (${unn()})</button>
+        <button type="button" class="btn sm alt" onclick="markRead2()">Mark all read</button>
       </div>
       ${
         L.map(
@@ -1827,9 +1829,11 @@ const views = {
       b = `<div class="card">${emps.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")} ${p.verified ? '<span class="chip v">Verified</span>' : '<span class="chip">Pending</span>'}${p.suspended ? '<span class="chip">Suspended</span>' : ""}${p.verification_path ? '<span class="chip sun">Doc uploaded</span>' : ""}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View document</button> ` : ""}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify" : "Verify"}</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button></span></div>`).join("") || '<p class="note">No employers yet.</p>'}</div>`;
     }
     if (t === "c") {
-      b = `<div class="card"><h3>Guardian consents</h3>${(S.crs || []).filter((c) => c.status === "approved").map((c) => {
+      b = `<div class="card"><h3>👪 Guardian Consents</h3>${(S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status)).map((c) => {
         const p = S.profs.find((x) => x.id === c.student_id) || {};
-        return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate) ?? "—"}<br><span class="note">Guardian: ${esc(c.guardian_name)} (${esc(c.relationship || "")}) ${esc(c.guardian_phone)} · ${new Date(c.submitted_at).toLocaleDateString("en-PH")}${c.revoked ? " · REVOKED" : ""}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View documents</button> ${c.revoked ? "" : `<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button>`}</span></div>`;
+        const completeDocs = !!(c.id_path && c.photo_path && c.signature_path);
+        const docSummary = `${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Photo" : "✖ Photo"} · ${c.signature_path ? "✔ Sig" : "✖ Sig"}`;
+        return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate) ?? "—"} <span class="chip ${p.consent_status === "verified" ? "v" : "sun"}">${p.consent_status === "verified" ? "Approved" : c.revoked ? "Revoked" : "Pending review"}</span><br><span class="note">Guardian: ${esc(c.guardian_name || "—")} (${esc(c.relationship || "")}) ${esc(c.guardian_phone || "")} · ${docSummary} · ${c.submitted_at ? new Date(c.submitted_at).toLocaleDateString("en-PH") : ""}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${!c.revoked && p.consent_status !== "verified" && completeDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : ""}${c.revoked ? "" : `<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button>`}</span></div>`;
       }).join("") || '<p class="note">No consents yet.</p>'}</div>`;
     }
     if (t === "g") {
@@ -1950,7 +1954,13 @@ const views = {
     const maxXp = COURSES.length * 50;
     const totalXp = courseXp + (gameStats.xp || 0);
     const pct = maxXp ? Math.min(100, Math.round((courseXp / maxXp) * 100)) : 0;
+    const backDest = S.user ? dash() : "home";
+    const backLabel = S.user ? "← Return to Dashboard" : "← Return Home";
     return `<section>
+      <div class="learn-topbar">
+        <button type="button" class="btn sm alt" onclick="go('${backDest}')">${backLabel}</button>
+        ${LEARN_TAB !== "courses" ? `<button type="button" class="btn sm alt" onclick="setLearnTab('courses')">🎓 Back to Courses</button>` : ""}
+      </div>
       <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
         ${gigi("happy", "cap", 84)}
         <div style="flex:1;min-width:220px">
@@ -2154,6 +2164,7 @@ function gdTog(v) {
 async function doAuth(e, su) {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
+  f.em = String(f.em || "").trim().toLowerCase();
   const b = e.target.querySelector('button[type="submit"], button.sun');
   if (b) b.disabled = true;
   try {
@@ -2204,6 +2215,9 @@ async function doAuth(e, su) {
       const r = await sb.auth.signInWithPassword({ email: f.em, password: f.pw });
       if (r.error) {
         if (/confirm/i.test(r.error.message)) verifyModal(f.em, true);
+        if (/invalid login credentials/i.test(r.error.message)) {
+          throw Error("Invalid email or password for this Supabase database. Check your password or create/sign up this test account in your Supabase 2.0 project.");
+        }
         throw r.error;
       }
       toast("Logged in!");
@@ -3571,6 +3585,34 @@ const TL = {
   t: ["https://tile.opentopomap.org/{z}/{x}/{y}.png", "© OpenTopoMap"],
 };
 
+function setHowTab(tab) {
+  HT = tab === "e" ? "e" : "s";
+  const tgl = $("#how-tgl");
+  const steps = $("#how-steps");
+  if (!tgl || !steps) {
+    render();
+    return;
+  }
+  const btns = tgl.querySelectorAll("button");
+  if (btns[0]) {
+    btns[0].classList.toggle("on", HT === "s");
+    btns[0].setAttribute("aria-selected", HT === "s" ? "true" : "false");
+  }
+  if (btns[1]) {
+    btns[1].classList.toggle("on", HT === "e");
+    btns[1].setAttribute("aria-selected", HT === "e" ? "true" : "false");
+  }
+  steps.innerHTML = HOW[HT].map(
+    ([i, a, b], k) =>
+      `<div class="card step interactive-card"><span class="n">${k + 1}</span><span class="ibox ${ICOL[k % 4]}">${ic(i)}</span><h3>${a}</h3><p class="note">${b}</p></div>`
+  ).join("");
+}
+
+function setNotifFilter(f) {
+  NF = f === "unread" ? "unread" : "all";
+  render();
+}
+
 function pl() {
   if (!$("#mh") || !$("#ml")) return;
   document.querySelectorAll("#map-modes button").forEach((b) => {
@@ -3578,6 +3620,8 @@ function pl() {
     b.classList.toggle("sun", on);
     b.classList.toggle("alt", !on);
   });
+  const allBtn = $("#map-all-towns");
+  if (allBtn) allBtn.style.display = MS ? "inline-flex" : "none";
   const origin = USER_GEO || MS || S.p?.municipality || "Koronadal City";
   let list = live().filter((g) => (!MS || g.m === MS) && (!MAP_MODE_F || g.mode === MAP_MODE_F));
   list = list
@@ -3596,25 +3640,30 @@ function pl() {
       .join("") || `<div style="text-align:center;padding:18px">${gigi("happy", "", 68)}<p class="note">No open gigs match this filter. Try picking All towns or Physical + Online.</p></div>`;
 }
 
-function initMap() {
-  if (!window.L) {
-    if ($("#lm")) $("#lm").innerHTML = '<p style="padding:20px">The map library could not load.</p>';
-    return;
-  }
-  LM = L.map("lm", { zoomControl: false }).setView(MS && MU[MS] ? MU[MS] : [6.38, 124.85], MS ? 12 : 9);
+function renderMapTiles() {
+  if (!LM || !window.L) return;
+  if (!MAP_TILE_GRP) MAP_TILE_GRP = L.layerGroup().addTo(LM);
+  MAP_TILE_GRP.clearLayers();
   tl = 0;
   tf = 0;
-  const [u, at] = TL[MODE];
+  if ($("#mn")) $("#mn").textContent = "";
+  const [u, at] = TL[MODE] || TL.s;
   L.tileLayer(u, { maxZoom: 17, attribution: at })
-    .addTo(LM)
-    .on("tileload", () => tl++)
+    .addTo(MAP_TILE_GRP)
+    .on("tileload", () => { tl++; })
     .on("tileerror", () => {
       tf++;
       if (!tl && tf > 3 && $("#mn")) $("#mn").textContent = "⚠️ Map tiles could not load. Check your internet connection.";
     });
   if (MODE === "a") {
-    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 17 }).addTo(LM);
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 17 }).addTo(MAP_TILE_GRP);
   }
+}
+
+function renderMapPins() {
+  if (!LM || !window.L) return;
+  if (!MAP_PIN_GRP) MAP_PIN_GRP = L.layerGroup().addTo(LM);
+  MAP_PIN_GRP.clearLayers();
   Object.entries(MU).forEach(([n, c]) => {
     const k = live().filter((g) => g.m === n).length;
     if (k === 0 && !SHOW_EMPTY_PINS) return;
@@ -3622,26 +3671,110 @@ function initMap() {
     const size = k > 0 ? [30, 30] : [24, 24];
     const anchor = k > 0 ? [15, 30] : [12, 24];
     L.marker(c, { icon: L.divIcon({ className: "", html: `<div class="${cls}"><b>${k}</b></div>`, iconSize: size, iconAnchor: anchor }) })
-      .addTo(LM)
+      .addTo(MAP_PIN_GRP)
       .on("click", () => {
         MS = n;
         LM.flyTo(c, 12);
         pl();
       });
   });
+  if (USER_GEO) {
+    L.circleMarker(USER_GEO, { radius: 8, color: "#192619", weight: 2, fillColor: "#4285F4", fillOpacity: 0.95 })
+      .bindPopup("You are here")
+      .addTo(MAP_PIN_GRP);
+  }
+}
+
+function setMapMode(mode) {
+  MODE = TL[mode] ? mode : "s";
+  document.querySelectorAll("#map-ctrl-tabs .map-mode-btn").forEach((b) => {
+    const on = b.dataset.mapmode === MODE;
+    b.classList.toggle("sun", on);
+    b.classList.toggle("alt", !on);
+  });
+  if (LM) {
+    renderMapTiles();
+  } else {
+    initMap();
+  }
+}
+
+function mapZoom(delta) {
+  if (!LM) return toast("Map is still loading…");
+  if (delta > 0) LM.zoomIn();
+  else LM.zoomOut();
+}
+
+function toggleEmptyPins() {
+  SHOW_EMPTY_PINS = !SHOW_EMPTY_PINS;
+  const b = $("#map-empty-btn");
+  if (b) {
+    b.classList.toggle("sun", SHOW_EMPTY_PINS);
+    b.classList.toggle("alt", !SHOW_EMPTY_PINS);
+  }
+  renderMapPins();
+}
+
+function setMapFilter(mode) {
+  MAP_MODE_F = mode || "";
+  pl();
+}
+
+function clearMapTown() {
+  MS = "";
+  LM?.flyTo([6.38, 124.85], 9);
+  pl();
+}
+
+function initMap() {
+  if (!window.L) {
+    if ($("#lm")) $("#lm").innerHTML = '<p style="padding:20px">The map library could not load.</p>';
+    return;
+  }
+  if (LM) {
+    try { LM.remove(); } catch {}
+    LM = null;
+    MAP_TILE_GRP = null;
+    MAP_PIN_GRP = null;
+  }
+  if (!$("#lm")) return;
+  LM = L.map("lm", { zoomControl: false }).setView(MS && MU[MS] ? MU[MS] : [6.38, 124.85], MS ? 12 : 9);
+  MAP_TILE_GRP = L.layerGroup().addTo(LM);
+  MAP_PIN_GRP = L.layerGroup().addTo(LM);
+  renderMapTiles();
+  renderMapPins();
   pl();
 }
 
 function loc() {
-  if (!navigator.geolocation) return toast("Location not supported");
+  const btn = $("#map-near-btn");
+  if (!navigator.geolocation) {
+    const fallbackTown = S.p?.municipality && MU[S.p.municipality] ? S.p.municipality : "Koronadal City";
+    MS = "";
+    LM?.flyTo(MU[fallbackTown], 11);
+    pl();
+    return toast(`GPS unavailable — showing gigs near ${fallbackTown}`);
+  }
+  if (btn) { btn.disabled = true; btn.textContent = "Locating…"; }
   navigator.geolocation.getCurrentPosition(
     (p) => {
+      if (btn) { btn.disabled = false; btn.textContent = T().map.nearMe; }
       USER_GEO = [p.coords.latitude, p.coords.longitude];
+      MS = "";
       LM?.flyTo(USER_GEO, 12);
+      renderMapPins();
       pl();
       toast("Sorted gigs nearest to your location!");
     },
-    () => toast("Location blocked. Pick a town pin instead.")
+    () => {
+      if (btn) { btn.disabled = false; btn.textContent = T().map.nearMe; }
+      const fallbackTown = S.p?.municipality && MU[S.p.municipality] ? S.p.municipality : "Koronadal City";
+      MS = "";
+      LM?.flyTo(MU[fallbackTown], 11);
+      pl();
+      toast(`Location blocked — showing gigs near ${fallbackTown}.`);
+    },
+    { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
   );
 }
 
@@ -4195,13 +4328,86 @@ function consentCard() {
   const a = ageOf(p.birthdate);
   const c = S.cr;
   const ok = p.consent_status === "verified";
-  const em = `<p class="note">Emergency contact: <b>${esc(p.emergency_contact || "not added")}</b> ${esc(p.emergency_phone || "")}</p>`;
-  if (a == null) return `<div class="card"><h3>📅 Add your birthdate</h3><p class="note">Add your birthdate in Profile Setup so we can check 15+ eligibility and guardian rules.</p>${em}</div>`;
-  if (a >= 18) return `<div class="card"><h3>🚑 Emergency contact</h3><p><span class="chip v">✔ Adult (18+)</span> No parental consent needed.</p>${em}</div>`;
-  return `<div class="card"><h3>👪 Parental consent & emergency info</h3>
-    <p><span class="chip ${ok ? "v" : "sun"}">${ok ? "✔ Parental consent approved" : "❗ Consent needed before you can apply"}</span></p>
-    ${ok ? `<p>Guardian: <b>${esc(p.guardian_name || "")}</b> · ${esc(p.guardian_phone || "")}</p>` : `<p class="note">Ask your parent or guardian to open this private link on their phone and submit the consent form.</p>${c && c.status === "pending" ? `<input readonly value="${consentLink(c.token)}" onclick="this.select()"><p><button class="btn sm sun" onclick="copyC('${c.token}')">Copy link</button> <button class="btn sm" onclick="shareC('${c.token}')">Share</button> <button class="btn sm alt" onclick="newC()">New link</button></p>` : `<button class="btn sm sun" onclick="newC()">Create parent consent link</button>`}`}
-    ${em}
+  const sub = p.consent_status === "submitted" || c?.status === "submitted";
+  const gName = p.guardian_name || c?.guardian_name || "";
+  const gPhone = p.guardian_phone || c?.guardian_phone || "";
+  const gRel = c?.relationship || "";
+  const hasId = !!(c?.id_path);
+  const hasPhoto = !!(c?.photo_path);
+  const hasSig = !!(c?.signature_path);
+  const hasAnyDoc = hasId || hasPhoto || hasSig;
+
+  const emBlock = `<div class="consent-section">
+    <div class="consent-section-title">🚑 Emergency Contact</div>
+    <div class="consent-kv-grid">
+      <div class="consent-kv-row"><span class="consent-kv-label">Name:</span><span class="consent-kv-val">${esc(p.emergency_contact || "Not added yet")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Contact #:</span><span class="consent-kv-val">${esc(p.emergency_phone || "Not added yet")}</span></div>
+      ${c?.emergency_notes ? `<div class="consent-kv-row"><span class="consent-kv-label">Notes:</span><span class="consent-kv-val">${esc(c.emergency_notes)}</span></div>` : ""}
+    </div>
+  </div>`;
+
+  if (a == null) {
+    return `<div class="card consent-card-organized">
+      <h3 style="margin:0">📅 Birthdate & Emergency Info</h3>
+      <p class="note" style="margin:0">Add your birthdate in Profile Setup so we can check 15+ eligibility and guardian consent rules.</p>
+      ${emBlock}
+    </div>`;
+  }
+  if (a >= 18) {
+    return `<div class="card consent-card-organized">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <h3 style="margin:0">🚑 Emergency Contact Info</h3>
+        <span class="chip v" style="margin:0">✔ Adult (18+) · No consent needed</span>
+      </div>
+      ${emBlock}
+    </div>`;
+  }
+
+  const statusChip = ok
+    ? '<span class="chip v" style="margin:0">✔ Parental consent approved</span>'
+    : sub
+      ? '<span class="chip sun" style="margin:0">⏳ Submitted · awaiting admin review</span>'
+      : '<span class="chip sun" style="margin:0">❗ Consent & docs required before applying</span>';
+
+  const docBadge = (label, present) =>
+    `<span class="consent-doc-pill ${present ? "ok" : "miss"}">${present ? "✔" : "○"} ${label}</span>`;
+
+  return `<div class="card consent-card-organized">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <h3 style="margin:0">👪 Parental Consent & Emergency Info</h3>
+      ${statusChip}
+    </div>
+
+    <div class="consent-section">
+      <div class="consent-section-title">Guardian Details & Verification Docs</div>
+      <div class="consent-kv-grid">
+        <div class="consent-kv-row"><span class="consent-kv-label">Guardian Name:</span><span class="consent-kv-val">${esc(gName || "Not submitted yet")}</span></div>
+        ${gRel ? `<div class="consent-kv-row"><span class="consent-kv-label">Relationship:</span><span class="consent-kv-val">${esc(gRel)}</span></div>` : ""}
+        <div class="consent-kv-row"><span class="consent-kv-label">Contact #:</span><span class="consent-kv-val">${esc(gPhone || "Not submitted yet")}</span></div>
+      </div>
+      <div class="consent-doc-pills">
+        ${docBadge("🪪 Guardian Valid ID", hasId)}
+        ${docBadge("🤳 Guardian Picture", hasPhoto)}
+        ${docBadge("✍️ Guardian Signature", hasSig)}
+      </div>
+      ${hasAnyDoc && c?.id ? `<p style="margin:10px 0 0"><button type="button" class="btn sm alt" onclick="viewDocs(${c.id})">👁️ View Submitted Docs</button></p>` : ""}
+    </div>
+
+    ${emBlock}
+
+    ${
+      !ok
+        ? `<div class="consent-section">
+            <div class="consent-section-title">Consent Link for Parent / Guardian</div>
+            <p class="note" style="margin:0 0 8px">Before your minor account is approved, your parent/guardian must submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> via this private link:</p>
+            ${
+              c && c.status === "pending"
+                ? `<input readonly value="${consentLink(c.token)}" onclick="this.select()"><p style="margin:8px 0 0;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm sun" onclick="copyC('${c.token}')">Copy link</button> <button type="button" class="btn sm" onclick="shareC('${c.token}')">Share</button> <button type="button" class="btn sm alt" onclick="newC()">New link</button></p>`
+                : `<button type="button" class="btn sm sun" onclick="newC()">${sub ? "Create updated consent link" : "Create parent consent link"}</button>`
+            }
+          </div>`
+        : ""
+    }
   </div>`;
 }
 async function newC() {
@@ -4275,6 +4481,7 @@ async function guardianPage(t) {
   }
   $("#app").innerHTML = `<section style="max-width:580px;margin:auto"><div class="card"><h2>👪 Parental Consent Form</h2>
     <p>Approving <b>${esc(i.student)}</b> for light, non-hazardous, daytime gigs (max 8 hrs/day).</p>
+    <p class="note">Required before approval: <b>Guardian Valid ID</b>, <b>Guardian Picture</b>, and <b>Guardian Signature</b>.</p>
     <form id="gform" onsubmit="subG(event,'${t}')">
       <label>Guardian full name</label><input name="gname" required minlength="3" maxlength="100">
       <label>Relationship</label><select name="rel"><option>Mother</option><option>Father</option><option>Legal guardian</option><option>Other</option></select>
@@ -4282,11 +4489,12 @@ async function guardianPage(t) {
       <label>Email (optional)</label><input name="gemail" type="email">
       <label>Home address</label><input name="gaddr" required maxlength="200">
       <label>Emergency notes</label><textarea name="notes" maxlength="500"></textarea>
-      <label>Photo of valid ID</label><input type="file" id="gid" accept="image/*" required>
-      <label>Guardian signature</label><canvas id="sig" width="500" height="180" style="width:100%;border:1.5px solid #b3c3ac;border-radius:14px;background:#fff"></canvas>
+      <label>🪪 Photo of Guardian's Valid ID (required)</label><input type="file" id="gid" accept="image/*" required>
+      <label>🤳 Picture / Selfie of Guardian (required)</label><input type="file" id="gphoto" accept="image/*" capture="user" required>
+      <label>✍️ Guardian signature (required)</label><canvas id="sig" width="500" height="180" style="width:100%;border:1.5px solid #b3c3ac;border-radius:14px;background:#fff"></canvas>
       <p><button type="button" class="btn sm alt" onclick="sigClear()">Clear signature</button></p>
       <label style="font-weight:600"><input type="checkbox" required> I confirm I am the parent/legal guardian and approve under RA 10173.</label>
-      <p><button class="btn sun">Submit consent form</button></p>
+      <p><button class="btn sun">Submit consent & docs for review</button></p>
     </form></div></section>`;
   sigInit();
 }
@@ -4295,12 +4503,14 @@ async function subG(e, t) {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
   const b = e.target.querySelector("button.sun");
-  const idf = $("#gid").files[0];
-  if (!idf) return toast("Please add an ID photo.");
+  const idf = $("#gid")?.files[0];
+  const phf = $("#gphoto")?.files[0];
+  if (!idf) return toast("Please upload a photo of the guardian's valid ID.");
+  if (!phf) return toast("Please upload a picture/selfie of the guardian.");
   if (!isPH(f.gphone)) return toast("Mobile number must be 11 digits starting with 09.");
-  if (!SIGN) return toast("Please sign in the box.");
+  if (!SIGN) return toast("Please draw the guardian signature in the box.");
   b.disabled = true;
-  toast("Uploading… please wait");
+  toast("Uploading ID, picture & signature… please wait");
   try {
     const up = async (blob, n, ext) => {
       const path = `guardian/${t}/${n}-${Date.now()}.${ext}`;
@@ -4309,11 +4519,12 @@ async function subG(e, t) {
       return path;
     };
     const idp = await up(await shrink(idf), "id", "jpg");
+    const php = await up(await shrink(phf), "photo", "jpg");
     const sg = await new Promise((res) => $("#sig").toBlob(res, "image/png"));
     const sigp = await up(sg, "sig", "png");
-    const r = await sb.rpc("submit_guardian_consent", { t, gname: f.gname, rel: f.rel, gphone: f.gphone, gemail: f.gemail || null, gaddr: f.gaddr, notes: f.notes || null, idp, php: null, sigp });
+    const r = await sb.rpc("submit_guardian_consent", { t, gname: f.gname, rel: f.rel, gphone: f.gphone, gemail: f.gemail || null, gaddr: f.gaddr, notes: f.notes || null, idp, php, sigp });
     if (r.error) throw r.error;
-    $("#app").innerHTML = '<section class="card" style="max-width:580px;margin:auto"><h2>✔ Thank you!</h2><p>Your consent form was approved. The Gigler can now apply to gigs.</p></section>';
+    $("#app").innerHTML = '<section class="card" style="max-width:580px;margin:auto"><h2>✔ Consent Documents Submitted!</h2><p>Thank you! The guardian valid ID, picture, and signature were uploaded and sent for admin verification before the minor account is approved.</p></section>';
   } catch (er) {
     toast(er.message || "Upload failed");
     b.disabled = false;
@@ -4342,15 +4553,28 @@ async function viewC(path) {
 }
 
 async function viewDocs(id) {
-  const c = S.crs.find((x) => x.id === id);
-  modal(`<h2>Consent documents</h2><div id="dl"><p class="note">Loading…</p></div><button class="btn alt" onclick="closeM()">Close</button>`);
-  const L = [["Parent ID", c.id_path], ["Parent photo", c.photo_path], ["Signature", c.signature_path]].filter((x) => x[1]);
-  let h = "";
+  const c = S.crs.find((x) => x.id === id) || (S.cr?.id === id ? S.cr : null);
+  if (!c) return toast("Consent documents not found.");
+  modal(`<h2>👪 Guardian Consent Documents</h2><div id="dl"><p class="note">Loading…</p></div><button class="btn alt" onclick="closeM()">Close</button>`);
+  const L = [["🪪 Guardian Valid ID", c.id_path], ["🤳 Guardian Picture", c.photo_path], ["✍️ Guardian Signature", c.signature_path]];
+  let h = `<div class="consent-section" style="margin-bottom:12px">
+    <div class="consent-kv-grid">
+      <div class="consent-kv-row"><span class="consent-kv-label">Guardian Name:</span><span class="consent-kv-val">${esc(c.guardian_name || "—")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Relationship:</span><span class="consent-kv-val">${esc(c.relationship || "—")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Contact #:</span><span class="consent-kv-val">${esc(c.guardian_phone || "—")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Address:</span><span class="consent-kv-val">${esc(c.guardian_address || "—")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Notes:</span><span class="consent-kv-val">${esc(c.emergency_notes || "—")}</span></div>
+    </div>
+  </div>`;
   for (const [n, p] of L) {
+    if (!p) {
+      h += `<p class="note"><b>${n}:</b> <span style="color:#b45309">Missing / not uploaded</span></p>`;
+      continue;
+    }
     const r = await sb.storage.from("consent-docs").createSignedUrl(p, 120);
     h += r.data ? `<p><b>${n}</b><br><img src="${esc(r.data.signedUrl)}" alt="${n}" style="max-height:220px;border-radius:10px;border:1px solid var(--bd)"></p>` : `<p class="note">${n}: unavailable</p>`;
   }
-  $("#dl").innerHTML = h + `<p class="note">Emergency notes: ${esc(c.emergency_notes || "—")}<br>Address: ${esc(c.guardian_address || "—")}</p>`;
+  $("#dl").innerHTML = h;
 }
 
 async function emerg(sid) {
@@ -4598,7 +4822,7 @@ const gset = (g, s, n) => act(sb.rpc("admin_gig_review", { g, s, note: n }), s =
 function admQueue() {
   const fg = S.gigs.filter((g) => g.rs === "flagged");
   const au = S.profs.filter((p) => p.role === "employer" && p.verify_level === "auto" && p.verified);
-  const cs = (S.crs || []).filter((c) => c.status === "approved" && !c.reviewed && !c.revoked);
+  const cs = (S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status) && !c.reviewed && !c.revoked);
   const rp = S.reps.filter((r) => r.status === "Open");
   const sn = S.profs.filter((p) => p.role === "student" && !p.suspended && (S.stu[p.id]?.no_shows || 0) >= 2);
   const tot = fg.length + au.length + cs.length + rp.length + sn.length;
@@ -4606,7 +4830,7 @@ function admQueue() {
   return `<div class="card" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">${gigi(tot ? "wow" : "happy", "shield", 74)}<div style="flex:1;min-width:200px"><h3>Review queue</h3><p class="note">${tot ? `${tot} item(s) need review.` : "🎉 All clear! Nothing needs moderation right now."}</p></div><span class="chip ${AUTOV ? "v" : ""}">Auto-verify employers: ${AUTOV ? "On" : "Off"}</span> <button class="btn sm alt" onclick="rpc('admin_set_config',{k:'auto_verify',v:'${AUTOV ? "off" : "on"}'});AUTOV=!AUTOV">Turn ${AUTOV ? "off" : "on"}</button></div><div style="margin-top:16px"></div>
     ${sec("🚩 Flagged gigs", fg.length, fg.map((g) => `<div class="row"><div><b>${esc(g.t)}</b> · ${esc(en(g))}<br><span class="note">Why: ${esc(g.rn || "flagged")}</span></div><div><button class="btn sm" onclick="gset(${g.id},'approved',null)">Approve</button> <button class="btn sm bad" onclick="admReject(${g.id})">Reject</button> <button class="btn sm alt" onclick="aiReview(${g.id})">🤖 AI opinion</button></div></div>`).join(""))}
     ${sec("🏢 Employers to spot-check", au.length, au.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> ` : ""}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Keep</button> <button class="btn sm bad" onclick="rpc('admin_verify',{u:'${p.id}',v:false})">Revoke</button></span></div>`).join(""))}
-    ${sec("👪 Parental consents", cs.length, cs.map((c) => { const p = S.profs.find((x) => x.id === c.student_id) || {}; return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · guardian ${esc(c.guardian_name)}</span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> <button class="btn sm" onclick="rpc('admin_consent_ok',{i:${c.id}})">Looks OK</button> <button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button></span></div>`; }).join(""))}
+    ${sec("👪 Parental consents", cs.length, cs.map((c) => { const p = S.profs.find((x) => x.id === c.student_id) || {}; const okDocs = !!(c.id_path && c.photo_path && c.signature_path); return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · guardian ${esc(c.guardian_name || "—")}<br><span class="note">${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Picture" : "✖ Picture"} · ${c.signature_path ? "✔ Signature" : "✖ Signature"}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${okDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : '<span class="chip sun">Incomplete docs</span> '}<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button></span></div>`; }).join(""))}
     ${sec("📣 Open reports", rp.length, rp.map((r) => `<div class="row"><span>🚩 <b>${esc(gg(r.gig_id)?.t || "Removed gig")}</b>: ${esc(r.reason)}</span><span><button class="btn sm" onclick="act(sb.from('reports').update({status:'Resolved'}).eq('id',${r.id}))">Resolve</button></span></div>`).join(""))}
     ${sec("⚠ Repeated no-shows", sn.length, sn.map((p) => `<div class="row"><span><b>${esc(p.full_name)}</b> · ${S.stu[p.id].no_shows} no-shows</span><button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend</button></div>`).join(""))}`;
 }
@@ -4855,10 +5079,11 @@ function render() {
   }
 }
 
-// Expose handlers globally for inline event attributes
-Object.assign(window, {
-  S, TB, F, $, act, toast, gg, ss, chrome, dash,
+// Expose handlers globally for inline event attributes (preserving getter/setter descriptors!)
+Object.defineProperties(window, Object.getOwnPropertyDescriptors({
+  S, TB, $, act, toast, gg, ss, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
+  setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown,
   detail, tog, apply, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
@@ -4869,6 +5094,9 @@ Object.assign(window, {
   syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset,
   expEarnings, expFees, expApps, docReport, ics,
   get sb() { return sb; },
+  get LM() { return LM; },
+  set F(v) { F = v; },
+  get F() { return F; },
   set MODE(v) { MODE = v; },
   get MODE() { return MODE; },
   set MAP_MODE_F(v) { MAP_MODE_F = v; },
@@ -4891,7 +5119,7 @@ Object.assign(window, {
   get DUP() { return DUP; },
   set AUTOV(v) { AUTOV = v; },
   get AUTOV() { return AUTOV; },
-});
+}));
 
 async function boot() {
   document.body.insertAdjacentHTML(
