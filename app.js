@@ -23,8 +23,8 @@ import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js";
 import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js";
 import { mountPondGame, destroyPondGame } from "./game.js";
 
-const SB_URL = "https://kdcxnozzmktpysyfhkdm.supabase.co";
-const SB_KEY = "sb_publishable_7V_IujdoVK4nDwjXzQ_Krg_bizygA3Q";
+const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
+const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
 
 const CI = {
   "Events & Bazaars": "🎪",

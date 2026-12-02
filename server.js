@@ -144,8 +144,8 @@ app.post("/api/notify", async (req, res) => {
 });
 
 // CSV export for Google Sheets (ported from functions/api/export.js)
-const SB_URL = "https://kdcxnozzmktpysyfhkdm.supabase.co";
-const SB_PK = "sb_publishable_7V_IujdoVK4nDwjXzQ_Krg_bizygA3Q";
+const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
+const SB_PK = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
 
 app.get("/api/export", async (req, res) => {
   const kind = String(req.query.kind || "");
