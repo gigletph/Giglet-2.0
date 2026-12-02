@@ -10,9 +10,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+const isDevNginxProxy = Boolean(process.env.NGINX_PORT || process.env.CONTROL_PLANE_PORT);
 const PORT =
   Number(process.env.APP_PORT) ||
-  (process.env.K_SERVICE && process.env.PORT === "8080" ? 3000 : Number(process.env.PORT) || 3000);
+  (isDevNginxProxy ? Number(process.env.DEFAULT_APP_PORT) || 3000 : Number(process.env.PORT) || 3000);
 
 app.use(express.json({ limit: "1mb" }));
 

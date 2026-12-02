@@ -16,6 +16,11 @@ import {
   generateCheckInCode,
   matchGigiGigs,
   inferNotificationTarget,
+  PAYOUT_METHODS,
+  normalizePayoutMethod,
+  getPayoutMethodMeta,
+  isPayoutConfigured,
+  computePayoutSummary,
 } from "./logic.js";
 import { LANGUAGES, getTX } from "./i18n.js";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
@@ -41,7 +46,7 @@ const SK = [
   "Proactive", "Good communicator", "Punctual", "Honest", "Hardworking",
   "Team player", "Tech-savvy", "Customer service", "Cash handling", "Creative",
 ];
-const PAYM = ["GCash", "Maya", "Cash", "Bank transfer"];
+const PAYM = PAYOUT_METHODS.map((m) => m.id);
 const ICOL = ["", "g", "p", "t"];
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
@@ -88,6 +93,8 @@ let SHOW_PAST_PREVIEW = false;
 let TB = { s: "o", e: "o", a: "q" };
 let MODE = "s";
 let LM = null;
+let MAP_TILE_GRP = null;
+let MAP_PIN_GRP = null;
 let tl = 0;
 let tf = 0;
 let HIST = [];
@@ -268,7 +275,7 @@ const tdy = () => {
 const route = () => {
   const h = location.hash.slice(1);
   if (!h || h.startsWith("access_token=") || h.startsWith("error=") || h.startsWith("type=")) return "home";
-  return h;
+  return h.split("?")[0];
 };
 const go = (r) => {
   if (location.hash.slice(1) === r) {
@@ -560,16 +567,30 @@ async function act(p, ok) {
   }
 }
 
-async function refreshLive() {
-  if (!S.user) return;
+async function refreshLive(includeApps = false) {
+  if (!S.user) return false;
+  let changed = false;
   try {
-    const [ms, nt] = await Promise.all([
+    const reqs = [
       sb.from("messages").select("*").order("created_at"),
       sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(40),
-    ]);
-    if (ms.data) S.msgs = ms.data;
-    if (nt.data) S.notes = nt.data;
+    ];
+    if (includeApps) {
+      reqs.push(sb.from("applications").select("*").order("created_at", { ascending: false }));
+    }
+    const [ms, nt, ap] = await Promise.all(reqs);
+    if (ms?.data) S.msgs = ms.data;
+    if (nt?.data) S.notes = nt.data;
+    if (includeApps && ap?.data) {
+      const prevSig = S.apps.map((a) => `${a.id}:${a.status}:${a.pay_status}:${a.pay_method || ""}:${a.pay_ref || ""}`).join("|");
+      const nextSig = ap.data.map((a) => `${a.id}:${a.status}:${a.pay_status}:${a.pay_method || ""}:${a.pay_ref || ""}`).join("|");
+      if (prevSig !== nextSig) {
+        S.apps = ap.data;
+        changed = true;
+      }
+    }
   } catch {}
+  return changed;
 }
 
 /* ---------- Chrome: Role-Specific Navigation & Footer ---------- */
@@ -1011,11 +1032,11 @@ const views = {
 
       <section>
         <h2>${esc(tx.home.howWorks)}</h2>
-        <div class="tgl" role="tablist">
-          <button class="${HT === "s" ? "on" : ""}" onclick="HT='s';render()">${esc(tx.home.forStudents)}</button>
-          <button class="${HT === "e" ? "on" : ""}" onclick="HT='e';render()">${esc(tx.home.forEmployers)}</button>
+        <div class="tgl" id="how-tgl" role="tablist" aria-label="How Giglet works">
+          <button type="button" role="tab" aria-selected="${HT === "s" ? "true" : "false"}" class="${HT === "s" ? "on" : ""}" onclick="setHowTab('s')">${esc(tx.home.forStudents)}</button>
+          <button type="button" role="tab" aria-selected="${HT === "e" ? "true" : "false"}" class="${HT === "e" ? "on" : ""}" onclick="setHowTab('e')">${esc(tx.home.forEmployers)}</button>
         </div>
-        <div class="g4" style="margin-top:20px">
+        <div class="g4" id="how-steps" style="margin-top:20px">
           ${HOW[HT].map(
             ([i, a, b], k) =>
               `<div class="card step interactive-card anim-card"><span class="n">${k + 1}</span><span class="ibox ${ICOL[k % 4]}">${ic(i)}</span><h3>${a}</h3><p class="note">${b}</p></div>`
@@ -1148,12 +1169,12 @@ const views = {
     return `<section>
       <h2>${esc(tx.map.title)}</h2>
       <p class="note">${esc(tx.map.sub)}</p>
-      <div class="tabs">
-        ${[["s", tx.map.street], ["a", tx.map.sat], ["t", tx.map.terr]].map(([k, n]) => `<button class="btn sm ${MODE === k ? "sun" : "alt"}" onclick="MODE='${k}';render()">${n}</button>`).join("")}
-        <button class="btn sm alt" onclick="LM&&LM.zoomIn()" aria-label="Zoom in">＋</button>
-        <button class="btn sm alt" onclick="LM&&LM.zoomOut()" aria-label="Zoom out">－</button>
-        <button class="btn sm alt" onclick="loc()">${esc(tx.map.nearMe)}</button>
-        <button class="btn sm ${SHOW_EMPTY_PINS ? "sun" : "alt"}" onclick="SHOW_EMPTY_PINS=!SHOW_EMPTY_PINS;render()">${esc(tx.map.showEmpty)}</button>
+      <div class="tabs" id="map-ctrl-tabs">
+        ${[["s", tx.map.street], ["a", tx.map.sat], ["t", tx.map.terr]].map(([k, n]) => `<button type="button" class="btn sm map-mode-btn ${MODE === k ? "sun" : "alt"}" data-mapmode="${k}" onclick="setMapMode('${k}')">${n}</button>`).join("")}
+        <button type="button" class="btn sm alt" onclick="mapZoom(1)" aria-label="Zoom in">＋</button>
+        <button type="button" class="btn sm alt" onclick="mapZoom(-1)" aria-label="Zoom out">－</button>
+        <button type="button" class="btn sm alt" id="map-near-btn" onclick="loc()">${esc(tx.map.nearMe)}</button>
+        <button type="button" class="btn sm ${SHOW_EMPTY_PINS ? "sun" : "alt"}" id="map-empty-btn" onclick="toggleEmptyPins()">${esc(tx.map.showEmpty)}</button>
       </div>
       <div class="map-split">
         <div>
@@ -1163,10 +1184,10 @@ const views = {
         <div class="card">
           <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px">
             <h3 style="margin:0" id="mh"></h3>
-            ${MS ? `<button class="btn sm alt" onclick="MS='';pl()">All towns</button>` : ""}
+            <button type="button" class="btn sm alt" id="map-all-towns" style="display:${MS ? "inline-flex" : "none"}" onclick="clearMapTown()">All towns</button>
           </div>
           <div id="map-modes" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-            ${[["", "All"], ["physical", "🏢 Physical"], ["online", "💻 Online"]].map(([k, l]) => `<button type="button" class="btn sm ${MAP_MODE_F === k ? "sun" : "alt"}" data-mode="${k}" onclick="MAP_MODE_F='${k}';pl()">${l}</button>`).join("")}
+            ${[["", "All"], ["physical", "🏢 Physical"], ["online", "💻 Online"]].map(([k, l]) => `<button type="button" class="btn sm ${MAP_MODE_F === k ? "sun" : "alt"}" data-mode="${k}" onclick="setMapFilter('${k}')">${l}</button>`).join("")}
           </div>
           <div class="map-panel" id="ml"></div>
         </div>
@@ -1268,9 +1289,9 @@ const views = {
     return `<section>
       <h2>🔔 Notifications</h2>
       <div class="tabs">
-        <button class="btn sm ${NF === "all" ? "sun" : "alt"}" onclick="NF='all';render()">All</button>
-        <button class="btn sm ${NF === "unread" ? "sun" : "alt"}" onclick="NF='unread';render()">Unread (${unn()})</button>
-        <button class="btn sm alt" onclick="markRead2()">Mark all read</button>
+        <button type="button" class="btn sm ${NF === "all" ? "sun" : "alt"}" onclick="setNotifFilter('all')">All</button>
+        <button type="button" class="btn sm ${NF === "unread" ? "sun" : "alt"}" onclick="setNotifFilter('unread')">Unread (${unn()})</button>
+        <button type="button" class="btn sm alt" onclick="markRead2()">Mark all read</button>
       </div>
       ${
         L.map(
@@ -1292,10 +1313,10 @@ const views = {
     const t = TB.s;
     const ms = mine();
     const d = dn();
-    const sum = (f) => d.filter(f).reduce((x, a) => x + amt(a), 0);
-    const conf = sum((a) => pst(a) === "confirmed");
-    const wait = sum((a) => pst(a) === "paid");
-    const owed = sum((a) => pst(a) === "unpaid");
+    const pSum = computePayoutSummary(mine(), gg);
+    const conf = pSum.confirmed;
+    const wait = pSum.awaitingConfirm;
+    const owed = pSum.unpaid;
     const upc = ms.filter((a) => a.status === "Accepted");
     const lvl = d.length < 1 ? "Tadpole 🌱" : d.length < 5 ? "Tree Frog 🐸" : d.length < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
     const prefs = getPrefs();
@@ -1321,7 +1342,7 @@ const views = {
       const chk = [
         ["Add 3 or more skills", (S.p?.skills || []).length >= 3, "profile()", "Add skills"],
         ["Add an emergency contact", !!S.p?.emergency_contact, "profile()", "Add"],
-        ["Save a payout account", !!S.p?.payout_number, "profile()", "Add"],
+        ["Save a payout method (GCash/Maya/MariBank/Cash)", isPayoutConfigured(S.p), "TB.s='e';render()", "Set up"],
         ["Guardian consent approved", ageOf(S.p?.birthdate) >= 18 || S.p?.consent_status === "verified", S.p?.birthdate ? "profile()" : "setupModal()", S.p?.birthdate ? "Open" : "Add DOB"],
         ["Apply to your first gig", ms.length > 0, "go('gigs')", "Browse gigs"],
         ["Complete your first gig", d.length > 0, "go('gigs')", "Find a gig"],
@@ -1345,11 +1366,12 @@ const views = {
         </div>
 
         <div class="g4" style="margin-top:16px">
-          <div class="card stat">Confirmed earnings<b>₱${conf}</b></div>
-          <div class="card stat">Awaiting payment<b>₱${owed + wait}</b></div>
-          <div class="card stat">Upcoming pay<b>₱${upc.reduce((x, a) => x + amt(a), 0)}</b></div>
-          <div class="card stat">Gig XP<b>${xp}</b></div>
+          <div class="card stat">Confirmed received<b>₱${conf}</b><span class="note">${pSum.confirmedCount} confirmed</span></div>
+          <div class="card stat ${wait > 0 ? "warn" : ""}">Paid · confirm<b>₱${wait}</b><span class="note">${wait > 0 ? "Tap Earnings to confirm!" : "Awaiting confirmation"}</span></div>
+          <div class="card stat">Unpaid · pending<b>₱${owed}</b><span class="note">${pSum.unpaidCount} completed unpaid</span></div>
+          <div class="card stat">Upcoming pay<b>₱${pSum.upcoming}</b><span class="note">${pSum.upcomingCount} accepted · ⚡ ${xp} XP</span></div>
         </div>
+        ${wait > 0 ? `<div class="payout-banner"><div><b>💸 ₱${wait} sent by your employer!</b><div class="note">Check your ${esc(normalizePayoutMethod(S.p?.payout_method) || "wallet / cash")} and confirm receipt to update your Confirmed Earnings counter.</div></div><button class="btn sm sun" onclick="TB.s='e';render()">Confirm Payout →</button></div>` : ""}
 
         <div class="grid">
           <div class="card"><h3>Earnings, last 6 weeks</h3>${spark(wkEarn(d))}</div>
@@ -1464,33 +1486,55 @@ const views = {
     }
 
     if (t === "e") {
-      const avgGig = d.length ? Math.round(d.reduce((x, a) => x + amt(a), 0) / d.length) : 0;
+      const avgGig = pSum.avgPerGig;
       const bestWk = Math.max(...wkEarn(d), 0);
+      const curPM = normalizePayoutMethod(S.p?.payout_method);
+      const pmMeta = getPayoutMethodMeta(curPM);
       b = `<div class="g4">
-        <div class="card stat">Confirmed<b>₱${conf}</b></div>
-        <div class="card stat">Paid, please confirm<b>₱${wait}</b></div>
-        <div class="card stat">Avg per gig<b>₱${avgGig}</b></div>
-        <div class="card stat">Best week<b>₱${bestWk}</b></div>
+        <div class="card stat">Confirmed received<b>₱${conf}</b><span class="note">${pSum.confirmedCount} gig(s)</span></div>
+        <div class="card stat ${wait > 0 ? "warn" : ""}">Paid · tap confirm<b>₱${wait}</b><span class="note">${pSum.awaitingConfirmCount} awaiting you</span></div>
+        <div class="card stat">Unpaid · employer<b>₱${owed}</b><span class="note">${pSum.unpaidCount} pending transfer</span></div>
+        <div class="card stat">Total completed<b>₱${pSum.totalCompleted}</b><span class="note">Avg ₱${avgGig} · Best wk ₱${bestWk}</span></div>
       </div>
-      <div class="card">
-        <h3>💸 Payout preference</h3>
-        <select onchange="act(sb.from('profiles').update({payout_method:this.value}).eq('id','${S.user.id}'),'Saved')">
-          ${["", "GCash", "Maya", "Cash", "Bank transfer"].map((o) => `<option value="${o}" ${S.p?.payout_method === o ? "selected" : ""}>${o || "Choose…"}</option>`).join("")}
-        </select>
-        <p class="note">Employers pay you directly. Save your GCash, Maya, or bank details so accepted employers can pay you: <a href="#" onclick="profile();return false">Edit payout account</a>.</p>
-        <button class="btn sm sun" onclick="calc()">Pay calculator</button>
+      <div class="payout-channels">
+        ${PAYOUT_METHODS.map((m) => {
+          const st = pSum.byMethod[m.id] || { count: 0, amount: 0 };
+          return `<span class="payout-ch-pill ${curPM === m.id ? "active" : ""}">${m.icon} ${m.short}: <b>₱${st.amount}</b> (${st.count})</span>`;
+        }).join("")}
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h3>💸 My Payout Account (GCash · Maya · MariBank · Cash)</h3>
+        <p class="note">Employers pay 100% directly with ₱0 fees via <b>GCash</b>, <b>Maya (PayMaya)</b>, <b>MariBank</b> (free InstaPay), <b>Bank transfer</b>, or <b>Cash</b>. Your details stay hidden until an employer needs to pay you.</p>
+        <form onsubmit="svEarnPayout(event)">
+          <label>Preferred channel</label>
+          <select name="payout_method" id="earn-pm" onchange="onPayMethodUi(this.value,'earn')">
+            <option value="">Choose channel…</option>
+            ${PAYOUT_METHODS.map((m) => `<option value="${m.id}" ${curPM === m.id ? "selected" : ""}>${m.icon} ${m.label}</option>`).join("")}
+          </select>
+          <p class="note" id="earn-pm-hint" style="margin:6px 0">${pmMeta ? pmMeta.hint : "Pick how you want employers to send your earnings."}</p>
+          <div id="earn-pm-fields" style="display:${curPM === "Cash" ? "none" : "block"}">
+            <label>Account name (must match your wallet/bank)</label>
+            <input name="payout_name" value="${esc(S.p?.payout_name || myName())}" placeholder="e.g. Maria Santos">
+            <label>Mobile / Account number</label>
+            <input name="payout_number" id="earn-pm-num" value="${esc(S.p?.payout_number || "")}" inputmode="numeric" maxlength="20" placeholder="${esc(pmMeta?.placeholder || "09XXXXXXXXX")}" oninput="this.value=this.value.replace(/\\D/g,'')">
+          </div>
+          <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+            <button class="btn sm sun" type="submit">💾 Save payout account</button>
+            <button class="btn sm alt" type="button" onclick="calc()">🧮 Pay calculator</button>
+          </p>
+        </form>
       </div>
       <div class="card" style="margin-top:16px">
-        <h3>Earnings history</h3>
+        <h3>Earnings & Payout History (${d.length})</h3>
         ${d
           .map((a) => {
             const g = gg(a.gig_id);
             return g
-              ? `<div class="row"><span><b>${esc(g.t)}</b> · ${fmt(g.d)}<br><span class="note">${esc(en(g))}${a.pay_method ? " · " + esc(a.pay_method) : ""}${a.pay_ref ? " · ref " + esc(a.pay_ref) : ""}</span></span><span><b>₱${P(g)}</b> ${payChip(a)}${pst(a) === "paid" ? ` <button class="btn sm sun" onclick="confPay(${a.id})">Confirm</button>` : ""}</span></div>`
+              ? `<div class="row"><span><b>${esc(g.t)}</b> · ${fmt(g.d)}<br><span class="note">${esc(en(g))}${a.pay_method ? " · " + esc(normalizePayoutMethod(a.pay_method)) : ""}${a.pay_ref ? " · ref " + esc(a.pay_ref) : ""}</span></span><span><b>₱${P(g)}</b> ${payChip(a)}${pst(a) === "paid" ? ` <button class="btn sm sun" onclick="confPay(${a.id})">✔ Confirm Received</button>` : ""}${pst(a) === "unpaid" ? ` <button class="btn sm alt" onclick="chat('${g.id}|${S.user.id}')">💬 Remind</button>` : ""}</span></div>`
               : "";
           })
-          .join("") || '<p class="note">No completed gigs yet.</p>'}
-        <p><button class="btn sm alt" onclick="expEarnings()">⬇ Download CSV</button></p>
+          .join("") || '<p class="note">No completed gigs yet. Once an employer marks your gig Completed, it appears here with live payout tracking.</p>'}
+        <p style="margin-top:10px"><button class="btn sm alt" onclick="expEarnings()">⬇ Download CSV</button></p>
       </div>`;
     }
 
@@ -1698,15 +1742,28 @@ const views = {
       </div>`;
     }
     if (t === "y") {
-      b = `<div class="card"><h3>Payments to Giglers</h3><p class="note">Pay each Gigler directly (cash, GCash, Maya, or bank), then record it here so they can confirm.</p>
+      const ep = computePayoutSummary(S.apps, gg);
+      b = `<div class="g4">
+        <div class="card stat ${ep.unpaid > 0 ? "warn" : ""}">To pay now<b>₱${ep.unpaid}</b><span class="note">${ep.unpaidCount} unpaid gig(s)</span></div>
+        <div class="card stat">Sent · awaiting confirm<b>₱${ep.awaitingConfirm}</b><span class="note">${ep.awaitingConfirmCount} sent</span></div>
+        <div class="card stat">Confirmed paid<b>₱${ep.confirmed}</b><span class="note">${ep.confirmedCount} confirmed</span></div>
+        <div class="card stat">Total completed pay<b>₱${ep.totalCompleted}</b><span class="note">${ep.completedCount} completed</span></div>
+      </div>
+      <div class="payout-channels">
+        ${PAYOUT_METHODS.map((m) => {
+          const st = ep.byMethod[m.id] || { count: 0, amount: 0 };
+          return `<span class="payout-ch-pill ${st.count ? "active" : ""}">${m.icon} ${m.short}: <b>₱${st.amount}</b> (${st.count})</span>`;
+        }).join("")}
+      </div>
+      <div class="card" style="margin-top:12px"><h3>💳 Payments to Giglers</h3><p class="note">Pay directly via <b>GCash</b>, <b>Maya (PayMaya)</b>, <b>MariBank</b> (InstaPay/QR Ph), <b>Bank transfer</b>, or <b>Cash</b> with ₱0 platform cut. Tap <b>Pay</b> to open the Gigler's wallet info and record your transfer.</p>
         ${cd
           .map((a) => {
             const g = gg(a.gig_id);
             return g
-              ? `<div class="row"><span><b>${esc(S.stu[a.student_id]?.full_name || "Gigler")}</b> · ${esc(g.t)} · ${fmt(g.d)}<br><span class="note">${pst(a) !== "unpaid" ? esc(a.pay_method || "") + (a.pay_ref ? " · ref " + esc(a.pay_ref) : "") : "Not recorded yet"}</span></span><span><b>₱${P(g)}</b> ${payChip(a)}${pst(a) === "unpaid" ? ` <button class="btn sm alt" onclick="payTo('${a.student_id}')">💳 Pay to</button> <button class="btn sm sun" onclick="payModal(${a.id})">Record payment</button>` : ""}</span></div>`
+              ? `<div class="row"><span><b>${esc(S.stu[a.student_id]?.full_name || "Gigler")}</b> · ${esc(g.t)} · ${fmt(g.d)}<br><span class="note">${pst(a) !== "unpaid" ? esc(normalizePayoutMethod(a.pay_method || "")) + (a.pay_ref ? " · ref " + esc(a.pay_ref) : "") : "Waiting for your payout"}</span></span><span><b>₱${P(g)}</b> ${payChip(a)}${pst(a) === "unpaid" ? ` <button class="btn sm sun" onclick="payModal(${a.id})">💳 Pay ₱${P(g)}</button>` : ""}</span></div>`
               : "";
           })
-          .join("") || '<p class="note">Completed gigs will appear here.</p>'}
+          .join("") || '<p class="note">Completed gigs will appear here once you Confirm & rate a Gigler.</p>'}
       </div>`;
     }
     if (t === "c") b = calEmployer();
@@ -1772,9 +1829,11 @@ const views = {
       b = `<div class="card">${emps.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")} ${p.verified ? '<span class="chip v">Verified</span>' : '<span class="chip">Pending</span>'}${p.suspended ? '<span class="chip">Suspended</span>' : ""}${p.verification_path ? '<span class="chip sun">Doc uploaded</span>' : ""}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View document</button> ` : ""}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify" : "Verify"}</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button></span></div>`).join("") || '<p class="note">No employers yet.</p>'}</div>`;
     }
     if (t === "c") {
-      b = `<div class="card"><h3>Guardian consents</h3>${(S.crs || []).filter((c) => c.status === "approved").map((c) => {
+      b = `<div class="card"><h3>👪 Guardian Consents</h3>${(S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status)).map((c) => {
         const p = S.profs.find((x) => x.id === c.student_id) || {};
-        return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate) ?? "—"}<br><span class="note">Guardian: ${esc(c.guardian_name)} (${esc(c.relationship || "")}) ${esc(c.guardian_phone)} · ${new Date(c.submitted_at).toLocaleDateString("en-PH")}${c.revoked ? " · REVOKED" : ""}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View documents</button> ${c.revoked ? "" : `<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button>`}</span></div>`;
+        const completeDocs = !!(c.id_path && c.photo_path && c.signature_path);
+        const docSummary = `${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Photo" : "✖ Photo"} · ${c.signature_path ? "✔ Sig" : "✖ Sig"}`;
+        return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate) ?? "—"} <span class="chip ${p.consent_status === "verified" ? "v" : "sun"}">${p.consent_status === "verified" ? "Approved" : c.revoked ? "Revoked" : "Pending review"}</span><br><span class="note">Guardian: ${esc(c.guardian_name || "—")} (${esc(c.relationship || "")}) ${esc(c.guardian_phone || "")} · ${docSummary} · ${c.submitted_at ? new Date(c.submitted_at).toLocaleDateString("en-PH") : ""}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${!c.revoked && p.consent_status !== "verified" && completeDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : ""}${c.revoked ? "" : `<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button>`}</span></div>`;
       }).join("") || '<p class="note">No consents yet.</p>'}</div>`;
     }
     if (t === "g") {
@@ -1895,7 +1954,13 @@ const views = {
     const maxXp = COURSES.length * 50;
     const totalXp = courseXp + (gameStats.xp || 0);
     const pct = maxXp ? Math.min(100, Math.round((courseXp / maxXp) * 100)) : 0;
+    const backDest = S.user ? dash() : "home";
+    const backLabel = S.user ? "← Return to Dashboard" : "← Return Home";
     return `<section>
+      <div class="learn-topbar">
+        <button type="button" class="btn sm alt" onclick="go('${backDest}')">${backLabel}</button>
+        ${LEARN_TAB !== "courses" ? `<button type="button" class="btn sm alt" onclick="setLearnTab('courses')">🎓 Back to Courses</button>` : ""}
+      </div>
       <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
         ${gigi("happy", "cap", 84)}
         <div style="flex:1;min-width:220px">
@@ -2099,6 +2164,7 @@ function gdTog(v) {
 async function doAuth(e, su) {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
+  f.em = String(f.em || "").trim().toLowerCase();
   const b = e.target.querySelector('button[type="submit"], button.sun');
   if (b) b.disabled = true;
   try {
@@ -2149,6 +2215,9 @@ async function doAuth(e, su) {
       const r = await sb.auth.signInWithPassword({ email: f.em, password: f.pw });
       if (r.error) {
         if (/confirm/i.test(r.error.message)) verifyModal(f.em, true);
+        if (/invalid login credentials/i.test(r.error.message)) {
+          throw Error("Invalid email or password for this Supabase database. Check your password or create/sign up this test account in your Supabase 2.0 project.");
+        }
         throw r.error;
       }
       toast("Logged in!");
@@ -2768,7 +2837,7 @@ function empOv() {
   const pen = S.apps.filter((a) => a.status === "Pending").length;
   const hi = S.apps.filter((a) => a.status === "Accepted").length;
   const cd = S.apps.filter((a) => a.status === "Completed");
-  const sp = cd.reduce((x, a) => x + amt(a), 0);
+  const ep = computePayoutSummary(S.apps, gg);
   const rt = formatRating(S.emp[S.user.id]?.rating);
   const totalSlots = mg.reduce((s, g) => s + (g.n || 1), 0);
   const fillRate = totalSlots ? Math.min(100, Math.round(((hi + cd.length) / totalSlots) * 100)) : 0;
@@ -2783,16 +2852,16 @@ function empOv() {
     ${gigi("happy", "hat", 84)}
     <div style="flex:1;min-width:200px">
       <h3>${greet()}, ${esc(myName().split(" ")[0])}!</h3>
-      <p class="note">${pen ? `${pen} applicant${pen === 1 ? " is" : "s are"} waiting for your answer.` : "You're all caught up."}</p>
-      ${pen ? `<button class="btn sm sun" onclick="TB.e='a';render()">Review applicants</button>` : `<button class="btn sm sun" onclick="TB.e='p';render()">Post a gig</button>`}
+      <p class="note">${pen ? `${pen} applicant${pen === 1 ? " is" : "s are"} waiting for your answer.` : ep.unpaid > 0 ? `₱${ep.unpaid} in completed Gigler payouts waiting to be sent.` : "You're all caught up."}</p>
+      ${pen ? `<button class="btn sm sun" onclick="TB.e='a';render()">Review applicants</button>` : ep.unpaid > 0 ? `<button class="btn sm sun" onclick="TB.e='y';render()">💳 Pay Giglers (₱${ep.unpaid})</button>` : `<button class="btn sm sun" onclick="TB.e='p';render()">Post a gig</button>`}
     </div>
   </div>
   <div class="g4" style="margin-top:16px">
     <div class="card stat">Active gigs<b>${act2.length}</b></div>
     <div class="card stat">Waiting / Confirmed<b>${pen} / ${hi}</b></div>
     <div class="card stat">Fill rate<b>${fillRate}%</b></div>
-    <div class="card stat">Completed<b>${cd.length}</b></div>
-    <div class="card stat">Gigler pay<b>₱${sp}</b></div>
+    <div class="card stat ${ep.unpaid > 0 ? "warn" : ""}">To pay / Total pay<b>₱${ep.unpaid} / ₱${ep.totalCompleted}</b></div>
+    <div class="card stat">Confirmed paid<b>₱${ep.confirmed}</b></div>
     <div class="card stat">Rating<b style="font-size:1.5rem">${rt ? "⭐ " + rt : "New"}</b></div>
   </div>
   <div class="grid">
@@ -2821,13 +2890,14 @@ function arow(a, g) {
       ${a.status === "Accepted" ? `<div class="note">Check-in code for this Gigler: <span class="chip sun">${code}</span></div>` : ""}
     </div>
     <div>
-      <span class="st ${a.status}">${a.status}</span><br>
+      <span class="st ${a.status}">${a.status}</span>${a.status === "Completed" ? " " + payChip(a) : ""}<br>
       <button class="btn sm alt ${sl ? "shortlist-on" : ""}" onclick="togShortlist('${a.student_id}')" title="Shortlist applicant">${sl ? "⭐ Shortlisted" : "☆ Shortlist"}</button>
       <button class="btn sm alt" onclick="chat('${g.id}|${a.student_id}')" aria-label="Chat">💬</button>
       <button class="btn sm alt" onclick="viewS('${a.student_id}')" aria-label="View Gigler profile">👤</button>
       ${["Accepted", "Completed"].includes(a.status) ? ` <button class="btn sm alt" onclick="emerg('${a.student_id}')">🚑 Emergency</button>` : ""}
       ${a.status === "Pending" ? ` <button class="btn sm" onclick="setApp(${a.id},'Accepted')">Accept</button> <button class="btn sm bad" onclick="setApp(${a.id},'Rejected')">Reject</button>` : ""}
       ${a.status === "Accepted" ? ` <button class="btn sm sun" onclick="rateStu(${a.id})">Confirm & rate</button> <button class="btn sm bad" onclick="noShow(${a.id})">No-show</button>` : ""}
+      ${a.status === "Completed" && pst(a) === "unpaid" ? ` <button class="btn sm sun" onclick="payModal(${a.id})">💳 Pay ₱${P(g)}</button>` : ""}
     </div>
   </div>`;
 }
@@ -3065,9 +3135,12 @@ function pollInbox() {
 
 setInterval(async () => {
   if (!S.user || document.hidden) return;
-  await refreshLive();
+  const r = route();
+  const watchApps = r === "student" || r === "employer";
+  const appsChanged = await refreshLive(watchApps);
   chrome();
-  if (route() === "inbox" && !$("#mod")) pollInbox();
+  if (r === "inbox" && !$("#mod")) pollInbox();
+  if (appsChanged && watchApps && !$("#mod") && !dirty()) render();
 }, 10000);
 
 /* ---------- Notifications (Fixed Bug #10!) ---------- */
@@ -3512,6 +3585,34 @@ const TL = {
   t: ["https://tile.opentopomap.org/{z}/{x}/{y}.png", "© OpenTopoMap"],
 };
 
+function setHowTab(tab) {
+  HT = tab === "e" ? "e" : "s";
+  const tgl = $("#how-tgl");
+  const steps = $("#how-steps");
+  if (!tgl || !steps) {
+    render();
+    return;
+  }
+  const btns = tgl.querySelectorAll("button");
+  if (btns[0]) {
+    btns[0].classList.toggle("on", HT === "s");
+    btns[0].setAttribute("aria-selected", HT === "s" ? "true" : "false");
+  }
+  if (btns[1]) {
+    btns[1].classList.toggle("on", HT === "e");
+    btns[1].setAttribute("aria-selected", HT === "e" ? "true" : "false");
+  }
+  steps.innerHTML = HOW[HT].map(
+    ([i, a, b], k) =>
+      `<div class="card step interactive-card"><span class="n">${k + 1}</span><span class="ibox ${ICOL[k % 4]}">${ic(i)}</span><h3>${a}</h3><p class="note">${b}</p></div>`
+  ).join("");
+}
+
+function setNotifFilter(f) {
+  NF = f === "unread" ? "unread" : "all";
+  render();
+}
+
 function pl() {
   if (!$("#mh") || !$("#ml")) return;
   document.querySelectorAll("#map-modes button").forEach((b) => {
@@ -3519,6 +3620,8 @@ function pl() {
     b.classList.toggle("sun", on);
     b.classList.toggle("alt", !on);
   });
+  const allBtn = $("#map-all-towns");
+  if (allBtn) allBtn.style.display = MS ? "inline-flex" : "none";
   const origin = USER_GEO || MS || S.p?.municipality || "Koronadal City";
   let list = live().filter((g) => (!MS || g.m === MS) && (!MAP_MODE_F || g.mode === MAP_MODE_F));
   list = list
@@ -3537,25 +3640,30 @@ function pl() {
       .join("") || `<div style="text-align:center;padding:18px">${gigi("happy", "", 68)}<p class="note">No open gigs match this filter. Try picking All towns or Physical + Online.</p></div>`;
 }
 
-function initMap() {
-  if (!window.L) {
-    if ($("#lm")) $("#lm").innerHTML = '<p style="padding:20px">The map library could not load.</p>';
-    return;
-  }
-  LM = L.map("lm", { zoomControl: false }).setView(MS && MU[MS] ? MU[MS] : [6.38, 124.85], MS ? 12 : 9);
+function renderMapTiles() {
+  if (!LM || !window.L) return;
+  if (!MAP_TILE_GRP) MAP_TILE_GRP = L.layerGroup().addTo(LM);
+  MAP_TILE_GRP.clearLayers();
   tl = 0;
   tf = 0;
-  const [u, at] = TL[MODE];
+  if ($("#mn")) $("#mn").textContent = "";
+  const [u, at] = TL[MODE] || TL.s;
   L.tileLayer(u, { maxZoom: 17, attribution: at })
-    .addTo(LM)
-    .on("tileload", () => tl++)
+    .addTo(MAP_TILE_GRP)
+    .on("tileload", () => { tl++; })
     .on("tileerror", () => {
       tf++;
       if (!tl && tf > 3 && $("#mn")) $("#mn").textContent = "⚠️ Map tiles could not load. Check your internet connection.";
     });
   if (MODE === "a") {
-    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 17 }).addTo(LM);
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 17 }).addTo(MAP_TILE_GRP);
   }
+}
+
+function renderMapPins() {
+  if (!LM || !window.L) return;
+  if (!MAP_PIN_GRP) MAP_PIN_GRP = L.layerGroup().addTo(LM);
+  MAP_PIN_GRP.clearLayers();
   Object.entries(MU).forEach(([n, c]) => {
     const k = live().filter((g) => g.m === n).length;
     if (k === 0 && !SHOW_EMPTY_PINS) return;
@@ -3563,26 +3671,110 @@ function initMap() {
     const size = k > 0 ? [30, 30] : [24, 24];
     const anchor = k > 0 ? [15, 30] : [12, 24];
     L.marker(c, { icon: L.divIcon({ className: "", html: `<div class="${cls}"><b>${k}</b></div>`, iconSize: size, iconAnchor: anchor }) })
-      .addTo(LM)
+      .addTo(MAP_PIN_GRP)
       .on("click", () => {
         MS = n;
         LM.flyTo(c, 12);
         pl();
       });
   });
+  if (USER_GEO) {
+    L.circleMarker(USER_GEO, { radius: 8, color: "#192619", weight: 2, fillColor: "#4285F4", fillOpacity: 0.95 })
+      .bindPopup("You are here")
+      .addTo(MAP_PIN_GRP);
+  }
+}
+
+function setMapMode(mode) {
+  MODE = TL[mode] ? mode : "s";
+  document.querySelectorAll("#map-ctrl-tabs .map-mode-btn").forEach((b) => {
+    const on = b.dataset.mapmode === MODE;
+    b.classList.toggle("sun", on);
+    b.classList.toggle("alt", !on);
+  });
+  if (LM) {
+    renderMapTiles();
+  } else {
+    initMap();
+  }
+}
+
+function mapZoom(delta) {
+  if (!LM) return toast("Map is still loading…");
+  if (delta > 0) LM.zoomIn();
+  else LM.zoomOut();
+}
+
+function toggleEmptyPins() {
+  SHOW_EMPTY_PINS = !SHOW_EMPTY_PINS;
+  const b = $("#map-empty-btn");
+  if (b) {
+    b.classList.toggle("sun", SHOW_EMPTY_PINS);
+    b.classList.toggle("alt", !SHOW_EMPTY_PINS);
+  }
+  renderMapPins();
+}
+
+function setMapFilter(mode) {
+  MAP_MODE_F = mode || "";
+  pl();
+}
+
+function clearMapTown() {
+  MS = "";
+  LM?.flyTo([6.38, 124.85], 9);
+  pl();
+}
+
+function initMap() {
+  if (!window.L) {
+    if ($("#lm")) $("#lm").innerHTML = '<p style="padding:20px">The map library could not load.</p>';
+    return;
+  }
+  if (LM) {
+    try { LM.remove(); } catch {}
+    LM = null;
+    MAP_TILE_GRP = null;
+    MAP_PIN_GRP = null;
+  }
+  if (!$("#lm")) return;
+  LM = L.map("lm", { zoomControl: false }).setView(MS && MU[MS] ? MU[MS] : [6.38, 124.85], MS ? 12 : 9);
+  MAP_TILE_GRP = L.layerGroup().addTo(LM);
+  MAP_PIN_GRP = L.layerGroup().addTo(LM);
+  renderMapTiles();
+  renderMapPins();
   pl();
 }
 
 function loc() {
-  if (!navigator.geolocation) return toast("Location not supported");
+  const btn = $("#map-near-btn");
+  if (!navigator.geolocation) {
+    const fallbackTown = S.p?.municipality && MU[S.p.municipality] ? S.p.municipality : "Koronadal City";
+    MS = "";
+    LM?.flyTo(MU[fallbackTown], 11);
+    pl();
+    return toast(`GPS unavailable — showing gigs near ${fallbackTown}`);
+  }
+  if (btn) { btn.disabled = true; btn.textContent = "Locating…"; }
   navigator.geolocation.getCurrentPosition(
     (p) => {
+      if (btn) { btn.disabled = false; btn.textContent = T().map.nearMe; }
       USER_GEO = [p.coords.latitude, p.coords.longitude];
+      MS = "";
       LM?.flyTo(USER_GEO, 12);
+      renderMapPins();
       pl();
       toast("Sorted gigs nearest to your location!");
     },
-    () => toast("Location blocked. Pick a town pin instead.")
+    () => {
+      if (btn) { btn.disabled = false; btn.textContent = T().map.nearMe; }
+      const fallbackTown = S.p?.municipality && MU[S.p.municipality] ? S.p.municipality : "Koronadal City";
+      MS = "";
+      LM?.flyTo(MU[fallbackTown], 11);
+      pl();
+      toast(`Location blocked — showing gigs near ${fallbackTown}.`);
+    },
+    { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
   );
 }
 
@@ -3703,20 +3895,172 @@ function rateEmp(id) {
     <p><button class="btn sun" onclick="const v=+$('#re').dataset.v,t=$('#rv').value;closeM();act(sb.from('applications').update({employer_rating:v,employer_review:t||null}).eq('id',${id}),'Thanks for your review!')">Submit</button></p>`);
 }
 
-function payModal(id) {
-  modal(`<h2>Record payment</h2>
-    <p class="note">Pay the Gigler directly, then record it here so they can confirm.</p>
-    <label>Method</label><select id="pm" onchange="$('#po').style.display=this.value==='Other'?'block':'none'">${[...PAYM, "Other"].map((m) => `<option>${m}</option>`).join("")}</select>
+let HAS_PAYMONGO = null;
+async function checkPayMongoStatus() {
+  if (HAS_PAYMONGO !== null) return HAS_PAYMONGO;
+  try {
+    const r = await fetch("/api/payout-checkout");
+    const j = await r.json();
+    HAS_PAYMONGO = !!j.hasPayMongo;
+  } catch {
+    HAS_PAYMONGO = false;
+  }
+  return HAS_PAYMONGO;
+}
+
+function onPayMethodUi(val, scope = "earn") {
+  const norm = normalizePayoutMethod(val);
+  const meta = getPayoutMethodMeta(norm);
+  const hintEl = $(`#${scope}-pm-hint`);
+  const fieldsEl = $(`#${scope}-pm-fields`);
+  const numEl = $(`#${scope}-pm-num`);
+  if (hintEl) hintEl.textContent = meta ? meta.hint : "Choose how you want to transact.";
+  if (fieldsEl) fieldsEl.style.display = norm === "Cash" ? "none" : "block";
+  if (numEl && meta) numEl.placeholder = meta.placeholder || "Account number";
+  if (scope === "modal") {
+    const guideEl = $("#pm-guide");
+    const cashBtn = $("#pm-cash-btn");
+    const otherEl = $("#po");
+    if (otherEl) otherEl.style.display = val === "Other" ? "block" : "none";
+    if (guideEl) {
+      guideEl.textContent = meta ? `${meta.icon} ${meta.steps}` : "Send directly using the agreed payment app, then save your reference below.";
+    }
+    if (cashBtn) cashBtn.style.display = norm === "Cash" ? "inline-flex" : "none";
+  }
+}
+
+function genCashRef() {
+  const el = $("#pr");
+  if (el) {
+    el.value = `CASH-${Math.floor(1000 + Math.random() * 9000)}`;
+    toast("Cash receipt code generated");
+  }
+}
+
+async function startPayMongoCheckout(appId) {
+  const btn = $("#pm-online-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Opening checkout…"; }
+  try {
+    const { data } = await sb.auth.getSession();
+    const token = data?.session?.access_token;
+    if (!token) {
+      toast("Please sign in again first.");
+      return;
+    }
+    const r = await fetch("/api/payout-checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ applicationId: appId }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.checkoutUrl) {
+      toast(j.error || "Could not start online checkout.");
+      return;
+    }
+    location.href = j.checkoutUrl;
+  } catch {
+    toast("Network error starting checkout.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "⚡ Pay Online (GCash · Maya · QR Ph / MariBank)"; }
+  }
+}
+
+async function svEarnPayout(e) {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const method = normalizePayoutMethod(fd.get("payout_method"));
+  const name = String(fd.get("payout_name") || "").trim();
+  const num = String(fd.get("payout_number") || "").trim();
+  if (!method) return toast("Choose a payout channel first.");
+  if (method !== "Cash" && num.length < 8) {
+    return toast(`Enter a valid ${method} mobile or account number.`);
+  }
+  const payload = {
+    payout_method: method,
+    payout_name: name || myName(),
+    payout_number: method === "Cash" ? null : num,
+  };
+  const r = await sb.from("profiles").update(payload).eq("id", S.user.id);
+  if (r.error) return toast(r.error.message);
+  Object.assign(S.p, payload);
+  toast(`Payout account saved (${method})`);
+  render();
+}
+
+async function payModal(id) {
+  const a = S.apps.find((x) => x.id === id);
+  const g = a ? gg(a.gig_id) : null;
+  const stuName = a ? (S.stu[a.student_id]?.full_name || "Gigler") : "Gigler";
+  const amountPhp = g ? P(g) : 0;
+
+  modal(`<h2>💳 Pay ${esc(stuName)}</h2>
+    ${g ? `<p class="note">${esc(g.t)} · ${fmt(g.d)}</p>` : ""}
+    <div class="payout-amount-box">
+      <div><span class="note" style="display:block">Exact amount due (100% goes to Gigler)</span><b>₱${amountPhp}</b></div>
+      ${amountPhp ? `<button type="button" class="btn sm alt" onclick="copyTxt('${amountPhp}','Amount copied!')">📋 Copy ₱${amountPhp}</button>` : ""}
+    </div>
+    <div id="pm-stu-wallet" class="card" style="box-shadow:none;background:var(--pale);margin-bottom:12px"><p class="note">Loading Gigler's saved wallet…</p></div>
+    <div id="pm-online-wrap" style="margin-bottom:12px"></div>
+    <div id="pm-guide" class="payout-guide">Select the channel you used to pay, enter the reference code, and record it so the Gigler can confirm.</div>
+    <label>Channel used</label>
+    <select id="pm" onchange="onPayMethodUi(this.value,'modal')">
+      ${[...PAYM, "Other"].map((m) => `<option value="${m}">${m}</option>`).join("")}
+    </select>
     <input id="po" placeholder="Describe the method" style="display:none;margin-top:6px">
-    <label>Reference no. (optional)</label><input id="pr">
-    <label>Photo of receipt or screenshot (optional)</label><input type="file" id="pf" accept="image/*">
-    <p><button class="btn sun" onclick="savePay(${id})">Save</button> <button class="btn alt" onclick="closeM()">Cancel</button></p>`);
+    <label>Reference no. / Transaction ID</label>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input id="pr" placeholder="e.g. GCash/Maya/MariBank Ref # or CASH-1234" style="flex:1">
+      <button type="button" id="pm-cash-btn" class="btn sm alt" style="display:none;flex:none" onclick="genCashRef()">💵 Cash code</button>
+    </div>
+    <label>Photo of receipt or screenshot (optional)</label>
+    <input type="file" id="pf" accept="image/*">
+    <p style="margin-top:12px"><button class="btn sun" onclick="savePay(${id})">✔ Record Payment & Notify Gigler</button> <button class="btn alt" onclick="closeM()">Cancel</button></p>`);
+
+  onPayMethodUi($("#pm")?.value || "GCash", "modal");
+
+  if (a?.student_id) {
+    const [walletRes, hasOnline] = await Promise.all([
+      sb.rpc("payout_info", { s: a.student_id }),
+      checkPayMongoStatus(),
+    ]);
+    const d = walletRes?.data;
+    const wEl = $("#pm-stu-wallet");
+    if (wEl) {
+      const mNorm = normalizePayoutMethod(d?.method);
+      const mMeta = getPayoutMethodMeta(mNorm);
+      if (d && mNorm === "Cash") {
+        wEl.innerHTML = `<p style="margin:0"><b>${mMeta?.icon || "💵"} Preferred: Cash (In-person)</b><br><span class="note">Hand ₱${amountPhp} directly, tap <b>Cash code</b> below, and record it so both sides confirm.</span></p>`;
+      } else if (d && d.number) {
+        wEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div>
+            <b>${mMeta?.icon || "💳"} ${esc(mNorm || d.method || "Wallet")}</b><br>
+            <span>Name: <b>${esc(d.name || stuName)}</b></span><br>
+            <span>Number: <b style="font-size:1.05rem">${esc(d.number)}</b></span>
+          </div>
+          <button type="button" class="btn sm sun" onclick="copyTxt('${esc(d.number)}','Account number copied!')">📋 Copy Number</button>
+        </div>`;
+      } else {
+        wEl.innerHTML = `<p class="note" style="margin:0">This Gigler hasn't saved a GCash/Maya/MariBank number yet. Ask them in chat or pay in Cash.</p>`;
+      }
+      if (mNorm && $("#pm") && PAYM.includes(mNorm)) {
+        $("#pm").value = mNorm;
+        onPayMethodUi(mNorm, "modal");
+      }
+    }
+    const oWrap = $("#pm-online-wrap");
+    if (oWrap) {
+      oWrap.innerHTML = hasOnline
+        ? `<button type="button" id="pm-online-btn" class="btn sun" style="width:100%" onclick="startPayMongoCheckout(${id})">⚡ Pay Online Now (GCash · Maya · QR Ph / MariBank)</button>`
+        : `<p class="note" style="margin:0">💡 <b>Direct Transfer = ₱0 fees</b> via GCash, Maya, MariBank (free InstaPay/QR Ph), or Cash. Send directly using the details above, then tap <b>Record Payment</b> below.</p>`;
+    }
+  }
 }
 
 async function savePay(id) {
   let m = $("#pm").value;
   if (m === "Other") m = $("#po").value.trim() || "Other";
-  const ref = $("#pr").value;
+  m = normalizePayoutMethod(m) || m;
+  const ref = ($("#pr").value || "").trim();
   const f = $("#pf").files[0];
   let path = null;
   if (f) {
@@ -3730,12 +4074,12 @@ async function savePay(id) {
     }
   }
   closeM();
-  act(sb.from("applications").update({ pay_status: "paid", pay_method: m, pay_ref: ref, paid_at: new Date().toISOString(), pay_proof_path: path }).eq("id", id), "Payment recorded");
+  await act(sb.from("applications").update({ pay_status: "paid", pay_method: m, pay_ref: ref || null, paid_at: new Date().toISOString(), pay_proof_path: path }).eq("id", id), "Payment recorded! Gigler notified to confirm.");
 }
 
-const confPay = (id) => act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payment confirmed. Salamat!");
+const confPay = (id) => act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payout confirmed! Counter updated 💚");
 const payChip = (a) =>
-  `<span class="st ${pst(a) === "confirmed" ? "Completed" : ""}">${pst(a) === "unpaid" ? "Unpaid" : pst(a) === "paid" ? "Paid, please confirm" : "Pay confirmed"}</span>${a.pay_proof_path && role() === "student" ? ` <button class="btn sm alt" onclick="viewC('${esc(a.pay_proof_path)}')">🧾 Proof</button>` : ""}`;
+  `<span class="st ${pst(a) === "confirmed" ? "Completed" : ""}">${pst(a) === "unpaid" ? "Unpaid" : pst(a) === "paid" ? "Paid · tap confirm" : "Pay confirmed"}</span>${a.pay_proof_path && role() === "student" ? ` <button class="btn sm alt" onclick="viewC('${esc(a.pay_proof_path)}')">🧾 Proof</button>` : ""}`;
 
 async function fillPD(id, ok) {
   if (!ok) return;
@@ -3794,10 +4138,13 @@ function profile() {
       <h3 style="margin-top:14px">Emergency contact</h3>
       <label>Contact name</label><input name="emergency_contact" value="${esc(p.emergency_contact || "")}" required>
       <label>Contact mobile number</label><input name="emergency_phone" value="${esc(p.emergency_phone || "")}" required ${PHA}>
-      <h3 style="margin-top:14px">Payout account</h3>
-      <label>Method</label><select name="payout_method">${["", "GCash", "Maya", "Bank transfer", "Cash"].map((o) => `<option value="${o}" ${p.payout_method === o ? "selected" : ""}>${o || "Choose…"}</option>`).join("")}</select>
-      <label>Account name</label><input name="payout_name" value="${esc(p.payout_name || "")}">
-      <label>Account number</label><input name="payout_number" value="${esc(p.payout_number || "")}" inputmode="numeric" maxlength="20" oninput="this.value=this.value.replace(/\\D/g,'')">
+      <h3 style="margin-top:14px">Payout account (GCash · Maya · MariBank · Cash)</h3>
+      <label>Method</label><select name="payout_method" onchange="onPayMethodUi(this.value,'prof')">${["", ...PAYM].map((o) => `<option value="${o}" ${normalizePayoutMethod(p.payout_method) === o ? "selected" : ""}>${o || "Choose…"}</option>`).join("")}</select>
+      <p class="note" id="prof-pm-hint" style="margin:4px 0">${getPayoutMethodMeta(p.payout_method)?.hint || "Save your wallet/bank number or choose Cash."}</p>
+      <div id="prof-pm-fields" style="display:${normalizePayoutMethod(p.payout_method) === "Cash" ? "none" : "block"}">
+        <label>Account name</label><input name="payout_name" value="${esc(p.payout_name || "")}">
+        <label>Account / mobile number</label><input name="payout_number" id="prof-pm-num" value="${esc(p.payout_number || "")}" inputmode="numeric" maxlength="20" oninput="this.value=this.value.replace(/\\D/g,'')">
+      </div>
       <h3 style="margin-top:14px">Notifications</h3>
       <label style="font-weight:600;display:flex;gap:8px;align-items:center"><input type="checkbox" name="email_notifs" ${p.email_notifs === false ? "" : "checked"}> Email me about messages and application updates</label>
       <label style="font-weight:600;display:flex;gap:8px;align-items:center"><input type="checkbox" name="gig_alerts" ${p.gig_alerts ? "checked" : ""}> Email me when new gigs are posted in my town</label>
@@ -3819,6 +4166,8 @@ async function svP(e) {
   const f = Object.fromEntries(fd);
   f.email_notifs = fd.has("email_notifs");
   f.gig_alerts = fd.has("gig_alerts");
+  f.payout_method = normalizePayoutMethod(f.payout_method);
+  if (f.payout_method === "Cash") f.payout_number = null;
   if (f.phone && !isPH(f.phone)) return toast("Your mobile number must be 11 digits starting with 09.");
   if (!isPH(f.emergency_phone)) return toast("Emergency contact number must be 11 digits starting with 09.");
   if (!f.municipality) return toast("Choose your city or municipality.");
@@ -3979,13 +4328,86 @@ function consentCard() {
   const a = ageOf(p.birthdate);
   const c = S.cr;
   const ok = p.consent_status === "verified";
-  const em = `<p class="note">Emergency contact: <b>${esc(p.emergency_contact || "not added")}</b> ${esc(p.emergency_phone || "")}</p>`;
-  if (a == null) return `<div class="card"><h3>📅 Add your birthdate</h3><p class="note">Add your birthdate in Profile Setup so we can check 15+ eligibility and guardian rules.</p>${em}</div>`;
-  if (a >= 18) return `<div class="card"><h3>🚑 Emergency contact</h3><p><span class="chip v">✔ Adult (18+)</span> No parental consent needed.</p>${em}</div>`;
-  return `<div class="card"><h3>👪 Parental consent & emergency info</h3>
-    <p><span class="chip ${ok ? "v" : "sun"}">${ok ? "✔ Parental consent approved" : "❗ Consent needed before you can apply"}</span></p>
-    ${ok ? `<p>Guardian: <b>${esc(p.guardian_name || "")}</b> · ${esc(p.guardian_phone || "")}</p>` : `<p class="note">Ask your parent or guardian to open this private link on their phone and submit the consent form.</p>${c && c.status === "pending" ? `<input readonly value="${consentLink(c.token)}" onclick="this.select()"><p><button class="btn sm sun" onclick="copyC('${c.token}')">Copy link</button> <button class="btn sm" onclick="shareC('${c.token}')">Share</button> <button class="btn sm alt" onclick="newC()">New link</button></p>` : `<button class="btn sm sun" onclick="newC()">Create parent consent link</button>`}`}
-    ${em}
+  const sub = p.consent_status === "submitted" || c?.status === "submitted";
+  const gName = p.guardian_name || c?.guardian_name || "";
+  const gPhone = p.guardian_phone || c?.guardian_phone || "";
+  const gRel = c?.relationship || "";
+  const hasId = !!(c?.id_path);
+  const hasPhoto = !!(c?.photo_path);
+  const hasSig = !!(c?.signature_path);
+  const hasAnyDoc = hasId || hasPhoto || hasSig;
+
+  const emBlock = `<div class="consent-section">
+    <div class="consent-section-title">🚑 Emergency Contact</div>
+    <div class="consent-kv-grid">
+      <div class="consent-kv-row"><span class="consent-kv-label">Name:</span><span class="consent-kv-val">${esc(p.emergency_contact || "Not added yet")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Contact #:</span><span class="consent-kv-val">${esc(p.emergency_phone || "Not added yet")}</span></div>
+      ${c?.emergency_notes ? `<div class="consent-kv-row"><span class="consent-kv-label">Notes:</span><span class="consent-kv-val">${esc(c.emergency_notes)}</span></div>` : ""}
+    </div>
+  </div>`;
+
+  if (a == null) {
+    return `<div class="card consent-card-organized">
+      <h3 style="margin:0">📅 Birthdate & Emergency Info</h3>
+      <p class="note" style="margin:0">Add your birthdate in Profile Setup so we can check 15+ eligibility and guardian consent rules.</p>
+      ${emBlock}
+    </div>`;
+  }
+  if (a >= 18) {
+    return `<div class="card consent-card-organized">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <h3 style="margin:0">🚑 Emergency Contact Info</h3>
+        <span class="chip v" style="margin:0">✔ Adult (18+) · No consent needed</span>
+      </div>
+      ${emBlock}
+    </div>`;
+  }
+
+  const statusChip = ok
+    ? '<span class="chip v" style="margin:0">✔ Parental consent approved</span>'
+    : sub
+      ? '<span class="chip sun" style="margin:0">⏳ Submitted · awaiting admin review</span>'
+      : '<span class="chip sun" style="margin:0">❗ Consent & docs required before applying</span>';
+
+  const docBadge = (label, present) =>
+    `<span class="consent-doc-pill ${present ? "ok" : "miss"}">${present ? "✔" : "○"} ${label}</span>`;
+
+  return `<div class="card consent-card-organized">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <h3 style="margin:0">👪 Parental Consent & Emergency Info</h3>
+      ${statusChip}
+    </div>
+
+    <div class="consent-section">
+      <div class="consent-section-title">Guardian Details & Verification Docs</div>
+      <div class="consent-kv-grid">
+        <div class="consent-kv-row"><span class="consent-kv-label">Guardian Name:</span><span class="consent-kv-val">${esc(gName || "Not submitted yet")}</span></div>
+        ${gRel ? `<div class="consent-kv-row"><span class="consent-kv-label">Relationship:</span><span class="consent-kv-val">${esc(gRel)}</span></div>` : ""}
+        <div class="consent-kv-row"><span class="consent-kv-label">Contact #:</span><span class="consent-kv-val">${esc(gPhone || "Not submitted yet")}</span></div>
+      </div>
+      <div class="consent-doc-pills">
+        ${docBadge("🪪 Guardian Valid ID", hasId)}
+        ${docBadge("🤳 Guardian Picture", hasPhoto)}
+        ${docBadge("✍️ Guardian Signature", hasSig)}
+      </div>
+      ${hasAnyDoc && c?.id ? `<p style="margin:10px 0 0"><button type="button" class="btn sm alt" onclick="viewDocs(${c.id})">👁️ View Submitted Docs</button></p>` : ""}
+    </div>
+
+    ${emBlock}
+
+    ${
+      !ok
+        ? `<div class="consent-section">
+            <div class="consent-section-title">Consent Link for Parent / Guardian</div>
+            <p class="note" style="margin:0 0 8px">Before your minor account is approved, your parent/guardian must submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> via this private link:</p>
+            ${
+              c && c.status === "pending"
+                ? `<input readonly value="${consentLink(c.token)}" onclick="this.select()"><p style="margin:8px 0 0;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm sun" onclick="copyC('${c.token}')">Copy link</button> <button type="button" class="btn sm" onclick="shareC('${c.token}')">Share</button> <button type="button" class="btn sm alt" onclick="newC()">New link</button></p>`
+                : `<button type="button" class="btn sm sun" onclick="newC()">${sub ? "Create updated consent link" : "Create parent consent link"}</button>`
+            }
+          </div>`
+        : ""
+    }
   </div>`;
 }
 async function newC() {
@@ -4059,6 +4481,7 @@ async function guardianPage(t) {
   }
   $("#app").innerHTML = `<section style="max-width:580px;margin:auto"><div class="card"><h2>👪 Parental Consent Form</h2>
     <p>Approving <b>${esc(i.student)}</b> for light, non-hazardous, daytime gigs (max 8 hrs/day).</p>
+    <p class="note">Required before approval: <b>Guardian Valid ID</b>, <b>Guardian Picture</b>, and <b>Guardian Signature</b>.</p>
     <form id="gform" onsubmit="subG(event,'${t}')">
       <label>Guardian full name</label><input name="gname" required minlength="3" maxlength="100">
       <label>Relationship</label><select name="rel"><option>Mother</option><option>Father</option><option>Legal guardian</option><option>Other</option></select>
@@ -4066,11 +4489,12 @@ async function guardianPage(t) {
       <label>Email (optional)</label><input name="gemail" type="email">
       <label>Home address</label><input name="gaddr" required maxlength="200">
       <label>Emergency notes</label><textarea name="notes" maxlength="500"></textarea>
-      <label>Photo of valid ID</label><input type="file" id="gid" accept="image/*" required>
-      <label>Guardian signature</label><canvas id="sig" width="500" height="180" style="width:100%;border:1.5px solid #b3c3ac;border-radius:14px;background:#fff"></canvas>
+      <label>🪪 Photo of Guardian's Valid ID (required)</label><input type="file" id="gid" accept="image/*" required>
+      <label>🤳 Picture / Selfie of Guardian (required)</label><input type="file" id="gphoto" accept="image/*" capture="user" required>
+      <label>✍️ Guardian signature (required)</label><canvas id="sig" width="500" height="180" style="width:100%;border:1.5px solid #b3c3ac;border-radius:14px;background:#fff"></canvas>
       <p><button type="button" class="btn sm alt" onclick="sigClear()">Clear signature</button></p>
       <label style="font-weight:600"><input type="checkbox" required> I confirm I am the parent/legal guardian and approve under RA 10173.</label>
-      <p><button class="btn sun">Submit consent form</button></p>
+      <p><button class="btn sun">Submit consent & docs for review</button></p>
     </form></div></section>`;
   sigInit();
 }
@@ -4079,12 +4503,14 @@ async function subG(e, t) {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
   const b = e.target.querySelector("button.sun");
-  const idf = $("#gid").files[0];
-  if (!idf) return toast("Please add an ID photo.");
+  const idf = $("#gid")?.files[0];
+  const phf = $("#gphoto")?.files[0];
+  if (!idf) return toast("Please upload a photo of the guardian's valid ID.");
+  if (!phf) return toast("Please upload a picture/selfie of the guardian.");
   if (!isPH(f.gphone)) return toast("Mobile number must be 11 digits starting with 09.");
-  if (!SIGN) return toast("Please sign in the box.");
+  if (!SIGN) return toast("Please draw the guardian signature in the box.");
   b.disabled = true;
-  toast("Uploading… please wait");
+  toast("Uploading ID, picture & signature… please wait");
   try {
     const up = async (blob, n, ext) => {
       const path = `guardian/${t}/${n}-${Date.now()}.${ext}`;
@@ -4093,11 +4519,12 @@ async function subG(e, t) {
       return path;
     };
     const idp = await up(await shrink(idf), "id", "jpg");
+    const php = await up(await shrink(phf), "photo", "jpg");
     const sg = await new Promise((res) => $("#sig").toBlob(res, "image/png"));
     const sigp = await up(sg, "sig", "png");
-    const r = await sb.rpc("submit_guardian_consent", { t, gname: f.gname, rel: f.rel, gphone: f.gphone, gemail: f.gemail || null, gaddr: f.gaddr, notes: f.notes || null, idp, php: null, sigp });
+    const r = await sb.rpc("submit_guardian_consent", { t, gname: f.gname, rel: f.rel, gphone: f.gphone, gemail: f.gemail || null, gaddr: f.gaddr, notes: f.notes || null, idp, php, sigp });
     if (r.error) throw r.error;
-    $("#app").innerHTML = '<section class="card" style="max-width:580px;margin:auto"><h2>✔ Thank you!</h2><p>Your consent form was approved. The Gigler can now apply to gigs.</p></section>';
+    $("#app").innerHTML = '<section class="card" style="max-width:580px;margin:auto"><h2>✔ Consent Documents Submitted!</h2><p>Thank you! The guardian valid ID, picture, and signature were uploaded and sent for admin verification before the minor account is approved.</p></section>';
   } catch (er) {
     toast(er.message || "Upload failed");
     b.disabled = false;
@@ -4126,15 +4553,28 @@ async function viewC(path) {
 }
 
 async function viewDocs(id) {
-  const c = S.crs.find((x) => x.id === id);
-  modal(`<h2>Consent documents</h2><div id="dl"><p class="note">Loading…</p></div><button class="btn alt" onclick="closeM()">Close</button>`);
-  const L = [["Parent ID", c.id_path], ["Parent photo", c.photo_path], ["Signature", c.signature_path]].filter((x) => x[1]);
-  let h = "";
+  const c = S.crs.find((x) => x.id === id) || (S.cr?.id === id ? S.cr : null);
+  if (!c) return toast("Consent documents not found.");
+  modal(`<h2>👪 Guardian Consent Documents</h2><div id="dl"><p class="note">Loading…</p></div><button class="btn alt" onclick="closeM()">Close</button>`);
+  const L = [["🪪 Guardian Valid ID", c.id_path], ["🤳 Guardian Picture", c.photo_path], ["✍️ Guardian Signature", c.signature_path]];
+  let h = `<div class="consent-section" style="margin-bottom:12px">
+    <div class="consent-kv-grid">
+      <div class="consent-kv-row"><span class="consent-kv-label">Guardian Name:</span><span class="consent-kv-val">${esc(c.guardian_name || "—")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Relationship:</span><span class="consent-kv-val">${esc(c.relationship || "—")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Contact #:</span><span class="consent-kv-val">${esc(c.guardian_phone || "—")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Address:</span><span class="consent-kv-val">${esc(c.guardian_address || "—")}</span></div>
+      <div class="consent-kv-row"><span class="consent-kv-label">Notes:</span><span class="consent-kv-val">${esc(c.emergency_notes || "—")}</span></div>
+    </div>
+  </div>`;
   for (const [n, p] of L) {
+    if (!p) {
+      h += `<p class="note"><b>${n}:</b> <span style="color:#b45309">Missing / not uploaded</span></p>`;
+      continue;
+    }
     const r = await sb.storage.from("consent-docs").createSignedUrl(p, 120);
     h += r.data ? `<p><b>${n}</b><br><img src="${esc(r.data.signedUrl)}" alt="${n}" style="max-height:220px;border-radius:10px;border:1px solid var(--bd)"></p>` : `<p class="note">${n}: unavailable</p>`;
   }
-  $("#dl").innerHTML = h + `<p class="note">Emergency notes: ${esc(c.emergency_notes || "—")}<br>Address: ${esc(c.guardian_address || "—")}</p>`;
+  $("#dl").innerHTML = h;
 }
 
 async function emerg(sid) {
@@ -4148,7 +4588,13 @@ async function payTo(sid) {
   modal(`<h2>💳 Pay this Gigler</h2><div id="pt"><p class="note">Loading…</p></div><button class="btn alt" onclick="closeM()">Close</button>`);
   const r = await sb.rpc("payout_info", { s: sid });
   const d = r.data;
-  $("#pt").innerHTML = d && d.number ? `<p>Method: <b>${esc(d.method || "")}</b><br>Account name: <b>${esc(d.name || "")}</b><br>Number: <b>${esc(d.number)}</b></p><button class="btn sm sun" onclick="navigator.clipboard?.writeText('${esc(d.number)}');toast('Copied')">Copy number</button>` : '<p class="note">No payout details saved yet. Ask in chat or pay in cash.</p>';
+  const mNorm = normalizePayoutMethod(d?.method);
+  const mMeta = getPayoutMethodMeta(mNorm);
+  $("#pt").innerHTML = d && mNorm === "Cash"
+    ? `<p><b>${mMeta?.icon || "💵"} Cash (In-person)</b><br><span class="note">Pay directly at the end of the gig, then record it under Payments.</span></p>`
+    : d && d.number
+      ? `<p>Method: <b>${mMeta?.icon || ""} ${esc(mNorm || d.method || "")}</b><br>Account name: <b>${esc(d.name || "")}</b><br>Number: <b>${esc(d.number)}</b></p><button class="btn sm sun" onclick="copyTxt('${esc(d.number)}','Account number copied!')">📋 Copy number</button>`
+      : '<p class="note">No payout details saved yet. Ask in chat or pay in cash.</p>';
 }
 
 /* ---------- Reviews, Public Passport & Profile Modals ---------- */
@@ -4376,7 +4822,7 @@ const gset = (g, s, n) => act(sb.rpc("admin_gig_review", { g, s, note: n }), s =
 function admQueue() {
   const fg = S.gigs.filter((g) => g.rs === "flagged");
   const au = S.profs.filter((p) => p.role === "employer" && p.verify_level === "auto" && p.verified);
-  const cs = (S.crs || []).filter((c) => c.status === "approved" && !c.reviewed && !c.revoked);
+  const cs = (S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status) && !c.reviewed && !c.revoked);
   const rp = S.reps.filter((r) => r.status === "Open");
   const sn = S.profs.filter((p) => p.role === "student" && !p.suspended && (S.stu[p.id]?.no_shows || 0) >= 2);
   const tot = fg.length + au.length + cs.length + rp.length + sn.length;
@@ -4384,7 +4830,7 @@ function admQueue() {
   return `<div class="card" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">${gigi(tot ? "wow" : "happy", "shield", 74)}<div style="flex:1;min-width:200px"><h3>Review queue</h3><p class="note">${tot ? `${tot} item(s) need review.` : "🎉 All clear! Nothing needs moderation right now."}</p></div><span class="chip ${AUTOV ? "v" : ""}">Auto-verify employers: ${AUTOV ? "On" : "Off"}</span> <button class="btn sm alt" onclick="rpc('admin_set_config',{k:'auto_verify',v:'${AUTOV ? "off" : "on"}'});AUTOV=!AUTOV">Turn ${AUTOV ? "off" : "on"}</button></div><div style="margin-top:16px"></div>
     ${sec("🚩 Flagged gigs", fg.length, fg.map((g) => `<div class="row"><div><b>${esc(g.t)}</b> · ${esc(en(g))}<br><span class="note">Why: ${esc(g.rn || "flagged")}</span></div><div><button class="btn sm" onclick="gset(${g.id},'approved',null)">Approve</button> <button class="btn sm bad" onclick="admReject(${g.id})">Reject</button> <button class="btn sm alt" onclick="aiReview(${g.id})">🤖 AI opinion</button></div></div>`).join(""))}
     ${sec("🏢 Employers to spot-check", au.length, au.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> ` : ""}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Keep</button> <button class="btn sm bad" onclick="rpc('admin_verify',{u:'${p.id}',v:false})">Revoke</button></span></div>`).join(""))}
-    ${sec("👪 Parental consents", cs.length, cs.map((c) => { const p = S.profs.find((x) => x.id === c.student_id) || {}; return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · guardian ${esc(c.guardian_name)}</span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> <button class="btn sm" onclick="rpc('admin_consent_ok',{i:${c.id}})">Looks OK</button> <button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button></span></div>`; }).join(""))}
+    ${sec("👪 Parental consents", cs.length, cs.map((c) => { const p = S.profs.find((x) => x.id === c.student_id) || {}; const okDocs = !!(c.id_path && c.photo_path && c.signature_path); return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · guardian ${esc(c.guardian_name || "—")}<br><span class="note">${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Picture" : "✖ Picture"} · ${c.signature_path ? "✔ Signature" : "✖ Signature"}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${okDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : '<span class="chip sun">Incomplete docs</span> '}<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button></span></div>`; }).join(""))}
     ${sec("📣 Open reports", rp.length, rp.map((r) => `<div class="row"><span>🚩 <b>${esc(gg(r.gig_id)?.t || "Removed gig")}</b>: ${esc(r.reason)}</span><span><button class="btn sm" onclick="act(sb.from('reports').update({status:'Resolved'}).eq('id',${r.id}))">Resolve</button></span></div>`).join(""))}
     ${sec("⚠ Repeated no-shows", sn.length, sn.map((p) => `<div class="row"><span><b>${esc(p.full_name)}</b> · ${S.stu[p.id].no_shows} no-shows</span><button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend</button></div>`).join(""))}`;
 }
@@ -4633,13 +5079,14 @@ function render() {
   }
 }
 
-// Expose handlers globally for inline event attributes
-Object.assign(window, {
-  S, TB, F, $, act, toast, gg, ss, chrome, dash,
+// Expose handlers globally for inline event attributes (preserving getter/setter descriptors!)
+Object.defineProperties(window, Object.getOwnPropertyDescriptors({
+  S, TB, $, act, toast, gg, ss, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
+  setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown,
   detail, tog, apply, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
-  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, emerg, pdet, editPD, svPD,
+  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
   ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, syncNow, downloadBackup, copyTxt, retestGoogle,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
@@ -4647,6 +5094,9 @@ Object.assign(window, {
   syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset,
   expEarnings, expFees, expApps, docReport, ics,
   get sb() { return sb; },
+  get LM() { return LM; },
+  set F(v) { F = v; },
+  get F() { return F; },
   set MODE(v) { MODE = v; },
   get MODE() { return MODE; },
   set MAP_MODE_F(v) { MAP_MODE_F = v; },
@@ -4669,7 +5119,7 @@ Object.assign(window, {
   get DUP() { return DUP; },
   set AUTOV(v) { AUTOV = v; },
   get AUTOV() { return AUTOV; },
-});
+}));
 
 async function boot() {
   document.body.insertAdjacentHTML(
@@ -4712,10 +5162,14 @@ async function boot() {
     setTimeout(() => toast(oauthErr), 400);
   }
 
+  const hashQuery = location.hash.includes("?") ? location.hash.slice(location.hash.indexOf("?") + 1) : "";
+  const paidReturnId = Number(new URLSearchParams(hashQuery).get("paid") || 0);
+  if (paidReturnId) TB.e = "y";
+
   const { data: sessionData } = await sb.auth.getSession();
   S.user = sessionData?.session?.user || null;
 
-  if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=")) {
+  if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=") || paidReturnId) {
     try { history.replaceState(null, "", `${location.pathname}${route() === "home" ? "" : "#" + route()}`); } catch {}
   }
 
@@ -4726,6 +5180,15 @@ async function boot() {
 
   await load();
   if (!wasGamePlaying()) render();
+  if (paidReturnId && S.user && role() === "employer") {
+    const paidApp = S.apps.find((x) => x.id === paidReturnId);
+    if (paidApp && pst(paidApp) === "unpaid") {
+      setTimeout(() => {
+        if (!$("#mod")) payModal(paidReturnId);
+        toast("Checkout complete! Enter your reference no. to notify the Gigler.");
+      }, 250);
+    }
+  }
   if (S.user && needsSetup()) {
     setTimeout(() => { if (!$("#mod")) setupModal(); }, 250);
   }
