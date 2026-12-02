@@ -144,20 +144,20 @@ export function heroScene() {
   return `<div class="hero-pond-wrap">
     <svg id="hero-frog-svg" class="scene hero-scene-svg" viewBox="0 0 420 380" role="img" aria-label="Gigi the Giglet frog mascot on a 3D lily pad stage, blinking and winking" tabindex="0">
       <defs>
-        <linearGradient id="hs-bg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#215334"/>
-          <stop offset="55%" stop-color="#2E7047"/>
-          <stop offset="100%" stop-color="#489962"/>
+        <linearGradient id="hs-bg" x1="0" y1="0" x2="0.15" y2="1">
+          <stop offset="0%" stop-color="#4EBEFA"/>
+          <stop offset="52%" stop-color="#8FE0FF"/>
+          <stop offset="100%" stop-color="#DDF6FF"/>
         </linearGradient>
         <linearGradient id="hs-night-bg" x1="0" y1="0" x2="0.4" y2="1">
           <stop offset="0%" stop-color="#0A1B26"/>
           <stop offset="55%" stop-color="#11322B"/>
           <stop offset="100%" stop-color="#194B3A"/>
         </linearGradient>
-        <radialGradient id="hs-glow" cx="50%" cy="46%" r="54%">
-          <stop offset="0%" stop-color="#FFF0A8" stop-opacity="0.42"/>
-          <stop offset="55%" stop-color="#87EC72" stop-opacity="0.16"/>
-          <stop offset="100%" stop-color="#215334" stop-opacity="0"/>
+        <radialGradient id="hs-glow" cx="82%" cy="18%" r="72%">
+          <stop offset="0%" stop-color="#FFF7B2" stop-opacity="0.72"/>
+          <stop offset="42%" stop-color="#FFE99E" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="#8FE0FF" stop-opacity="0"/>
         </radialGradient>
         <radialGradient id="hs-night-glow" cx="50%" cy="48%" r="54%">
           <stop offset="0%" stop-color="#9CEB9A" stop-opacity="0.24"/>
@@ -165,25 +165,55 @@ export function heroScene() {
           <stop offset="100%" stop-color="#0A1B26" stop-opacity="0"/>
         </radialGradient>
         <linearGradient id="hs-water" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#37B5C8" stop-opacity="0.78"/>
-          <stop offset="100%" stop-color="#196A8A" stop-opacity="0.94"/>
+          <stop offset="0%" stop-color="#48CEFA"/>
+          <stop offset="55%" stop-color="#259CE0"/>
+          <stop offset="100%" stop-color="#156CA8"/>
         </linearGradient>
         <linearGradient id="hs-night-water" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#195C78" stop-opacity="0.88"/>
-          <stop offset="100%" stop-color="#0A2B3F" stop-opacity="0.96"/>
+          <stop offset="0%" stop-color="#195C78" stop-opacity="0.92"/>
+          <stop offset="100%" stop-color="#0A2B3F" stop-opacity="0.98"/>
         </linearGradient>
         <linearGradient id="hs-pad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#9EF34E"/>
-          <stop offset="60%" stop-color="#65C328"/>
+          <stop offset="0%" stop-color="#AEFA5C"/>
+          <stop offset="55%" stop-color="#6AC92A"/>
           <stop offset="100%" stop-color="#398515"/>
         </linearGradient>
+        <linearGradient id="hs-pad-night" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#76D645"/>
+          <stop offset="60%" stop-color="#3B8F22"/>
+          <stop offset="100%" stop-color="#1E5415"/>
+        </linearGradient>
         <linearGradient id="hs-sun" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#FFE680"/>
-          <stop offset="100%" stop-color="#F7A724"/>
+          <stop offset="0%" stop-color="#FFF28A"/>
+          <stop offset="55%" stop-color="#FFD048"/>
+          <stop offset="100%" stop-color="#F79E1B"/>
+        </linearGradient>
+        <linearGradient id="hs-sunbeam" x1="1" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#FFF7BA" stop-opacity="0.34"/>
+          <stop offset="100%" stop-color="#FFF7BA" stop-opacity="0"/>
         </linearGradient>
         <linearGradient id="hs-moon" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="#FFFBE0"/>
           <stop offset="100%" stop-color="#F6C453"/>
+        </linearGradient>
+        <linearGradient id="hs-lotus-back" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#FFD1E0"/>
+          <stop offset="65%" stop-color="#FF8CAF"/>
+          <stop offset="100%" stop-color="#EA5884"/>
+        </linearGradient>
+        <linearGradient id="hs-lotus-mid" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#FFEBF2"/>
+          <stop offset="58%" stop-color="#FFB0C8"/>
+          <stop offset="100%" stop-color="#F46E97"/>
+        </linearGradient>
+        <linearGradient id="hs-lotus-front" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#FFF5F8"/>
+          <stop offset="65%" stop-color="#FFC4D8"/>
+          <stop offset="100%" stop-color="#F984A9"/>
+        </linearGradient>
+        <linearGradient id="hs-lotus-sepal" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#7EE24B"/>
+          <stop offset="100%" stop-color="#3E9620"/>
         </linearGradient>
         <radialGradient id="hs-firefly-glow" cx="50%" cy="50%" r="50%">
           <stop offset="0%" stop-color="#FFF59D" stop-opacity="1"/>
@@ -199,44 +229,95 @@ export function heroScene() {
       </defs>
 
       <g clip-path="url(#sc)">
-        <!-- Day Sky (Light Mode) -->
+        <!-- Sunny Morning Sky (Light Mode) -->
         <g class="hero-day-only">
           <rect width="420" height="380" fill="url(#hs-bg)"/>
-          <g fill="#FFFFFF" opacity="0.09">
-            ${[44, 88, 132, 176, 220, 264, 308, 352, 396]
-              .map((x) => [36, 76, 116, 156, 196].map((y) => `<circle cx="${x}" cy="${y}" r="1.8"/>`).join(""))
-              .join("")}
-          </g>
-          <circle cx="210" cy="185" r="195" fill="url(#hs-glow)"/>
+          <circle cx="348" cy="70" r="230" fill="url(#hs-glow)"/>
 
-          <!-- Floating Daytime Sun -->
+          <!-- Soft Diagonal Morning Sunbeams -->
+          <g opacity="0.72">
+            <polygon points="348,70 110,275 180,295" fill="url(#hs-sunbeam)"/>
+            <polygon points="348,70 20,200 72,248" fill="url(#hs-sunbeam)"/>
+            <polygon points="348,70 245,305 320,305" fill="url(#hs-sunbeam)"/>
+          </g>
+
+          <!-- Radiant Morning Sun with Rotating Light Rays -->
           <g class="hero-sun">
-            <circle cx="348" cy="70" r="38" fill="#FFE680" opacity="0.16"/>
-            <circle cx="348" cy="70" r="28" fill="url(#hs-sun)" stroke="#152C14" stroke-width="2.5"/>
-            <circle cx="341" cy="63" r="10" fill="#FFF7C2" opacity="0.55"/>
-          </g>
-
-          <!-- Soft Daytime Clouds -->
-          <g class="hero-cloud" opacity="0.24">
-            <rect x="34" y="96" width="84" height="24" rx="12" fill="#FFFFFF"/>
-            <circle cx="62" cy="96" r="15" fill="#FFFFFF"/>
-            <circle cx="88" cy="92" r="19" fill="#FFFFFF"/>
-          </g>
-          <g class="hero-cloud c2" opacity="0.18">
-            <rect x="242" y="54" width="66" height="18" rx="9" fill="#FFFFFF"/>
-            <circle cx="266" cy="54" r="12" fill="#FFFFFF"/>
-          </g>
-
-          <!-- Cute Fluttering Butterfly (Light Mode) -->
-          <g class="hero-butterfly" transform="translate(86 154)">
-            <g class="hero-bf-wings">
-              <ellipse cx="-8" cy="-5" rx="9" ry="7" fill="#FFB347" stroke="#152C14" stroke-width="1.8" transform="rotate(-22 -8 -5)"/>
-              <ellipse cx="8" cy="-5" rx="9" ry="7" fill="#FFB347" stroke="#152C14" stroke-width="1.8" transform="rotate(22 8 -5)"/>
-              <ellipse cx="-6" cy="4" rx="6" ry="5" fill="#FF7F70" stroke="#152C14" stroke-width="1.6"/>
-              <ellipse cx="6" cy="4" rx="6" ry="5" fill="#FF7F70" stroke="#152C14" stroke-width="1.6"/>
+            <circle cx="348" cy="70" r="46" fill="#FFF3A1" opacity="0.32"/>
+            <g class="hero-sun-rays" stroke="#FFD646" stroke-width="4" stroke-linecap="round">
+              ${Array.from({ length: 12 }, (_, idx) => {
+                const a = (idx * 30 * Math.PI) / 180;
+                const r1 = 33;
+                const r2 = idx % 2 === 0 ? 48 : 42;
+                const x1 = (348 + Math.cos(a) * r1).toFixed(1);
+                const y1 = (70 + Math.sin(a) * r1).toFixed(1);
+                const x2 = (348 + Math.cos(a) * r2).toFixed(1);
+                const y2 = (70 + Math.sin(a) * r2).toFixed(1);
+                return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#152C14" stroke-width="5.6"/><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#FFD646" stroke-width="3.2"/>`;
+              }).join("")}
             </g>
-            <rect x="-1.6" y="-7" width="3.2" height="15" rx="1.6" fill="#152C14"/>
-            <path d="M-1 -7 Q-5 -13 -7 -12 M1 -7 Q5 -13 7 -12" stroke="#152C14" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+            <circle cx="348" cy="70" r="27" fill="url(#hs-sun)" stroke="#152C14" stroke-width="2.6"/>
+            <circle cx="340" cy="62" r="9.5" fill="#FFFCE0" opacity="0.72"/>
+          </g>
+
+          <!-- Fluffy Morning Clouds -->
+          <g class="hero-cloud" opacity="0.88">
+            <path d="M36 112 h78 a13 13 0 0 0 0-26 a18 18 0 0 0-33-9 a15 15 0 0 0-29 7 a14 14 0 0 0-16 28 z" fill="#FFFFFF" stroke="#53B7EA" stroke-width="1.6"/>
+          </g>
+          <g class="hero-cloud c2" opacity="0.82">
+            <path d="M188 74 h64 a10 10 0 0 0 0-20 a14 14 0 0 0-26-7 a11 11 0 0 0-22 5 a11 11 0 0 0-16 22 z" fill="#FFFFFF" stroke="#53B7EA" stroke-width="1.5"/>
+          </g>
+
+          <!-- Soft Distant Morning Hills along Horizon -->
+          <path d="M-10 250 Q78 196 178 242 Q278 192 430 240 L430 265 L-10 265 Z" fill="#77CF56" stroke="#152C14" stroke-width="2"/>
+          <path d="M-10 254 Q115 212 230 248 Q335 208 430 248 L430 270 L-10 270 Z" fill="#54B03C" stroke="#152C14" stroke-width="2"/>
+
+          <!-- Butterfly 1: Warm Coral-Orange Monarch (Left) -->
+          <g transform="translate(64 162)">
+            <g class="hero-bf-float b1">
+              <g class="hero-bf-wings">
+                <ellipse cx="-8.5" cy="-5" rx="9" ry="7" fill="#FFB347" stroke="#152C14" stroke-width="1.7" transform="rotate(-24 -8.5 -5)"/>
+                <ellipse cx="8.5" cy="-5" rx="9" ry="7" fill="#FFB347" stroke="#152C14" stroke-width="1.7" transform="rotate(24 8.5 -5)"/>
+                <ellipse cx="-6.5" cy="4.5" rx="6.2" ry="5" fill="#FF7969" stroke="#152C14" stroke-width="1.5"/>
+                <ellipse cx="6.5" cy="4.5" rx="6.2" ry="5" fill="#FF7969" stroke="#152C14" stroke-width="1.5"/>
+                <circle cx="-9" cy="-6" r="2" fill="#FFF7C2"/>
+                <circle cx="9" cy="-6" r="2" fill="#FFF7C2"/>
+              </g>
+              <rect x="-1.5" y="-6.5" width="3" height="14" rx="1.5" fill="#152C14"/>
+              <path d="M-1 -6.5 Q-4.5 -12 -7 -11 M1 -6.5 Q4.5 -12 7 -11" stroke="#152C14" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+            </g>
+          </g>
+
+          <!-- Butterfly 2: Berry-Pink & Lavender Butterfly (Upper Mid-Left) -->
+          <g transform="translate(154 110) scale(0.84)">
+            <g class="hero-bf-float b2">
+              <g class="hero-bf-wings">
+                <ellipse cx="-8" cy="-5" rx="8.8" ry="6.6" fill="#FF9EC4" stroke="#152C14" stroke-width="1.7" transform="rotate(-22 -8 -5)"/>
+                <ellipse cx="8" cy="-5" rx="8.8" ry="6.6" fill="#FF9EC4" stroke="#152C14" stroke-width="1.7" transform="rotate(22 8 -5)"/>
+                <ellipse cx="-6" cy="4" rx="5.8" ry="4.6" fill="#C79BFF" stroke="#152C14" stroke-width="1.5"/>
+                <ellipse cx="6" cy="4" rx="5.8" ry="4.6" fill="#C79BFF" stroke="#152C14" stroke-width="1.5"/>
+                <circle cx="-8.5" cy="-5" r="1.8" fill="#FFFFFF"/>
+                <circle cx="8.5" cy="-5" r="1.8" fill="#FFFFFF"/>
+              </g>
+              <rect x="-1.5" y="-6.5" width="3" height="13.5" rx="1.5" fill="#152C14"/>
+              <path d="M-1 -6.5 Q-4 -11.5 -6.5 -10.5 M1 -6.5 Q4 -11.5 6.5 -10.5" stroke="#152C14" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+            </g>
+          </g>
+
+          <!-- Butterfly 3: Sunny Gold & Sky-Teal Butterfly (Right near Lily) -->
+          <g transform="translate(352 178) scale(0.9)">
+            <g class="hero-bf-float b3">
+              <g class="hero-bf-wings">
+                <ellipse cx="-8.5" cy="-5" rx="9" ry="6.8" fill="#FFE066" stroke="#152C14" stroke-width="1.7" transform="rotate(-24 -8.5 -5)"/>
+                <ellipse cx="8.5" cy="-5" rx="9" ry="6.8" fill="#FFE066" stroke="#152C14" stroke-width="1.7" transform="rotate(24 8.5 -5)"/>
+                <ellipse cx="-6.2" cy="4.2" rx="6" ry="4.8" fill="#6FE3E1" stroke="#152C14" stroke-width="1.5"/>
+                <ellipse cx="6.2" cy="4.2" rx="6" ry="4.8" fill="#6FE3E1" stroke="#152C14" stroke-width="1.5"/>
+                <circle cx="-9" cy="-5" r="1.9" fill="#FFFFFF"/>
+                <circle cx="9" cy="-5" r="1.9" fill="#FFFFFF"/>
+              </g>
+              <rect x="-1.5" y="-6.5" width="3" height="14" rx="1.5" fill="#152C14"/>
+              <path d="M-1 -6.5 Q-4.5 -12 -7 -11 M1 -6.5 Q4.5 -12 7 -11" stroke="#152C14" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+            </g>
           </g>
         </g>
 
@@ -270,25 +351,80 @@ export function heroScene() {
         </g>
 
         <!-- Tactile Water Pool Base (Day & Night) -->
-        <path class="hero-day-only" d="M-10 250 Q210 226 430 250 L430 390 L-10 390 Z" fill="url(#hs-water)" stroke="#152C14" stroke-width="2.5"/>
-        <path class="hero-night-only" d="M-10 250 Q210 226 430 250 L430 390 L-10 390 Z" fill="url(#hs-night-water)" stroke="#0A1A14" stroke-width="2.5"/>
-        <ellipse class="hero-rip" cx="210" cy="300" rx="134" ry="38" fill="none" stroke="#9EEFFF" stroke-width="2.2" opacity="0.55"/>
-        <ellipse class="hero-rip r2" cx="210" cy="300" rx="134" ry="38" fill="none" stroke="#9EEFFF" stroke-width="2.2" opacity="0.55"/>
+        <path class="hero-day-only" d="M-10 250 Q210 228 430 250 L430 390 L-10 390 Z" fill="url(#hs-water)" stroke="#152C14" stroke-width="2.5"/>
+        <path class="hero-night-only" d="M-10 250 Q210 228 430 250 L430 390 L-10 390 Z" fill="url(#hs-night-water)" stroke="#0A1A14" stroke-width="2.5"/>
+        <ellipse class="hero-rip" cx="210" cy="302" rx="136" ry="39" fill="none" stroke="#9EEFFF" stroke-width="2.2" opacity="0.58"/>
+        <ellipse class="hero-rip r2" cx="210" cy="302" rx="136" ry="39" fill="none" stroke="#9EEFFF" stroke-width="2.2" opacity="0.58"/>
 
-        <!-- 3D Tactile Lily Pad Pedestal -->
-        <g class="hero-pad">
-          <ellipse cx="210" cy="303" rx="116" ry="37" fill="#1D5417" opacity="0.65"/>
-          <ellipse cx="210" cy="295" rx="114" ry="35" fill="url(#hs-pad)" stroke="#152C14" stroke-width="3"/>
-          <path d="M254 287 L314 279" stroke="#152C14" stroke-width="2.6" stroke-linecap="round"/>
-          <path d="M126 286 Q168 274 202 290" stroke="#D2FF9B" stroke-width="2.4" fill="none" stroke-linecap="round" opacity="0.55"/>
+        <!-- Companion Right V-Notch Lily Pad & Pointed Teardrop Lotus Bud -->
+        <g transform="translate(348 276)">
+          <ellipse cx="0" cy="6" rx="42" ry="13" fill="#154A18" opacity="0.45"/>
+          <path class="hero-day-only" d="M 39 -2 A 41 12.5 0 1 1 36 -5 L 8 0 Z" fill="url(#hs-pad)" stroke="#152C14" stroke-width="2.2" stroke-linejoin="round"/>
+          <path class="hero-night-only" d="M 39 -2 A 41 12.5 0 1 1 36 -5 L 8 0 Z" fill="url(#hs-pad-night)" stroke="#152C14" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M -25 2 Q -4 1 8 0 M -12 -7 L 6 -1 M -14 7 L 7 2" stroke="#D5FFA6" stroke-width="1.3" fill="none" stroke-linecap="round" opacity="0.62"/>
+          <!-- Closed Teardrop Pink Lotus Bud + Green Sepals -->
+          <g transform="translate(-5 -5)">
+            <ellipse cx="0" cy="4.5" rx="11" ry="3.2" fill="#184C14" opacity="0.28"/>
+            <path d="M-9 4 C-13 -8 -6 -21 0 -25 C-3 -14 -3 -3 -2 5 Z" fill="url(#hs-lotus-back)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M9 4 C13 -8 6 -21 0 -25 C3 -14 3 -3 2 5 Z" fill="url(#hs-lotus-back)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M-5.5 5 C-8 -7 -3 -20 0 -25 C3 -20 8 -7 5.5 5 Q0 7 -5.5 5 Z" fill="url(#hs-lotus-front)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M0 3 L0 -16" stroke="#F0729B" stroke-width="1" opacity="0.4" stroke-linecap="round"/>
+            <path d="M-10.5 4.2 Q-5.5 -1.5 -1 4.5 Q-6 7 -10.5 4.2 Z" fill="url(#hs-lotus-sepal)" stroke="#152C14" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M10.5 4.2 Q5.5 -1.5 1 4.5 Q6 7 10.5 4.2 Z" fill="url(#hs-lotus-sepal)" stroke="#152C14" stroke-width="1.6" stroke-linejoin="round"/>
+          </g>
         </g>
 
-        <!-- Decorative Pink Lotus Accent on Left -->
-        <g transform="translate(68 296)">
-          <ellipse cx="0" cy="10" rx="34" ry="11" fill="#5DBB27" stroke="#152C14" stroke-width="2.2"/>
-          <path d="M-18 4c-5-14 5-20 13-10" fill="#FF9E94" stroke="#152C14" stroke-width="2"/>
-          <path d="M18 4c5-14-5-20-13-10" fill="#FF9E94" stroke="#152C14" stroke-width="2"/>
-          <path d="M-10 6c-3-16 4-24 10-24s13 8 10 24z" fill="#FF85A1" stroke="#152C14" stroke-width="2"/>
+        <!-- 3D Tactile Center Lily Pad Pedestal (Classic V-Notch + Leaf Veins) -->
+        <g class="hero-pad">
+          <path d="M 318 296 A 116 37 0 1 1 304 281 L 238 296 Z" fill="#1D5417" opacity="0.68" transform="translate(0 7)"/>
+          <path class="hero-day-only" d="M 318 296 A 116 37 0 1 1 304 281 L 238 296 Z" fill="url(#hs-pad)" stroke="#152C14" stroke-width="3" stroke-linejoin="round"/>
+          <path class="hero-night-only" d="M 318 296 A 116 37 0 1 1 304 281 L 238 296 Z" fill="url(#hs-pad-night)" stroke="#152C14" stroke-width="3" stroke-linejoin="round"/>
+          <!-- Delicate Leaf Veins & Rim Gloss -->
+          <path d="M118 294 Q172 288 214 295 M144 274 Q182 282 214 294 M142 315 Q182 305 216 297 M210 266 L216 293" stroke="#DCFFB8" stroke-width="2" fill="none" stroke-linecap="round" opacity="0.52"/>
+          <path d="M108 286 A 106 31 0 0 1 280 274" stroke="#EAFFD0" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.45"/>
+        </g>
+
+        <!-- Cute Detailed Left V-Notch Lily Pad + Layered Sacred Pink Lotus Blossom -->
+        <g transform="translate(76 310)">
+          <!-- Water reflection shimmer below the lotus & pad -->
+          <g opacity="0.34" stroke-linecap="round" fill="none">
+            <path d="M-24 22 L18 22" stroke="#FFD6E6" stroke-width="2.6"/>
+            <path d="M-16 28 L12 28" stroke="#FFE98A" stroke-width="2.2"/>
+            <path d="M-20 34 L6 34" stroke="#FFD6E6" stroke-width="1.8"/>
+          </g>
+          <ellipse cx="0" cy="9" rx="52" ry="15" fill="#144418" opacity="0.48"/>
+          <path class="hero-day-only" d="M 49 2 A 50 15 0 1 1 46 -4 L 14 3 Z" fill="url(#hs-pad)" stroke="#152C14" stroke-width="2.4" stroke-linejoin="round"/>
+          <path class="hero-night-only" d="M 49 2 A 50 15 0 1 1 46 -4 L 14 3 Z" fill="url(#hs-pad-night)" stroke="#152C14" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M-32 3 Q-8 1 12 3 M-20 -6 L8 1 M-18 10 L9 5" stroke="#DCFFB8" stroke-width="1.5" fill="none" stroke-linecap="round" opacity="0.58"/>
+
+          <!-- Layered Sacred Lotus Flower with Pointed Petals, Sepals & Golden Stamen Crown -->
+          <g transform="translate(-4 -4) scale(1.16)">
+            <ellipse cx="0" cy="6.5" rx="25" ry="6.5" fill="#184C14" opacity="0.28"/>
+            <!-- Green Calyx Sepals -->
+            <path d="M-21 5 Q-13 -1 -4 4.5 Z" fill="url(#hs-lotus-sepal)" stroke="#152C14" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M21 5 Q13 -1 4 4.5 Z" fill="url(#hs-lotus-sepal)" stroke="#152C14" stroke-width="1.6" stroke-linejoin="round"/>
+            <!-- Back Crown Pointed Petals -->
+            <path d="M-12 3 C-21 -12 -19 -24 -12 -29 C-5 -21 -2 -10 -4 3 Z" fill="url(#hs-lotus-back)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M12 3 C21 -12 19 -24 12 -29 C5 -21 2 -10 4 3 Z" fill="url(#hs-lotus-back)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M-8 2 C-11 -16 -6 -29 0 -34 C6 -29 11 -16 8 2 Z" fill="url(#hs-lotus-back)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <!-- Golden Lotus Stamen Crown -->
+            <ellipse cx="0" cy="-12" rx="9" ry="6.8" fill="#F6B828" stroke="#152C14" stroke-width="1.5"/>
+            <circle cx="-5.5" cy="-14.5" r="2.7" fill="#FFE45E" stroke="#152C14" stroke-width="1.2"/>
+            <circle cx="0" cy="-16.5" r="3.1" fill="#FFF080" stroke="#152C14" stroke-width="1.2"/>
+            <circle cx="5.5" cy="-14.5" r="2.7" fill="#FFE45E" stroke="#152C14" stroke-width="1.2"/>
+            <circle cx="-2.8" cy="-11.5" r="2.3" fill="#FFD43B" stroke="#152C14" stroke-width="1.1"/>
+            <circle cx="2.8" cy="-11.5" r="2.3" fill="#FFD43B" stroke="#152C14" stroke-width="1.1"/>
+            <!-- Wide Fanning Mid-Layer Petals -->
+            <path d="M-9 6 C-26 6 -33 -4 -31 -14 C-22 -12 -13 -4 -7 5 Z" fill="url(#hs-lotus-mid)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M9 6 C26 6 33 -4 31 -14 C22 -12 13 -4 7 5 Z" fill="url(#hs-lotus-mid)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M-6 7 C-20 2 -23 -12 -18 -20 C-9 -14 -4 -4 -2 6 Z" fill="url(#hs-lotus-mid)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M6 7 C20 2 23 -12 18 -20 C9 -14 4 -4 2 6 Z" fill="url(#hs-lotus-mid)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <!-- Front Cupped Pointed Petals -->
+            <path d="M-2 7 C-14 5 -16 -6 -10 -12 C-3 -7 1 1 2 7 Z" fill="url(#hs-lotus-front)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M2 7 C14 5 16 -6 10 -12 C3 -7 -1 1 -2 7 Z" fill="url(#hs-lotus-front)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M-6.5 7.5 C-9 -1 -4 -9 0 -11.5 C4 -9 9 -1 6.5 7.5 Q0 9.5 -6.5 7.5 Z" fill="url(#hs-lotus-front)" stroke="#152C14" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M0 5 L0 -7" stroke="#F0729B" stroke-width="1.1" opacity="0.45" stroke-linecap="round"/>
+          </g>
         </g>
 
         <!-- Glowing Fireflies floating around the pond (Dark Mode) -->
@@ -300,9 +436,9 @@ export function heroScene() {
         </g>
 
         <!-- Sparkles around Gigi (Light Mode) -->
-        <g class="hero-day-only hero-spark" fill="#F6C453">
-          <path d="M108 158 l4 -10 4 10 10 4 -10 4 -4 10 -4 -10 -10 -4z"/>
-          <path d="M318 142 l3 -7 3 7 7 3 -7 3 -3 7 -3 -7 -7 -3z"/>
+        <g class="hero-day-only hero-spark" fill="#FFF3A1" stroke="#152C14" stroke-width="1.2">
+          <path d="M108 164 l3.5 -8.5 3.5 8.5 8.5 3.5 -8.5 3.5 -3.5 8.5 -3.5 -8.5 -8.5 -3.5z"/>
+          <path d="M312 146 l2.8 -6.5 2.8 6.5 6.5 2.8 -6.5 2.8 -2.8 6.5 -2.8 -6.5 -6.5 -2.8z"/>
         </g>
 
         <!-- Dimensional 3D-Shaded Full-Body Gigi Frog -->

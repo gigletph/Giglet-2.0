@@ -118,8 +118,8 @@ let frogTipTimer = null;
 
 export function triggerFrogHop(svgEl, tipEl) {
   const puns = [
-    "Ribbit! Hop to your gig! 🐸",
-    "Kroakser to your goal! ✨",
+    "Ribbit! Ready for your next gig! 🐸",
+    "Every hop counts! ✨",
     "Leap into a verified gig! 💚",
     "100% pay stays with Giglers! 🐸",
     "Tadpole today, Pond Champion tomorrow! 🍃",

@@ -32,6 +32,7 @@ create table if not exists profiles (
   share_passport boolean default false,
   email_notifs boolean default true,
   gig_alerts boolean default false,
+  app_state jsonb default '{}'::jsonb,
   created_at timestamptz default now()
 );
 
@@ -184,6 +185,7 @@ alter table profiles add column if not exists consent_status text default 'none'
 alter table profiles add column if not exists skills text[] default '{}';
 alter table profiles add column if not exists verified boolean default false;
 alter table profiles add column if not exists suspended boolean default false;
+alter table profiles add column if not exists app_state jsonb default '{}'::jsonb;
 
 alter table gigs add column if not exists featured boolean default false;
 alter table gigs add column if not exists mode text default 'physical';
@@ -307,7 +309,7 @@ drop policy if exists p_sel on profiles;
 drop policy if exists p_upd on profiles;
 create policy p_sel on profiles for select using (id = auth.uid() or is_admin());
 create policy p_upd on profiles for update using (id = auth.uid() or is_admin()) with check (id = auth.uid() or is_admin());
-grant update (school, phone, municipality, emergency_contact, emergency_phone, payout_method, payout_name, payout_number, skills, share_passport, email_notifs, gig_alerts, business_name, full_name) on profiles to authenticated;
+grant update (school, phone, municipality, emergency_contact, emergency_phone, payout_method, payout_name, payout_number, skills, share_passport, email_notifs, gig_alerts, business_name, full_name, app_state) on profiles to authenticated;
 
 -- Gigs policies
 drop policy if exists g_sel on gigs;
@@ -380,11 +382,13 @@ drop policy if exists ann_sel on announcements;
 drop policy if exists ann_adm on announcements;
 create policy ann_sel on announcements for select using (active or is_admin());
 create policy ann_adm on announcements for all using (is_admin()) with check (is_admin());
+grant select on announcements, gigs to anon, authenticated;
 
 drop policy if exists fb_ins on feedback;
 drop policy if exists fb_adm on feedback;
 create policy fb_ins on feedback for insert with check (true);
 create policy fb_adm on feedback for all using (is_admin()) with check (is_admin());
+grant insert on feedback to anon, authenticated;
 
 drop policy if exists cfg_adm on app_config;
 create policy cfg_adm on app_config for all using (is_admin()) with check (is_admin());
@@ -665,12 +669,62 @@ begin
         'admin_mark_fees',
         'admin_gig_review',
         'export_data',
-        'complete_oauth_profile'
+        'complete_oauth_profile',
+        'ensure_profile'
       ])
   loop
     execute 'drop function if exists ' || fn.sig || ' cascade';
   end loop;
 end $$;
+
+create or replace function ensure_profile() returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  u record;
+  r text;
+  bd date := null;
+  nm text;
+  av text := 'on';
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if exists (select 1 from profiles where id = uid) then return; end if;
+
+  select * into u from auth.users where id = uid;
+  r := coalesce(u.raw_user_meta_data->>'role', 'student');
+  if r not in ('student', 'employer') then r := 'student'; end if;
+  begin
+    bd := nullif(u.raw_user_meta_data->>'birthdate', '')::date;
+  exception when others then
+    bd := null;
+  end;
+  nm := coalesce(nullif(trim(u.raw_user_meta_data->>'full_name'), ''), nullif(trim(u.raw_user_meta_data->>'name'), ''), split_part(coalesce(u.email, 'Gigler'), '@', 1));
+  select v into av from app_config where k = 'auto_verify' limit 1;
+
+  insert into profiles (
+    id, role, full_name, business_name, birthdate, municipality, school, phone,
+    emergency_contact, emergency_phone, guardian_name, guardian_phone,
+    consent_status, verified
+  ) values (
+    uid, r, nm,
+    nullif(u.raw_user_meta_data->>'business_name', ''),
+    bd,
+    nullif(u.raw_user_meta_data->>'municipality', ''),
+    nullif(u.raw_user_meta_data->>'school', ''),
+    nullif(u.raw_user_meta_data->>'phone', ''),
+    nullif(u.raw_user_meta_data->>'emergency_contact', ''),
+    nullif(u.raw_user_meta_data->>'emergency_phone', ''),
+    nullif(u.raw_user_meta_data->>'guardian_name', ''),
+    nullif(u.raw_user_meta_data->>'guardian_phone', ''),
+    case
+      when r = 'student' and bd is not null and date_part('year', age(bd)) < 18 then 'pending'
+      when r = 'student' and bd is not null then 'verified'
+      else 'none'
+    end,
+    case when r = 'employer' and coalesce(av, 'on') = 'on' then true else false end
+  ) on conflict (id) do nothing;
+end $$;
+grant execute on function ensure_profile() to authenticated;
 
 create or replace function create_consent_request() returns text
 language plpgsql security definer set search_path = public as $$

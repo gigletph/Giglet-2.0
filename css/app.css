@@ -511,13 +511,17 @@ label { font-weight: 800; font-size: 0.86rem; display: block; margin: 10px 0 4px
   from { opacity: 0.55; transform: scale(0.95); }
   to { opacity: 1; transform: scale(1.06); }
 }
+@keyframes sunSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 @keyframes bfFloat {
-  0%, 100% { transform: translate(86px, 154px) rotate(-4deg); }
-  50% { transform: translate(94px, 142px) rotate(6deg); }
+  0%, 100% { transform: translate(0, 0) rotate(-5deg); }
+  50% { transform: translate(11px, -13px) rotate(6deg); }
 }
 @keyframes bfWings {
   0%, 100% { transform: scaleX(1); }
-  50% { transform: scaleX(0.45); }
+  50% { transform: scaleX(0.42); }
 }
 @keyframes starTwinkle {
   0%, 100% { opacity: 0.45; transform: scale(0.88); }
@@ -537,10 +541,19 @@ label { font-weight: 800; font-size: 0.86rem; display: block; margin: 10px 0 4px
   :root:not([data-theme="light"]) .hero-night-only { display: inline; }
 }
 
-.hero-scene-svg .hero-butterfly { animation: bfFloat 4.4s ease-in-out infinite; }
+.hero-scene-svg .hero-sun-rays {
+  transform-box: fill-box; transform-origin: center;
+  animation: sunSpin 26s linear infinite;
+}
+.hero-scene-svg .hero-bf-float {
+  transform-box: fill-box; transform-origin: center;
+  animation: bfFloat 4.2s ease-in-out infinite;
+}
+.hero-scene-svg .hero-bf-float.b2 { animation-duration: 5.1s; animation-delay: 0.8s; animation-direction: alternate-reverse; }
+.hero-scene-svg .hero-bf-float.b3 { animation-duration: 3.8s; animation-delay: 1.5s; }
 .hero-scene-svg .hero-bf-wings {
   transform-box: fill-box; transform-origin: center;
-  animation: bfWings 0.42s ease-in-out infinite alternate;
+  animation: bfWings 0.36s ease-in-out infinite alternate;
 }
 .hero-scene-svg .hero-star {
   transform-box: fill-box; transform-origin: center;
@@ -1416,4 +1429,440 @@ details[open] summary { color: var(--forest-deep); }
   color: var(--forest-deep);
   margin: -4px 0 14px;
   font-variant-numeric: tabular-nums;
+}
+
+/* Learning Corner Segmented Switch + Pond Hop Student Mini-Game */
+.learn-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: var(--pale);
+  border: 2px solid var(--bd);
+  border-radius: 18px;
+  padding: 5px;
+  margin-top: 16px;
+}
+.learn-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 800 0.88rem "Plus Jakarta Sans", sans-serif;
+  padding: 9px 16px;
+  border-radius: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, transform 0.12s ease;
+}
+.learn-seg button.on {
+  background: var(--forest);
+  color: #FFFFFF;
+}
+.learn-seg button:active { transform: scale(0.97); }
+
+.pond-game-card {
+  margin-top: 18px;
+  padding: 18px;
+}
+.pond-hud {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--pale);
+  border: 2px solid var(--bd);
+  border-radius: 16px;
+  margin-bottom: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pond-hud-metrics {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-weight: 800;
+  font-size: 0.92rem;
+}
+.pond-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pond-stage {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  border: 2.5px solid var(--bd);
+  background: linear-gradient(180deg, #4EBEFA 0%, #249AE0 45%, #156CA8 100%);
+  user-select: none;
+  touch-action: manipulation;
+}
+:root[data-theme="dark"] .pond-stage {
+  background: linear-gradient(180deg, #0D2638 0%, #144963 50%, #0A2538 100%);
+}
+.pond-canvas {
+  display: block;
+  width: 100%;
+  height: 410px;
+  cursor: pointer;
+}
+.pond-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(14, 34, 24, 0.58);
+  backdrop-filter: blur(4px);
+}
+.pond-modal-box {
+  background: var(--card);
+  color: var(--ink);
+  border: 2.5px solid var(--bd);
+  border-bottom-width: 5px;
+  border-bottom-color: var(--bd-lip);
+  border-radius: 24px;
+  padding: 22px 24px;
+  max-width: 430px;
+  width: 100%;
+  text-align: center;
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.28);
+}
+.pond-modal-box h2 { margin: 4px 0 6px; font-size: 1.55rem; }
+.pond-diff-row {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  border-radius: 14px;
+  margin: 10px 0 14px;
+}
+.pond-diff-row button {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 800 0.82rem "Plus Jakarta Sans", sans-serif;
+  padding: 7px 13px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.pond-diff-row button.on {
+  background: var(--sun);
+  color: #192619;
+}
+.pond-ctrl-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 12px;
+}
+.pond-lane-btn {
+  min-height: 46px;
+  border-radius: 14px;
+  border: 2px solid var(--bd);
+  border-bottom-width: 4px;
+  border-bottom-color: var(--bd-lip);
+  background: var(--card);
+  color: var(--ink);
+  font: 800 0.9rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.12s ease;
+}
+.pond-lane-btn:active { transform: translateY(2px); }
+.pond-lane-btn.on { background: var(--pale); border-color: var(--forest); }
+.backup-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--forest-deep);
+}
+@media (max-width: 640px) {
+  .pond-canvas { height: 350px; }
+}
+
+/* Gigi AI Header Badge ("AI On"), Expandable Drawer & Interactive Reactions */
+.ai-on-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 800 0.72rem "Plus Jakarta Sans", sans-serif;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: rgba(139, 240, 68, 0.22);
+  color: #E2FFC2;
+  border: 1px solid rgba(186, 250, 90, 0.45);
+  letter-spacing: 0.01em;
+}
+.ai-on-badge::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #7DF938;
+  box-shadow: 0 0 8px #7DF938;
+}
+.ai-on-badge.smart {
+  background: rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.ai-on-badge.smart::before {
+  background: #F6C453;
+  box-shadow: none;
+}
+.gigi-head-ava {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  flex: none;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.gigi-head-ava.pop { transform: scale(1.16) rotate(-6deg); }
+
+.chat {
+  transition: width 0.22s ease, height 0.22s ease, bottom 0.22s ease;
+}
+.chat.expanded {
+  width: min(680px, calc(100vw - 24px));
+  height: min(82vh, 720px);
+  bottom: calc(94px + env(safe-area-inset-bottom, 0px));
+}
+.chat.expanded .b {
+  font-size: 0.98rem;
+  line-height: 1.56;
+  padding: 11px 15px;
+}
+.chat.expanded .b-row { max-width: 88%; }
+@media (max-width: 640px) {
+  .chat.expanded {
+    right: 8px;
+    width: calc(100vw - 16px);
+    height: min(80vh, 660px);
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.b-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: 94%;
+}
+.gigi-react-ava {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+  transition: transform 0.18s ease;
+}
+.gigi-react-ava.bounce { animation: gigiReactPop 0.45s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes gigiReactPop {
+  0% { transform: scale(0.8); }
+  55% { transform: scale(1.18) rotate(-5deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+.b-row .b { max-width: 100%; }
+.gigi-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--bd);
+}
+.gigi-react-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1.5px solid var(--bd);
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 99px;
+  padding: 3px 9px;
+  font: 700 0.72rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.gigi-react-btn:hover { background: var(--pale); border-color: var(--forest); }
+.gigi-react-btn.on {
+  background: var(--sun);
+  color: #192619;
+  border-color: #D49514;
+  transform: scale(1.04);
+}
+.gigi-react-note {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--forest-deep);
+  margin-top: 4px;
+}
+
+/* Gamified Giglet Passport Book, Stamps & Milestone Quests */
+.passport-hero {
+  background: var(--band-bg);
+  color: #FFFFFF;
+  border: 2.5px solid var(--band-bd);
+  border-bottom-width: 5px;
+  border-radius: 26px;
+  padding: 22px;
+  margin-top: 14px;
+  box-shadow: 0 12px 26px rgba(16, 34, 18, 0.18);
+}
+.passport-hero h2, .passport-hero h3, .passport-hero p { color: #FFFFFF; }
+.passport-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.passport-rank-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #F6C453;
+  color: #192619;
+  border: 2px solid #152C14;
+  border-radius: 99px;
+  padding: 4px 13px;
+  font: 800 0.84rem "Plus Jakarta Sans", sans-serif;
+}
+.passport-xp-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+}
+.passport-xp-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: #FFFBE0;
+  margin-bottom: 7px;
+}
+.passport-xp-bar {
+  height: 13px;
+  border-radius: 99px;
+  background: rgba(10, 22, 14, 0.45);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.passport-xp-fill {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #8DF044 0%, #FFD646 100%);
+  transition: width 0.5s ease;
+}
+.passport-stats-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.passport-mini-stat {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+.passport-mini-stat span { display: block; font-size: 0.74rem; opacity: 0.88; font-weight: 700; }
+.passport-mini-stat b { font: 800 1.25rem "Baloo 2", sans-serif; color: #FFE382; }
+
+.stamp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+.stamp-card {
+  position: relative;
+  background: var(--bg);
+  color: var(--ink);
+  border: 2.5px dashed var(--forest);
+  border-radius: 20px;
+  padding: 16px;
+  box-shadow: 0 4px 12px rgba(16, 28, 16, 0.06);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.stamp-card:hover { transform: translateY(-3px) rotate(-0.5deg); box-shadow: 0 10px 22px rgba(16, 28, 16, 0.12); }
+.stamp-card > div:first-child {
+  flex-wrap: wrap;
+}
+.stamp-card > div:first-child > span:last-child {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 0.85rem;
+  letter-spacing: -1px;
+}
+.stamp-seal {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 2px solid #2F6844;
+  color: #2F6844;
+  background: rgba(124, 184, 113, 0.16);
+  border-radius: 99px;
+  padding: 2px 9px;
+  font: 800 0.68rem "Plus Jakarta Sans", sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transform: rotate(-2deg);
+}
+:root[data-theme="dark"] .stamp-seal {
+  color: #A7F394;
+  border-color: #7CB871;
+}
+.stamp-slot-empty {
+  border: 2px dashed var(--bd);
+  border-radius: 20px;
+  padding: 18px 14px;
+  text-align: center;
+  color: var(--mute);
+  background: color-mix(in srgb, var(--pale) 45%, transparent);
+}
+.ach-card {
+  position: relative;
+  transition: transform 0.18s ease, border-color 0.18s ease;
+}
+.ach-card.unlocked {
+  border-color: #D49514;
+  background: color-mix(in srgb, var(--sun) 10%, var(--card));
+}
+.ach-card.locked { opacity: 0.68; }
+.ach-xp-tag {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  font: 800 0.72rem "Plus Jakarta Sans", sans-serif;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--pale);
+  color: var(--forest-deep);
+  border: 1.5px solid var(--bd);
+}
+.ach-card.unlocked .ach-xp-tag {
+  background: var(--sun);
+  color: #192619;
+  border-color: #D49514;
 }

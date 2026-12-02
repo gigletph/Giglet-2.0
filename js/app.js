@@ -21,9 +21,10 @@ import { LANGUAGES, getTX } from "./i18n.js";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
 import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js";
 import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js";
+import { mountPondGame, destroyPondGame } from "./game.js";
 
-const SB_URL = "https://kdcxnozzmktpysyfhkdm.supabase.co";
-const SB_KEY = "sb_publishable_7V_IujdoVK4nDwjXzQ_Krg_bizygA3Q";
+const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
+const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
 
 const CI = {
   "Events & Bazaars": "🎪",
@@ -105,31 +106,151 @@ let CONFIRM_CB = null;
 let HERO_TICKER = null;
 let HERO_IDX = 0;
 let CAL = { y: new Date().getFullYear(), m: new Date().getMonth(), sel: null };
+let LEARN_TAB = "courses";
+let CLOUD_SYNCED_AT = null;
 let sb = null;
 
 const ukey = (k) => `${k}_${S.user?.id || "guest"}`;
 const getPrefs = () => readStore(ukey("prefs"), { town: S.p?.municipality || "", category: "", window: "", minRate: "" });
-const savePrefs = (v) => writeStore(ukey("prefs"), v);
+const savePrefs = (v) => { writeStore(ukey("prefs"), v); syncCloudBackup(); };
 const getAvail = () => readStore(ukey("avail"), {});
-const saveAvail = (v) => writeStore(ukey("avail"), v);
+const saveAvail = (v) => { writeStore(ukey("avail"), v); syncCloudBackup(); };
 const getCerts = () => readStore(ukey("certs"), []);
 const addCert = (id) => {
   const c = getCerts();
-  if (!c.includes(id)) writeStore(ukey("certs"), [...c, id]);
+  if (!c.includes(id)) {
+    writeStore(ukey("certs"), [...c, id]);
+    syncCloudBackup();
+  }
 };
 const getPortfolio = () => readStore(ukey("port"), { bio: "", links: ["", "", ""] });
-const savePortfolio = (v) => writeStore(ukey("port"), v);
+const savePortfolio = (v) => { writeStore(ukey("port"), v); syncCloudBackup(); };
 const getPrivacy = () => readStore(ukey("priv"), { hideSchool: false, hideTown: false });
-const savePrivacy = (v) => writeStore(ukey("priv"), v);
+const savePrivacy = (v) => { writeStore(ukey("priv"), v); syncCloudBackup(); };
 const getShortlist = () => readStore(ukey("short"), []);
 const togShortlist = (sid) => {
   const cur = getShortlist();
   const next = cur.includes(sid) ? cur.filter((x) => x !== sid) : [...cur, sid];
   writeStore(ukey("short"), next);
+  syncCloudBackup();
   render();
 };
+const getGameStats = () => readStore(ukey("game"), { best: 0, plays: 0, xp: 0, lastScore: 0 });
+const saveGameStats = (v) => { writeStore(ukey("game"), v); syncCloudBackup(); };
 const getTips = () => readStore("community_tips", DEFAULT_TIPS);
 const addTip = (tip) => writeStore("community_tips", [tip, ...getTips()].slice(0, 24));
+
+function collectBackupState() {
+  return {
+    saved: S.saved,
+    recent: S.recent,
+    certs: getCerts(),
+    prefs: getPrefs(),
+    avail: getAvail(),
+    port: getPortfolio(),
+    priv: getPrivacy(),
+    short: getShortlist(),
+    game: getGameStats(),
+    lang: S.lang,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+let SYNC_TIMER = null;
+function syncCloudBackup(immediate = false) {
+  if (!sb || !S.user || !S.p) return;
+  const run = async () => {
+    try {
+      const state = collectBackupState();
+      S.p.app_state = state;
+      const res = await sb.from("profiles").update({ app_state: state }).eq("id", S.user.id);
+      if (!res.error) CLOUD_SYNCED_AT = new Date().toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit" });
+    } catch {}
+  };
+  if (immediate) return run();
+  clearTimeout(SYNC_TIMER);
+  SYNC_TIMER = setTimeout(run, 450);
+}
+
+function hydrateCloudBackup() {
+  if (!S.user) return;
+  const cloud = (S.p && typeof S.p.app_state === "object" && S.p.app_state) ? S.p.app_state : {};
+  const gCerts = readStore("certs_guest", []);
+  const gGame = readStore("game_guest", { best: 0, plays: 0, xp: 0, lastScore: 0 });
+  const gPrefs = readStore("prefs_guest", null);
+  const gAvail = readStore("avail_guest", {});
+  const gPort = readStore("port_guest", null);
+
+  const mergedSaved = [...new Set([...(S.saved || []), ...(cloud.saved || [])])];
+  if (mergedSaved.length !== (S.saved || []).length) {
+    S.saved = mergedSaved;
+    ss("saved", JSON.stringify(S.saved));
+  }
+  const mergedRecent = [...new Set([...(S.recent || []), ...(cloud.recent || [])])].slice(0, 12);
+  if (mergedRecent.length !== (S.recent || []).length) {
+    S.recent = mergedRecent;
+    ss("recent", JSON.stringify(S.recent));
+  }
+
+  const mergedCerts = [...new Set([...getCerts(), ...gCerts, ...(cloud.certs || [])])];
+  writeStore(ukey("certs"), mergedCerts);
+
+  const localGame = getGameStats();
+  const cloudGame = cloud.game || {};
+  const mergedGame = {
+    best: Math.max(localGame.best || 0, gGame.best || 0, cloudGame.best || 0),
+    plays: Math.max(localGame.plays || 0, gGame.plays || 0, cloudGame.plays || 0),
+    xp: Math.max(localGame.xp || 0, gGame.xp || 0, cloudGame.xp || 0),
+    lastScore: localGame.lastScore || cloudGame.lastScore || gGame.lastScore || 0,
+  };
+  writeStore(ukey("game"), mergedGame);
+
+  const curPrefs = getPrefs();
+  if (!curPrefs.town && !curPrefs.category && (cloud.prefs || gPrefs)) {
+    writeStore(ukey("prefs"), { ...curPrefs, ...(gPrefs || {}), ...(cloud.prefs || {}) });
+  }
+  const curAvail = getAvail();
+  const mergedAvail = { ...(cloud.avail || {}), ...gAvail, ...curAvail };
+  if (Object.keys(mergedAvail).length) writeStore(ukey("avail"), mergedAvail);
+
+  const curPort = getPortfolio();
+  if (!curPort.bio && (cloud.port?.bio || gPort?.bio)) {
+    writeStore(ukey("port"), cloud.port?.bio ? cloud.port : gPort);
+  }
+  if (cloud.priv) writeStore(ukey("priv"), { ...cloud.priv, ...getPrivacy() });
+  if (Array.isArray(cloud.short)) {
+    writeStore(ukey("short"), [...new Set([...getShortlist(), ...cloud.short])]);
+  }
+  if (cloud.updatedAt) CLOUD_SYNCED_AT = dstr(cloud.updatedAt) || "Synced";
+
+  // Push any newly migrated guest/local progress up to Supabase
+  if (gCerts.length || (gGame.best || 0) > (cloudGame.best || 0) || mergedSaved.length > (cloud.saved || []).length || !cloud.updatedAt) {
+    syncCloudBackup(true);
+  }
+}
+
+async function syncNow() {
+  if (!S.user) return toast("Sign in first to sync your account backup.");
+  await syncCloudBackup(true);
+  toast("Account data backed up to Giglet cloud! ☁️");
+  render();
+}
+
+function downloadBackup() {
+  const payload = {
+    app: "Giglet",
+    exportedAt: new Date().toISOString(),
+    account: S.user ? { id: S.user.id, email: S.user.email, role: role(), name: myName() } : { mode: "guest" },
+    profile: S.p || null,
+    state: collectBackupState(),
+  };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+  a.download = `giglet-backup-${tdy()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast("Backup file downloaded!");
+}
 
 const $ = (s) => document.querySelector(s);
 const T = () => getTX(S.lang);
@@ -372,11 +493,33 @@ async function load() {
       sb.from("student_public").select("*"),
     ]);
     S.p = pr.data;
+    if (!S.p) {
+      try {
+        await sb.rpc("ensure_profile");
+        const pr2 = await sb.from("profiles").select("*").eq("id", S.user.id).maybeSingle();
+        if (pr2.data) S.p = pr2.data;
+      } catch {}
+    }
+    if (!S.p) {
+      const md = S.user.user_metadata || {};
+      S.p = {
+        id: S.user.id,
+        role: md.role || "student",
+        full_name: md.full_name || md.name || (S.user.email || "Gigler").split("@")[0],
+        business_name: md.business_name || null,
+        birthdate: md.birthdate || null,
+        municipality: md.municipality || null,
+        consent_status: "none",
+        skills: [],
+      };
+    }
     S.apps = ap.data || [];
     S.msgs = ms.data || [];
     S.notes = nt.data || [];
     S.stu = {};
     (st.data || []).forEach((s) => { S.stu[s.id] = s; });
+
+    hydrateCloudBackup();
 
     if (S.p?.role === "admin") {
       const [a, b] = await Promise.all([
@@ -722,6 +865,7 @@ function card(g) {
 function tog(id) {
   S.saved = S.saved.includes(id) ? S.saved.filter((i) => i !== id) : [...S.saved, id];
   ss("saved", JSON.stringify(S.saved));
+  syncCloudBackup();
   if (route() === "gigs") drawList();
   else render();
 }
@@ -860,8 +1004,8 @@ const views = {
         ${
           !S.ready
             ? skelCards(3)
-            : `<div class="grid">${L.slice(0, 6).map(card).join("") || `<div class="card" style="grid-column:1/-1;text-align:center">${gigi("happy", "cap", 88)}<h3>New gigs drop daily across South Cotabato</h3><p class="note">${esc(tx.home.noGigsYet)} Explore Learning Corner or set up your Gigler alerts while employers post.</p><p style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="btn sun" onclick="go('learn')">🎓 Explore Learning Corner</button><button class="btn alt" onclick="go('signup')">Get Gig Alerts</button></p></div>`}</div>
-               <p style="margin-top:16px"><button class="btn alt" onclick="go('gigs')">${esc(tx.home.seeAllGigs)}</button></p>`
+            : `<div class="grid">${L.slice(0, 6).map(card).join("") || `<div class="card" style="grid-column:1/-1;text-align:center">${gigi("happy", "cap", 88)}<h3>New gigs drop daily across South Cotabato</h3><p class="note">${esc(tx.home.noGigsYet)} Explore Learning Corner, play Pond Hop for bonus XP, or sign up for gig alerts.</p><p style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="btn sun" onclick="go('learn')">🎓 Learning Corner</button><button class="btn alt" onclick="go('play')">🐸 Play Pond Hop</button><button class="btn alt" onclick="go('signup')">Get Gig Alerts</button></p></div>`}</div>
+               <p style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap"><button class="btn alt" onclick="go('gigs')">${esc(tx.home.seeAllGigs)}</button><button class="btn alt" onclick="go('play')">🐸 Play Pond Hop Mini-Game</button></p>`
         }
       </section>
 
@@ -1162,13 +1306,14 @@ const views = {
       .slice(0, 3);
 
     const certs = getCerts();
-    const xp = d.length * 10 + certs.length * 15;
+    const gameStats = getGameStats();
+    const xp = d.length * 10 + certs.length * 15 + (gameStats.xp || 0);
     const nextXp = xp < 10 ? 10 : xp < 50 ? 50 : xp < 100 ? 100 : Math.ceil((xp + 25) / 50) * 50;
     const prevXp = xp < 10 ? 0 : xp < 50 ? 10 : xp < 100 ? 50 : nextXp - 50;
     const nextRank = xp < 10 ? "Tree Frog 🐸" : xp < 50 ? "Rising Hopper ⭐" : xp < 100 ? "Pond Champion 🏆" : "Pond Legend 🌟";
     const xpPct = Math.min(100, Math.max(8, Math.round(((xp - prevXp) / Math.max(1, nextXp - prevXp)) * 100)));
 
-    const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["a", "Applications"], ["e", "Earnings"], ["c", "Calendar"], ["p", "Passport"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button></div>`;
+    const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["a", "Applications"], ["e", "Earnings"], ["c", "Calendar"], ["p", "Passport"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button><button class="btn sm alt" onclick="go('play')">🐸 Play</button></div>`;
     let b = "";
 
     if (t === "o") {
@@ -1190,7 +1335,7 @@ const views = {
           <div style="flex:1;min-width:220px">
             <h3>${greet()}, Gigler ${esc(myName().split(" ")[0])}! 🍃</h3>
             <p class="note">${["Reply to employers within a day—it boosts your Trust score!", "Arrive 10 minutes early and say hello with a smile.", "Save part of each payout. Every hop adds up!"][new Date().getDate() % 3]}</p>
-            <p><span class="chip sun">${lvl}</span><span class="chip">🔥 ${d.length} gigs done</span><span class="chip v">🎓 ${certs.length} certs</span></p>
+            <p><span class="chip sun">${lvl}</span><span class="chip">🔥 ${d.length} gigs done</span><span class="chip v">🎓 ${certs.length} certs</span><span class="chip">🏆 ${gameStats.best || 0} Pond Hop</span></p>
             <div class="xp-strip">
               <div class="xp-head"><span>⚡ ${xp} XP</span><span>Next: ${nextRank} (${nextXp} XP)</span></div>
               <div class="xp-bar"><span class="xp-fill" style="width:${xpPct}%"></span></div>
@@ -1212,6 +1357,18 @@ const views = {
             <h3>✅ Gigler checklist (${ok}/${chk.length})</h3>
             <div class="bar"><i style="width:${(ok / chk.length) * 100}%"></i></div>
             ${chk.map((c) => `<div class="row"><span>${c[1] ? "✔" : "○"} ${c[0]}</span>${c[1] ? "" : `<button class="btn sm sun" onclick="${c[2]}">${c[3]}</button>`}</div>`).join("")}
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div>
+            <h3 style="margin:0 0 4px">☁️ Account Backup & Pond Hop</h3>
+            <span class="backup-pill">✔ Auto-backed up to your Giglet account${CLOUD_SYNCED_AT ? ` (${esc(CLOUD_SYNCED_AT)})` : ""} · Saved gigs, certs, calendar & XP stay safe</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm sun" onclick="go('play')">🐸 Play Pond Hop</button>
+            <button type="button" class="btn sm alt" onclick="syncNow()">☁️ Sync Now</button>
+            <button type="button" class="btn sm alt" onclick="downloadBackup()">⬇ Export JSON</button>
           </div>
         </div>
 
@@ -1343,29 +1500,87 @@ const views = {
       const port = getPortfolio();
       const prv = getPrivacy();
       const trExp = explainTrustScore(S.stu[S.user.id]);
-      const B = [["🌱", "First Hop!", 1], ["🐸", "Pond Regular", 5], ["🏆", "Pond Champion", 10]];
+      const pStats = getGameStats();
+      const pXp = d.length * 10 + certs.length * 50 + (pStats.xp || 0);
+      const pRank = d.length < 1 ? "Tadpole 🌱" : d.length < 5 ? "Tree Frog 🐸" : d.length < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
+      const pNextXp = pXp < 50 ? 50 : pXp < 150 ? 150 : pXp < 300 ? 300 : Math.ceil((pXp + 50) / 100) * 100;
+      const pPrevXp = pXp < 50 ? 0 : pXp < 150 ? 50 : pXp < 300 ? 150 : pNextXp - 100;
+      const pXpPct = Math.min(100, Math.max(8, Math.round(((pXp - pPrevXp) / Math.max(1, pNextXp - pPrevXp)) * 100)));
       const r3 = (a) => Math.round(((a.rating_quality || 0) + (a.rating_punctuality || 0) + (a.rating_attitude || 0)) / 3);
+      const emptySlots = Math.max(0, 3 - d.length);
+      const quests = [
+        ["First Hop!", d.length >= 1, `${Math.min(d.length, 1)}/1 gig`, "🌱", "+10 XP"],
+        ["Pond Regular", d.length >= 5, `${Math.min(d.length, 5)}/5 gigs`, "🐸", "+50 XP"],
+        ["Pond Champion", d.length >= 10, `${Math.min(d.length, 10)}/10 gigs`, "🏆", "+100 XP"],
+        ["Trusted 5★", d.some((a) => r3(a) >= 5), "5-star employer review", "⭐", "+30 XP"],
+        ["Skill Explorer", (S.p?.skills || []).length >= 3, `${Math.min((S.p?.skills || []).length, 3)}/3 skills`, "🧰", "+20 XP"],
+        ["Learning Grad", certs.length >= 2, `${Math.min(certs.length, 2)}/2 micro-certs`, "🎓", "+100 XP"],
+        ["Pond Hop Pro", (pStats.best || 0) >= 250, `Best: ${pStats.best || 0}/250 pts`, "🕹️", "+Game XP"],
+        ["Public Ready", !!S.p?.share_passport, "Shareable CV link on", "🔗", "+Bonus"],
+      ];
+      const unlockedCnt = quests.filter((q) => q[1]).length;
       b =
+        `<div class="passport-hero">
+          <div class="passport-top">
+            <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+              ${gigi(d.length >= 1 ? "wink" : "happy", ageOf(S.p?.birthdate) >= 18 || S.p?.consent_status === "verified" ? "shield" : "cap", 76)}
+              <div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+                  <span class="passport-rank-pill">${pRank}</span>
+                  <span class="chip" style="margin:0;background:rgba(255,255,255,0.16);color:#FFF;border-color:rgba(255,255,255,0.3)">🛂 ${d.length} Stamp${d.length === 1 ? "" : "s"}</span>
+                </div>
+                <h2 style="margin:0;font-size:1.75rem">${esc(myName())} · Giglet Passport</h2>
+                <p style="margin:2px 0 0;opacity:0.9;font-size:0.88rem">${esc(S.p?.school || "South Cotabato Student")} ${S.p?.municipality ? "· " + esc(S.p.municipality) : ""}</p>
+              </div>
+            </div>
+            <button class="btn sm sun" onclick="printPassport()">🖨️ Print / Save PDF</button>
+          </div>
+          <div class="passport-xp-box">
+            <div class="passport-xp-head">
+              <span>⚡ ${pXp} Passport XP (${d.length * 10} Gigs + ${certs.length * 50} Learn + ${pStats.xp || 0} Pond Hop)</span>
+              <span>Next milestone: ${pNextXp} XP</span>
+            </div>
+            <div class="passport-xp-bar"><span class="passport-xp-fill" style="width:${pXpPct}%"></span></div>
+          </div>
+          <div class="passport-stats-row">
+            <div class="passport-mini-stat"><span>Trust Score</span><b>${trExp.score != null ? `${trExp.score}/100` : "New"}</b></div>
+            <div class="passport-mini-stat"><span>Verified Stamps</span><b>${d.length}</b></div>
+            <div class="passport-mini-stat"><span>Badges Unlocked</span><b>${unlockedCnt}/${quests.length}</b></div>
+            <div class="passport-mini-stat"><span>Pond Hop Best</span><b>${pStats.best || 0} pts</b></div>
+          </div>
+        </div>` +
         consentCard() +
         `<div class="card" style="margin-top:16px">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <h3 style="margin:0">🛂 Giglet Passport & Trust</h3>
-            <button class="btn sm alt" onclick="printPassport()">🖨️ Print / Save PDF</button>
+            <h3 style="margin:0">🛂 Verified Stamp Book (${d.length})</h3>
+            <span class="note">${esc(trExp.summary)}</span>
           </div>
-          <p class="note" style="margin-top:6px"><b>Trust Score:</b> ${trExp.score != null ? `${trExp.score}/100` : "Unlocks after 1 gig"} — ${esc(trExp.summary)}</p>
-          ${d
-            .map((a) => {
-              const g = gg(a.gig_id);
-              return g
-                ? `<div class="row"><div><b>✔ ${esc(g.t)}</b> at ${esc(en(g))}<div class="note">${esc(g.m)} · ${fmt(g.d)} · ${effHrs(g)} hrs · ₱${P(g)} · ${"⭐".repeat(r3(a))}<br>“${esc(a.feedback || "")}”</div></div><span class="chip v">Verified</span></div>`
-                : "";
-            })
-            .join("") || '<p class="note">Completed gigs get stamped here.</p>'}
+          <div class="stamp-grid">
+            ${d
+              .map((a) => {
+                const g = gg(a.gig_id);
+                return g
+                  ? `<div class="stamp-card">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px">
+                        <span class="stamp-seal">✔ Verified Stamp</span>
+                        <span class="stamp-stars">${"⭐".repeat(Math.max(1, r3(a)))}</span>
+                      </div>
+                      <b style="font-size:1rem;display:block">${esc(g.t)}</b>
+                      <div class="note" style="margin:3px 0 6px">${esc(en(g))} · 📍 ${esc(g.m)}</div>
+                      <div style="font-size:0.82rem;font-weight:800;color:var(--forest-deep)">${fmt(g.d)} · ${effHrs(g)} hrs · ₱${P(g)}</div>
+                      ${a.feedback ? `<p class="note" style="margin:6px 0 0;font-style:italic">“${esc(a.feedback)}”</p>` : ""}
+                    </div>`
+                  : "";
+              })
+              .join("")}
+            ${Array.from({ length: emptySlots }, (_, idx) => `<div class="stamp-slot-empty"><div style="font-size:1.5rem;opacity:0.7">🪷</div><b>Stamp Slot #${d.length + idx + 1}</b><div class="note">Complete a verified gig to ink this Passport stamp!</div></div>`).join("")}
+          </div>
+          ${!d.length ? `<p style="margin-top:12px"><button class="btn sm sun" onclick="go('gigs')">Find Your First Stamp →</button></p>` : ""}
         </div>
         <div class="card" style="margin-top:16px">
           <h3>🎓 Learning Micro-Certificates (${certs.length}/${COURSES.length})</h3>
-          ${certs.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div>` : '<p class="note">Complete quick quizzes in the Learning Corner to earn verified badges for your Passport.</p>'}
-          <p style="margin-top:10px"><button class="btn sm sun" onclick="go('learn')">Open Learning Corner</button></p>
+          ${certs.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div>` : '<p class="note">Complete quick quizzes in the Learning Corner to earn verified badges (+50 XP each) for your Passport.</p>'}
+          <p style="margin-top:10px"><button class="btn sm sun" onclick="go('learn')">Open Learning Corner</button> <button class="btn sm alt" onclick="go('play')">Play Pond Hop (+XP)</button></p>
         </div>
         <div class="card" style="margin-top:16px">
           <h3>📁 Gigler Portfolio & Bio</h3>
@@ -1386,12 +1601,18 @@ const views = {
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hideTown ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hideTown:this.checked});toast('Privacy updated')"> Hide home town on Passport preview</label>
           ${S.p?.share_passport ? `<input readonly value="${location.origin}/#passport-${S.user.id}" onclick="this.select()"><p><button class="btn sm sun" onclick="navigator.clipboard?.writeText('${location.origin}/#passport-${S.user.id}');toast('Link copied')">Copy link</button> <button class="btn sm alt" onclick="go('passport-${S.user.id}')">Preview public Passport</button></p>` : ""}
         </div>
-        <h3 style="margin-top:18px">Achievements</h3>
+        <h3 style="margin-top:18px">🏆 Passport Quests & Achievements (${unlockedCnt}/${quests.length})</h3>
         <div class="g4">
-          ${B.map(([i, n, k]) => `<div class="card" style="opacity:${d.length >= k ? 1 : 0.45}"><b style="font-size:2rem">${i}</b><h3>${n}</h3><p class="note">${d.length >= k ? "Unlocked" : d.length + "/" + k + " gigs"}</p></div>`).join("")}
-          <div class="card" style="opacity:${d.some((a) => r3(a) >= 5) ? 1 : 0.45}"><b style="font-size:2rem">🤝</b><h3>Trusted 5★</h3><p class="note">Earn a 5-star review</p></div>
-          <div class="card" style="opacity:${(S.p?.skills || []).length >= 3 ? 1 : 0.45}"><b style="font-size:2rem">🧰</b><h3>Skill Explorer</h3><p class="note">${(S.p?.skills || []).length >= 3 ? "Unlocked (3+ skills)" : "Add 3+ skills"}</p></div>
-          <div class="card" style="opacity:${certs.length >= 2 ? 1 : 0.45}"><b style="font-size:2rem">🎓</b><h3>Learning Grad</h3><p class="note">${certs.length >= 2 ? "Unlocked" : `${certs.length}/2 micro-certs`}</p></div>
+          ${quests
+            .map(
+              ([title, doneFlag, sub, ico, xpTag]) => `<div class="card ach-card ${doneFlag ? "unlocked" : "locked"}">
+                <span class="ach-xp-tag">${doneFlag ? "✔ Unlocked" : xpTag}</span>
+                <b style="font-size:2rem">${ico}</b>
+                <h3>${title}</h3>
+                <p class="note">${doneFlag ? "Unlocked! " : ""}${sub}</p>
+              </div>`
+            )
+            .join("")}
         </div>`;
     }
     if (t === "s") b = `<div class="grid">${S.saved.map(gg).filter(Boolean).map(card).join("") || `<div class="card" style="grid-column:1/-1;text-align:center">${gigi("happy", "", 72)}<p class="note">No saved gigs yet. Tap ☆ Save on any listing to bookmark it for later!</p><button class="btn sm sun" onclick="go('gigs')">Browse gigs</button></div>`}</div>`;
@@ -1661,64 +1882,88 @@ const views = {
     );
   },
 
+  play() {
+    LEARN_TAB = "game";
+    return views.learn();
+  },
+
   learn() {
     const certs = getCerts();
     const tips = getTips();
-    const xp = certs.length * 50;
+    const gameStats = getGameStats();
+    const courseXp = certs.length * 50;
     const maxXp = COURSES.length * 50;
-    const pct = maxXp ? Math.round((xp / maxXp) * 100) : 0;
+    const totalXp = courseXp + (gameStats.xp || 0);
+    const pct = maxXp ? Math.min(100, Math.round((courseXp / maxXp) * 100)) : 0;
     return `<section>
       <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
         ${gigi("happy", "cap", 84)}
         <div style="flex:1;min-width:220px">
-          <span class="chip sun">🎓 Micro-Certificates & Tips</span>
+          <span class="chip sun">🎓 Micro-Certificates, Pond Hop & Tips</span>
           <h1 style="font-size:2.1rem;margin:4px 0">Giglet Learning Corner</h1>
-          <p class="note" style="margin:0">Take 3-minute mini-lessons, pass a quick 2-question check, and earn verified badges for your Giglet Passport.</p>
+          <p class="note" style="margin:0">Take 3-minute mini-lessons, play <b>Pond Hop: Shift Rush</b> to stack bonus XP, and unlock badges for your Giglet Passport.</p>
           <div class="xp-strip">
-            <div class="xp-head"><span>⚡ ${xp} / ${maxXp} Learning XP</span><span>${certs.length}/${COURSES.length} badges unlocked</span></div>
+            <div class="xp-head"><span>⚡ ${totalXp} Total XP (${courseXp} Learn + ${gameStats.xp || 0} Game)</span><span>${certs.length}/${COURSES.length} badges unlocked</span></div>
             <div class="xp-bar"><i class="xp-fill" style="width:${Math.max(4, pct)}%"></i></div>
           </div>
-        </div>
-      </div>
-
-      <div class="grid" style="margin-top:18px">
-        ${COURSES.map((c) => {
-          const done = certs.includes(c.id);
-          return `<div class="card interactive-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-              <span class="chip">${c.icon} ${c.mins} min</span>
-              ${done ? `<span class="cert-badge">✔ ${esc(c.badge)}</span>` : '<span class="chip">+50 XP ready</span>'}
-            </div>
-            <h3 style="margin-top:8px">${esc(c.title)}</h3>
-            <p class="note">${esc(c.summary)}</p>
-            <ul style="padding-left:18px;font-size:0.9rem;margin:10px 0">${c.lessons.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>
-            <details>
-              <summary>${done ? "Retake quick check" : "Take 2-question quiz → Earn badge"}</summary>
-              <form onsubmit="subQuiz(event,'${c.id}')">
-                ${c.quiz.map((q, qi) => `<p style="font-weight:700;font-size:0.88rem;margin:10px 0 4px">${qi + 1}. ${esc(q.q)}</p>${q.opts.map((o, oi) => `<label class="quiz-opt" data-q="${qi}"><input type="radio" name="q${qi}" value="${oi}" required> <span>${esc(o)}</span></label>`).join("")}`).join("")}
-                <p><button class="btn sm sun">${done ? "Check answers" : "Unlock badge (+50 XP)"}</button></p>
-              </form>
-            </details>
-          </div>`;
-        }).join("")}
-      </div>
-
-      <div class="card" style="margin-top:24px">
-        <h3>💬 South Cotabato Gigler Tips & Stories</h3>
-        <p class="note">Real, practical advice shared by local Giglers to help everyone succeed safely.</p>
-        <div class="grid" style="margin-top:12px">
-          ${tips.map((t) => `<div class="card" style="box-shadow:none;background:var(--pale)"><span class="chip sun">${esc(t.tag)}</span><p style="margin:6px 0">${esc(t.body)}</p><div class="note"><b>${esc(t.author)}</b> · ${esc(t.date)}</div></div>`).join("")}
-        </div>
-        <form onsubmit="postTip(event)" style="margin-top:16px">
-          <h4>Share a quick tip for fellow Giglers</h4>
-          <div class="filter-grid" style="margin-bottom:8px">
-            <input name="author" placeholder="Your name & town (e.g. Carlo · Tupi)" maxlength="60" value="${S.p ? esc(`${myName().split(" ")[0]} · ${S.p.municipality || "South Cotabato"}`) : ""}" required>
-            <select name="tag"><option>Booth Gig</option><option>First Gig</option><option>Safety</option><option>Study & Balance</option><option>Customer Care</option></select>
+          <div class="learn-seg" role="tablist" aria-label="Learning Corner views">
+            <button type="button" role="tab" aria-selected="${LEARN_TAB === "courses"}" class="${LEARN_TAB === "courses" ? "on" : ""}" onclick="setLearnTab('courses')">🎓 Courses (${COURSES.length})</button>
+            <button type="button" role="tab" aria-selected="${LEARN_TAB === "game"}" class="${LEARN_TAB === "game" ? "on" : ""}" onclick="setLearnTab('game')">🐸 Pond Hop Game</button>
+            <button type="button" role="tab" aria-selected="${LEARN_TAB === "tips"}" class="${LEARN_TAB === "tips" ? "on" : ""}" onclick="setLearnTab('tips')">💬 Gigler Tips (${tips.length})</button>
           </div>
-          <textarea name="body" maxlength="240" required placeholder="What helped you do great on a one-day gig?"></textarea>
-          <p><button class="btn sm sun">Post tip</button></p>
-        </form>
+        </div>
       </div>
+
+      ${
+        LEARN_TAB === "game"
+          ? `<div id="pond-game-root"></div>`
+          : LEARN_TAB === "tips"
+            ? `<div class="card" style="margin-top:18px">
+                <h3>💬 South Cotabato Gigler Tips & Stories</h3>
+                <p class="note">Real, practical advice shared by local Giglers to help everyone succeed safely.</p>
+                <div class="grid" style="margin-top:12px">
+                  ${tips.map((t) => `<div class="card" style="box-shadow:none;background:var(--pale)"><span class="chip sun">${esc(t.tag)}</span><p style="margin:6px 0">${esc(t.body)}</p><div class="note"><b>${esc(t.author)}</b> · ${esc(t.date)}</div></div>`).join("")}
+                </div>
+                <form onsubmit="postTip(event)" style="margin-top:16px">
+                  <h4>Share a quick tip for fellow Giglers</h4>
+                  <div class="filter-grid" style="margin-bottom:8px">
+                    <input name="author" placeholder="Your name & town (e.g. Carlo · Tupi)" maxlength="60" value="${S.p ? esc(`${myName().split(" ")[0]} · ${S.p.municipality || "South Cotabato"}`) : ""}" required>
+                    <select name="tag"><option>Booth Gig</option><option>First Gig</option><option>Safety</option><option>Study & Balance</option><option>Customer Care</option></select>
+                  </div>
+                  <textarea name="body" maxlength="240" required placeholder="What helped you do great on a one-day gig?"></textarea>
+                  <p><button class="btn sm sun">Post tip</button></p>
+                </form>
+              </div>`
+            : `<div class="grid" style="margin-top:18px">
+                ${COURSES.map((c) => {
+                  const done = certs.includes(c.id);
+                  return `<div class="card interactive-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                      <span class="chip">${c.icon} ${c.mins} min</span>
+                      ${done ? `<span class="cert-badge">✔ ${esc(c.badge)}</span>` : '<span class="chip">+50 XP ready</span>'}
+                    </div>
+                    <h3 style="margin-top:8px">${esc(c.title)}</h3>
+                    <p class="note">${esc(c.summary)}</p>
+                    <ul style="padding-left:18px;font-size:0.9rem;margin:10px 0">${c.lessons.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>
+                    <details>
+                      <summary>${done ? "Retake quick check" : "Take 2-question quiz → Earn badge"}</summary>
+                      <form onsubmit="subQuiz(event,'${c.id}')">
+                        ${c.quiz.map((q, qi) => `<p style="font-weight:700;font-size:0.88rem;margin:10px 0 4px">${qi + 1}. ${esc(q.q)}</p>${q.opts.map((o, oi) => `<label class="quiz-opt" data-q="${qi}"><input type="radio" name="q${qi}" value="${oi}" required> <span>${esc(o)}</span></label>`).join("")}`).join("")}
+                        <p><button class="btn sm sun">${done ? "Check answers" : "Unlock badge (+50 XP)"}</button></p>
+                      </form>
+                    </details>
+                  </div>`;
+                }).join("")}
+              </div>
+
+              <div class="card" style="margin-top:20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                <div>
+                  <h3 style="margin:0 0 4px">🐸 Need a study break? Play Pond Hop: Shift Rush!</h3>
+                  <p class="note" style="margin:0">Catch pay coins & water lilies, dodge storm hazards, and earn bonus XP saved to your account.</p>
+                </div>
+                <button type="button" class="btn sun" onclick="setLearnTab('game')">Play Now →</button>
+              </div>`
+      }
     </section>`;
   },
 };
@@ -1812,7 +2057,7 @@ function auth(su) {
         <button type="submit" class="btn sun auth-submit">${esc(su ? tx.signUpBtn : "Sign in")}</button>
       </form>
       <div class="auth-or"><span>Other options</span></div>
-      <button type="button" class="btn auth-oauth" onclick="oauthSignIn('google')">
+      <button type="button" class="btn auth-oauth" onclick="oauthSignIn('google',${su})">
         <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
           <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"/>
           <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24z"/>
@@ -1947,19 +2192,97 @@ async function sendReset(e) {
   }
 }
 
-async function oauthSignIn(provider) {
+function cleanRedirectUrl() {
+  return `${location.origin}/`;
+}
+
+function copyTxt(txt, msg = "Copied!") {
+  navigator.clipboard?.writeText(txt).then(
+    () => toast(msg),
+    () => toast("Copy manually: " + txt)
+  );
+}
+
+function googleOAuthHelpModal() {
+  const cbUrl = `${SB_URL}/auth/v1/callback`;
+  const curOrig = location.origin;
+  modal(`<h2>🔑 Connect Google Sign-In (1-minute setup)</h2>
+    <p class="note">Google Sign-In uses your Supabase project's Google provider, which isn't turned on yet.</p>
+    <div style="text-align:left;font-size:0.9rem;line-height:1.55">
+      <p><b>1. In Google Cloud Console → APIs & Services → Credentials → Create OAuth Client ID (Web application):</b><br>
+      Authorized redirect URI:<br>
+      <code style="display:inline-block;padding:4px 8px;background:var(--pale);border-radius:8px;word-break:break-all">${esc(cbUrl)}</code>
+      <button type="button" class="btn sm alt" onclick="copyTxt('${esc(cbUrl)}','Callback URL copied!')">Copy</button></p>
+      <p><b>2. In Supabase Dashboard → Authentication → Providers → Google:</b><br>
+      Toggle <b>Enable Sign in with Google</b> ON and paste your Google <b>Client ID</b> + <b>Client Secret</b>.</p>
+      <p><b>3. In Supabase → Authentication → URL Configuration → Redirect URLs:</b><br>
+      Add <code>${esc(curOrig)}/**</code> and <code>https://giglet.site/**</code>
+      <button type="button" class="btn sm alt" onclick="copyTxt('${esc(curOrig)}/**','Redirect URL copied!')">Copy</button></p>
+    </div>
+    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+      <button type="button" class="btn sun" onclick="retestGoogle()">Check Connection & Sign In</button>
+      <button type="button" class="btn alt" onclick="closeM()">Use Email Instead</button>
+    </p>`);
+}
+
+async function retestGoogle() {
+  closeM();
+  await oauthSignIn("google", route() === "signup");
+}
+
+async function oauthSignIn(provider, isSignup = false) {
+  const selectedRole = document.querySelector('#app form select[name="role"]')?.value || "student";
   try {
-    const { error } = await sb.auth.signInWithOAuth({
+    localStorage.setItem("g_oauth_intent", JSON.stringify({ mode: isSignup ? "signup" : "login", role: selectedRole }));
+  } catch {}
+
+  try {
+    // Pre-check Supabase external providers so we give an instant, actionable guide if Google isn't toggled ON yet
+    if (provider === "google") {
+      try {
+        const sr = await fetch(`${SB_URL}/auth/v1/settings`, { headers: { apikey: SB_KEY } });
+        if (sr.ok) {
+          const st = await sr.json();
+          if (st?.external && st.external.google === false) {
+            googleOAuthHelpModal();
+            return;
+          }
+        }
+      } catch {}
+    }
+
+    const { data, error } = await sb.auth.signInWithOAuth({
       provider,
-      options: { redirectTo: location.origin },
+      options: {
+        redirectTo: cleanRedirectUrl(),
+        skipBrowserRedirect: true,
+        queryParams: { access_type: "offline", prompt: "select_account" },
+      },
     });
     if (error) throw error;
+    if (!data?.url) throw Error("Could not generate Google sign-in URL.");
+
+    // Google blocks iframes (X-Frame-Options: DENY). Top-level windows redirect immediately; iframes break out cleanly.
+    if (window.self === window.top) {
+      window.location.assign(data.url);
+      return;
+    }
+    try {
+      window.top.location.href = data.url;
+      return;
+    } catch {}
+    modal(`<h2>Continue with Google</h2>
+      <p class="note">For security, Google Sign-In opens in a full browser tab outside this preview frame. Click below to finish signing ${isSignup ? "up" : "in"}!</p>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+        <a class="btn sun" href="${esc(data.url)}" target="_blank" rel="noopener noreferrer" onclick="closeM()">Continue with Google →</a>
+        <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
+      </p>`);
   } catch (er) {
-    toast(
-      /provider is not enabled/i.test(er?.message || "")
-        ? "Google sign-in isn't enabled in Supabase yet. Turn on Google under Authentication → Providers, or continue with email."
-        : er?.message || "Could not start Google sign-in."
-    );
+    if (/provider is not enabled/i.test(er?.message || "")) {
+      googleOAuthHelpModal();
+    } else {
+      toast(er?.message || "Could not start Google sign-in.");
+    }
   }
 }
 
@@ -2789,15 +3112,46 @@ async function openN(id) {
   }
 }
 
-/* ---------- Gigi Smart Chatbox (Actionable Mini Gig Cards, Nav Chips, Clear Chat) ---------- */
-function say(x, me = false, matchedGigs = [], actions = []) {
+/* ---------- Gigi Smart Chatbox (AI On Badge, Expandable Drawer, Live Moods & Reactions) ---------- */
+function inferGigiMood(txt = "") {
+  const t = String(txt).toLowerCase();
+  if (/sorry|stress|tough|breather|careful|under 15|cannot register|nervous|scam|never pay/.test(t)) return "sad";
+  if (/congrat|unlocked|xp|stamp|100%|take-home|verified|got this|cheering|great/.test(t)) return "wink";
+  if (/₱|\!|alert|important|tip|note:/.test(t)) return "wow";
+  return "happy";
+}
+
+function setGigiHeadMood(mood = "happy", pop = false) {
+  const el = $("#gigi-head-ava");
+  if (!el) return;
+  el.innerHTML = gigi(mood, "", 26);
+  if (pop) {
+    el.classList.remove("pop");
+    void el.offsetWidth;
+    el.classList.add("pop");
+    setTimeout(() => el.classList.remove("pop"), 320);
+  }
+}
+
+function say(x, me = false, matchedGigs = [], actions = [], mood = "") {
+  const gm = $("#gm");
+  if (!gm) return;
   const wrap = document.createElement("div");
   wrap.className = "b" + (me ? " me" : "");
   const p = document.createElement("div");
   p.textContent = x;
   wrap.append(p);
 
-  if (!me && matchedGigs.length) {
+  if (me) {
+    gm.append(wrap);
+    gm.scrollTop = gm.scrollHeight;
+    return;
+  }
+
+  const botMood = mood || inferGigiMood(x);
+  setGigiHeadMood(botMood, true);
+
+  if (matchedGigs.length) {
     matchedGigs.forEach((g) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -2811,7 +3165,7 @@ function say(x, me = false, matchedGigs = [], actions = []) {
     });
   }
 
-  if (!me && actions.length) {
+  if (actions.length) {
     const row = document.createElement("div");
     actions.forEach((actItem) => {
       const nb = document.createElement("button");
@@ -2827,11 +3181,55 @@ function say(x, me = false, matchedGigs = [], actions = []) {
     wrap.append(row);
   }
 
-  const gm = $("#gm");
-  if (gm) {
-    gm.append(wrap);
-    gm.scrollTop = gm.scrollHeight;
-  }
+  const rowOuter = document.createElement("div");
+  rowOuter.className = "b-row";
+  const ava = document.createElement("span");
+  ava.className = "gigi-react-ava bounce";
+  ava.setAttribute("aria-hidden", "true");
+  ava.innerHTML = gigi(botMood, "", 28);
+
+  const reactBar = document.createElement("div");
+  reactBar.className = "gigi-reactions";
+  const reactNote = document.createElement("div");
+  reactNote.className = "gigi-react-note";
+  reactNote.style.display = "none";
+
+  [
+    ["❤️", "Helpful", "Gigi is glad that helped! 💚", "wink"],
+    ["🐸", "Ribbit!", "Ribbit back at you! 🐸✨", "wink"],
+    ["⚡", "Got it!", "Ready when you are! ⚡", "happy"],
+    ["🙌", "Thanks", "Cheering for your next gig! 🎉", "wow"],
+  ].forEach(([emo, lbl, replyMsg, nextMood]) => {
+    const rb = document.createElement("button");
+    rb.type = "button";
+    rb.className = "gigi-react-btn";
+    rb.innerHTML = `<span>${emo}</span><span>${lbl}</span>`;
+    rb.onclick = () => {
+      const wasOn = rb.classList.contains("on");
+      reactBar.querySelectorAll(".gigi-react-btn").forEach((b) => b.classList.remove("on"));
+      if (wasOn) {
+        reactNote.style.display = "none";
+        ava.innerHTML = gigi(botMood, "", 28);
+        setGigiHeadMood(botMood, false);
+        return;
+      }
+      rb.classList.add("on");
+      ava.innerHTML = gigi(nextMood, "", 28);
+      ava.classList.remove("bounce");
+      void ava.offsetWidth;
+      ava.classList.add("bounce");
+      setGigiHeadMood(nextMood, true);
+      reactNote.textContent = replyMsg;
+      reactNote.style.display = "block";
+      if (lbl === "Ribbit!" || lbl === "Thanks") confetti(18);
+    };
+    reactBar.append(rb);
+  });
+
+  wrap.append(reactBar, reactNote);
+  rowOuter.append(ava, wrap);
+  gm.append(rowOuter);
+  gm.scrollTop = gm.scrollHeight;
 }
 
 const KB = [
@@ -3004,13 +3402,17 @@ async function checkGigiAI() {
     AIST = false;
   }
   const statusEl = $("#gigi-status");
-  if (statusEl) statusEl.textContent = AIST ? "Cloudflare AI" : T().chat.gigiAI;
+  if (statusEl) {
+    statusEl.textContent = AIST ? "AI On" : "Smart Guide";
+    statusEl.className = AIST ? "ai-on-badge" : "ai-on-badge smart";
+  }
   return AIST;
 }
 
 async function gask(q) {
   if (!q) return;
   say(q, true);
+  setGigiHeadMood("wow", true);
   const hasAI = await checkGigiAI();
   if (hasAI) {
     const ty = document.createElement("div");
@@ -3031,14 +3433,17 @@ function initGigiWidget() {
   const cb = $("#cb");
   const chatBox = $("#chat");
   const closeBtn = $("#chat-close");
+  const expandBtn = $("#chat-expand");
   const clearBtn = $("#chat-clear");
   const gf = $("#gf");
   if (!cb || !chatBox || !gf) return;
 
+  setGigiHeadMood("happy", false);
+
   const seedChat = () => {
     if ($("#gm")) $("#gm").innerHTML = "";
     HIST = [];
-    say(T().chat.gigiHi);
+    say(T().chat.gigiHi, false, [], [], "happy");
     $("#gc").innerHTML = ["Match gigs for me", "4 hrs at 90", "Stressed with school", "How do I get paid?"]
       .map((x) => `<button type="button">${x}</button>`)
       .join("");
@@ -3058,6 +3463,18 @@ function initGigiWidget() {
     }
   };
 
+  if (expandBtn) {
+    expandBtn.onclick = () => {
+      const exp = chatBox.classList.toggle("expanded");
+      expandBtn.textContent = exp ? "⤡" : "⤢";
+      expandBtn.title = exp ? "Shrink chat" : "Expand chat";
+      expandBtn.setAttribute("aria-label", exp ? "Shrink Gigi chat" : "Expand Gigi chat");
+      expandBtn.setAttribute("aria-expanded", String(exp));
+      if ($("#gm")) $("#gm").scrollTop = $("#gm").scrollHeight;
+      $("#gi")?.focus();
+    };
+  }
+
   if (clearBtn) {
     clearBtn.onclick = () => {
       seedChat();
@@ -3066,7 +3483,15 @@ function initGigiWidget() {
   }
 
   if (closeBtn) {
-    closeBtn.onclick = () => chatBox.classList.remove("open");
+    closeBtn.onclick = () => {
+      chatBox.classList.remove("open");
+      chatBox.classList.remove("expanded");
+      if (expandBtn) {
+        expandBtn.textContent = "⤢";
+        expandBtn.title = "Expand chat";
+        expandBtn.setAttribute("aria-expanded", "false");
+      }
+    };
   }
 
   gf.onsubmit = (e) => {
@@ -3269,7 +3694,7 @@ async function fin(id) {
     endorsed: [...document.querySelectorAll(".en:checked")].map((x) => x.value),
   };
   closeM();
-  if (await act(sb.from("applications").update(o).eq("id", id), "Passport stamped! Kroakser to your goal! 🐸")) confetti();
+  if (await act(sb.from("applications").update(o).eq("id", id), "Passport stamped! Another milestone unlocked! 🐸")) confetti();
 }
 
 function rateEmp(id) {
@@ -3406,7 +3831,11 @@ async function svP(e) {
 function setupModal() {
   const p = S.p || {};
   const tx = T().auth;
-  const r = role() === "employer" ? "employer" : "student";
+  let intentRole = null;
+  try { intentRole = JSON.parse(localStorage.getItem("g_oauth_intent") || "{}")?.role; } catch {}
+  const r = (!p.municipality && (intentRole === "employer" || intentRole === "student"))
+    ? intentRole
+    : (role() === "employer" ? "employer" : "student");
   const currentYear = new Date().getFullYear();
   const years = [];
   for (let y = currentYear - 10; y >= 1960; y--) years.push(y);
@@ -3511,6 +3940,7 @@ async function saveSetup(e) {
           : res.error.message
       );
     }
+    try { localStorage.removeItem("g_oauth_intent"); } catch {}
     closeM();
     await load();
     toast("Profile setup complete! 🐸");
@@ -3776,13 +4206,49 @@ async function passPub(id) {
   const metaParts = [prv.hideSchool ? "" : p?.school, prv.hideTown ? "" : p?.municipality].filter(Boolean).map(esc).join(" · ");
   const validLinks = (port.links || []).map(safeUrl).filter(Boolean);
 
+  const pubRank = !p ? "" : p.done < 1 ? "Tadpole 🌱" : p.done < 5 ? "Tree Frog 🐸" : p.done < 10 ? "Rising Hopper ⭐" : "Pond Champion 🏆";
   $("#app").innerHTML = p
-    ? `<section><div class="band"><span class="chip sun">🛂 Giglet Passport</span><h1 style="font-size:2.3rem">${esc(p.full_name)}</h1>${metaParts ? `<p>${metaParts}</p>` : ""}${port.bio ? `<p style="margin-top:6px">${esc(port.bio)}</p>` : ""}${validLinks.length ? `<p style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">${validLinks.map((u, i) => `<a class="btn sm alt" href="${esc(u)}" target="_blank" rel="noopener noreferrer">🔗 Portfolio ${i + 1}</a>`).join("")}</p>` : ""}</div>
-       <div class="g4" style="margin-top:18px"><div class="card stat">Completed gigs<b>${p.done}</b></div></div>
-       <div class="card"><h3>Skills</h3>${(p.skills || []).map((s) => `<span class="sk">${esc(s)}</span>`).join("") || "—"}</div>
-       ${certs.length ? `<div class="card" style="margin-top:16px"><h3>🎓 Learning Micro-Certificates</h3><div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div></div>` : ""}
-       <div class="card" style="margin-top:16px"><h3>Verified work history</h3>${(p.stamps || []).map((s) => `<div class="row"><div><b>✔ ${esc(s.title)}</b> at ${esc(s.employer)}<div class="note">${esc(s.town)} · ${esc(s.date)} · ${s.hours} hrs · ${"⭐".repeat(s.rating || 0)}<br>“${esc(s.feedback || "")}”</div></div><span class="chip v">Verified</span></div>`).join("") || '<p class="note">No completed gigs yet.</p>'}</div>
-       <p class="note" style="margin-top:12px">Verified by Giglet. Work records come from employers and cannot be edited by the Gigler.</p></section>`
+    ? `<section>
+        <div class="passport-hero">
+          <div class="passport-top">
+            <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+              ${gigi(p.done >= 1 ? "wink" : "happy", "cap", 72)}
+              <div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+                  <span class="passport-rank-pill">${pubRank}</span>
+                  <span class="chip" style="margin:0;background:rgba(255,255,255,0.16);color:#FFF;border-color:rgba(255,255,255,0.3)">🛂 ${p.done} Verified Stamp${p.done === 1 ? "" : "s"}</span>
+                </div>
+                <h1 style="font-size:2.2rem;margin:0;color:#FFF">${esc(p.full_name)}</h1>
+                ${metaParts ? `<p style="margin:2px 0 0;opacity:0.9">${metaParts}</p>` : ""}
+              </div>
+            </div>
+          </div>
+          ${port.bio ? `<p style="margin:10px 0 0;opacity:0.95">${esc(port.bio)}</p>` : ""}
+          ${validLinks.length ? `<p style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">${validLinks.map((u, i) => `<a class="btn sm alt" href="${esc(u)}" target="_blank" rel="noopener noreferrer">🔗 Portfolio ${i + 1}</a>`).join("")}</p>` : ""}
+        </div>
+        <div class="card" style="margin-top:16px"><h3>🧰 Endorsed Skills</h3>${(p.skills || []).map((s) => `<span class="sk">${esc(s)}</span>`).join("") || "—"}</div>
+        ${certs.length ? `<div class="card" style="margin-top:16px"><h3>🎓 Learning Micro-Certificates</h3><div style="display:flex;gap:8px;flex-wrap:wrap">${certs.map((cid) => { const c = COURSES.find((x) => x.id === cid); return c ? `<span class="cert-badge">${c.icon} ${esc(c.badge)}</span>` : ""; }).join("")}</div></div>` : ""}
+        <div class="card" style="margin-top:16px">
+          <h3>🛂 Verified Passport Stamps (${(p.stamps || []).length})</h3>
+          <div class="stamp-grid">
+            ${(p.stamps || [])
+              .map(
+                (s) => `<div class="stamp-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px">
+                    <span class="stamp-seal">✔ Verified Stamp</span>
+                    <span class="stamp-stars">${"⭐".repeat(Math.max(1, s.rating || 0))}</span>
+                  </div>
+                  <b style="font-size:1rem;display:block">${esc(s.title)}</b>
+                  <div class="note" style="margin:3px 0 6px">${esc(s.employer)} · 📍 ${esc(s.town)}</div>
+                  <div style="font-size:0.82rem;font-weight:800;color:var(--forest-deep)">${esc(s.date)} · ${s.hours} hrs</div>
+                  ${s.feedback ? `<p class="note" style="margin:6px 0 0;font-style:italic">“${esc(s.feedback)}”</p>` : ""}
+                </div>`
+              )
+              .join("") || '<p class="note">No completed gigs yet.</p>'}
+          </div>
+        </div>
+        <p class="note" style="margin-top:12px">Verified by Giglet. Work records come from employers and cannot be edited by the Gigler.</p>
+      </section>`
     : '<section class="card"><h2>Passport not found</h2><p>This link may be private or incorrect.</p></section>';
 }
 
@@ -4073,10 +4539,47 @@ function updateHeroTicker() {
   </button>`;
 }
 
+function setLearnTab(tab) {
+  LEARN_TAB = tab || "courses";
+  if (route() !== "learn" && route() !== "play") {
+    go("learn");
+  } else {
+    render();
+  }
+}
+
 function afterRender(r) {
   if (HERO_TICKER) {
     clearInterval(HERO_TICKER);
     HERO_TICKER = null;
+  }
+  if (r !== "learn" && r !== "play") {
+    destroyPondGame();
+  }
+  if ((r === "learn" || r === "play") && LEARN_TAB === "game") {
+    const host = $("#pond-game-root");
+    if (host) {
+      const stats = getGameStats();
+      mountPondGame(host, {
+        stats,
+        onSaveStats: (next) => saveGameStats(next),
+        onDone: (res) => {
+          if (res?.isNewBest) {
+            confetti(55);
+            toast(`New Pond Hop record: ${res.score}! (+${res.xpEarned} XP) 🏆`);
+          } else if (res?.xpEarned) {
+            toast(`Pond Hop complete! +${res.xpEarned} XP backed up 🐸`);
+          }
+          const xpHead = document.querySelector(".xp-head span");
+          if (xpHead) {
+            const totalXp = getCerts().length * 50 + (getGameStats().xp || 0);
+            xpHead.textContent = `⚡ ${totalXp} Total XP (${getCerts().length * 50} Learn + ${getGameStats().xp || 0} Game)`;
+          }
+        },
+      });
+    }
+  } else {
+    destroyPondGame();
   }
   if (r === "inbox") {
     THF = "";
@@ -4138,7 +4641,7 @@ Object.assign(window, {
   postGig, empModeSw, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
-  ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl,
+  ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, syncNow, downloadBackup, copyTxt, retestGoogle,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
   calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, ageInfo, ageMsg,
   syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset,
@@ -4201,11 +4704,31 @@ async function boot() {
   // Render loading skeleton immediately while Supabase resolves session + data
   render();
 
+  // Surface any OAuth error returned in URL query/hash and clean OAuth tokens once parsed
+  const urlParams = new URLSearchParams(location.search);
+  const hashParams = new URLSearchParams(location.hash.startsWith("#") ? location.hash.slice(1) : "");
+  const oauthErr = urlParams.get("error_description") || hashParams.get("error_description");
+  if (oauthErr) {
+    setTimeout(() => toast(oauthErr), 400);
+  }
+
   const { data: sessionData } = await sb.auth.getSession();
   S.user = sessionData?.session?.user || null;
 
+  if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=")) {
+    try { history.replaceState(null, "", `${location.pathname}${route() === "home" ? "" : "#" + route()}`); } catch {}
+  }
+
+  const wasGamePlaying = () => {
+    const ov = document.querySelector("#pond-game-root #pg-overlay");
+    return !!(ov && ov.style.display === "none");
+  };
+
   await load();
-  render();
+  if (!wasGamePlaying()) render();
+  if (S.user && needsSetup()) {
+    setTimeout(() => { if (!$("#mod")) setupModal(); }, 250);
+  }
 
   sb.auth.onAuthStateChange((ev, ses) => {
     setTimeout(async () => {
@@ -4219,7 +4742,7 @@ async function boot() {
       if (ev === "INITIAL_SESSION" || ev === "TOKEN_REFRESHED" || (ev === "SIGNED_IN" && !changed && S.ready)) {
         if (nu && !S.p) {
           await load();
-          render();
+          if (!wasGamePlaying()) render();
         }
         return;
       }
@@ -4231,18 +4754,23 @@ async function boot() {
       } else if (ev === "SIGNED_OUT") {
         go("home");
         render();
-      } else {
+      } else if (!wasGamePlaying()) {
         render();
+      }
+      if (ev === "SIGNED_IN" && nu && needsSetup() && !$("#mod")) {
+        setTimeout(() => { if (!$("#mod") && needsSetup()) setupModal(); }, 200);
       }
     }, 0);
   });
 
   addEventListener("hashchange", async () => {
+    const alreadyReady = S.ready;
     render();
     scrollTopSmooth();
     if (S.user || route() !== "home") {
       await load();
-      if (!$("#mod") && !dirty()) render();
+      const onGame = route() === "play" || (route() === "learn" && LEARN_TAB === "game");
+      if (!$("#mod") && !dirty() && !(alreadyReady && onGame) && !wasGamePlaying()) render();
     }
   });
 }
