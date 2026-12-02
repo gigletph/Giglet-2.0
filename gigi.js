@@ -1,0 +1,150 @@
+// Cloudflare Pages Function: /api/gigi
+// POST = chat with Gigi (Cloudflare Workers AI via `env.AI` binding OR CF_ACCOUNT_ID + CF_API_TOKEN REST API).
+// GET = health check (`hasAI: true` when either binding or REST credentials exist). GET ?test=1 = tests models.
+const MODELS = [
+  "@cf/meta/llama-3.1-8b-instruct-fast",
+  "@cf/meta/llama-3.2-3b-instruct",
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  "@cf/google/gemma-3-12b-it",
+  "@cf/mistralai/mistral-small-3.1-24b-instruct",
+];
+
+const pick = (o) => {
+  if (typeof o === "string") return o;
+  if (!o) return "";
+  return (
+    o.response ||
+    o.choices?.[0]?.message?.content ||
+    o.result?.response ||
+    o.result?.choices?.[0]?.message?.content ||
+    ""
+  );
+};
+
+let good = null;
+
+async function runCloudflareAI(env, messages) {
+  const order = good ? [good, ...MODELS.filter((m) => m !== good)] : MODELS;
+  let lastErr = "";
+
+  // 1. Primary path: Native Cloudflare Workers AI Binding (`env.AI`)
+  if (env.AI && typeof env.AI.run === "function") {
+    for (const m of order) {
+      try {
+        const out = await env.AI.run(m, { messages, max_tokens: 240, temperature: 0.65 });
+        const t = String(pick(out)).trim();
+        if (t) {
+          good = m;
+          return { text: t, model: m, via: "binding" };
+        }
+      } catch (e) {
+        lastErr = `${m}: ${e?.message || e}`;
+      }
+    }
+  }
+
+  // 2. Fallback path: Cloudflare Workers AI REST API (`CF_ACCOUNT_ID` + `CF_API_TOKEN`)
+  if (env.CF_ACCOUNT_ID && env.CF_API_TOKEN) {
+    for (const m of order) {
+      try {
+        const res = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CF_ACCOUNT_ID)}/ai/run/${m}`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${env.CF_API_TOKEN}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ messages, max_tokens: 240, temperature: 0.65 }),
+          }
+        );
+        if (!res.ok) {
+          lastErr = `${m} REST ${res.status}`;
+          continue;
+        }
+        const out = await res.json();
+        const t = String(pick(out)).trim();
+        if (t) {
+          good = m;
+          return { text: t, model: m, via: "rest" };
+        }
+      } catch (e) {
+        lastErr = `${m} REST: ${e?.message || e}`;
+      }
+    }
+  }
+
+  return { text: "", err: lastErr || "No AI binding or credentials configured" };
+}
+
+export function buildGigiSystemPrompt(b = {}) {
+  const role = String(b.role || "visitor").slice(0, 20);
+  const town = String(b.town || "").slice(0, 60);
+  const skills = Array.isArray(b.skills) ? b.skills.slice(0, 8).map((s) => String(s).slice(0, 30)).join(", ") : "";
+  const done = Number(b.done) || 0;
+  const gigs = Array.isArray(b.gigs) ? b.gigs.slice(0, 8).map((g) => String(g).slice(0, 120)).join("; ") : "";
+  const lang = String(b.lang || "en").slice(0, 5);
+
+  return `You are Gigi, the friendly frog assistant of Giglet — a student ("Gigler") one-day gig marketplace in South Cotabato, Philippines.
+Style:
+- Respond warmly, personally, and empathetically to whatever the user shares (greetings, mood, school stress, schedules, questions, or personal notes). Acknowledge their personal message directly first before offering relevant Giglet tips or gigs!
+- Keep replies concise (under 75 words), encouraging, and natural in the language the user writes in (English, Filipino/Tagalog, Bisaya/Cebuano, or Hiligaynon/Ilonggo). UI language hint: ${lang}.
+- Save frog puns for celebrating milestones or completed work rather than every message.
+
+Strict Truth & Safety Rules:
+- Only cite gigs listed below under "Live gigs". Never invent fake gigs, fake pay rates, or fake employers.
+- Platform rules: Employers pay ₱20 per completed gig; Giglers keep 100% of pay (₱65+/hr minimum). Under 15 cannot join. Ages 15–17 require verified guardian consent, light daytime work only, max 8 hours/day, and no online/night/hazardous work. 18+ can take physical or online gigs. Direct pay via Cash/GCash/Maya/Bank. Keep chats in-app; never share personal IDs or phone numbers early.
+- Features: Giglet Passport, badges (Tadpole → Tree Frog → Pond Champion), Trust Score, 4-digit gig-day check-in code, "I Arrived Safely" ping, Calendar availability, Pond Map, and Learning Corner micro-certificates.
+- Give no legal/medical/tax advice (direct legal/wage queries to DOLE or BIR).
+
+User profile: role=${role}${town ? `, home town=${town}` : ""}${skills ? `, skills=[${skills}]` : ""}${done ? `, completed gigs=${done}` : ""}.
+Live gigs: ${gigs || "None listed right now — encourage them to check Find Gigs or Pond Map."}`;
+}
+
+export async function onRequestGet({ request, env }) {
+  const hasRest = !!(env.CF_ACCOUNT_ID && env.CF_API_TOKEN);
+  const hasAI = !!env.AI || hasRest;
+  const u = new URL(request.url);
+  if (u.searchParams.get("test") && env.AI) {
+    const results = [];
+    for (const m of MODELS) {
+      try {
+        const o = await env.AI.run(m, { messages: [{ role: "user", content: "Say hi" }], max_tokens: 12 });
+        results.push({ model: m, ok: !!pick(o) });
+      } catch (e) {
+        results.push({ model: m, ok: false, err: String(e?.message || e).slice(0, 120) });
+      }
+    }
+    return Response.json({ hasAI, via: env.AI ? "binding" : "rest", results });
+  }
+  return Response.json({ ok: true, hasAI, via: env.AI ? "binding" : hasRest ? "rest" : "none" });
+}
+
+export async function onRequestPost({ request, env }) {
+  const hasRest = !!(env.CF_ACCOUNT_ID && env.CF_API_TOKEN);
+  if (!env.AI && !hasRest) {
+    return Response.json({ text: "", err: "no AI binding" }, { status: 503 });
+  }
+  let b;
+  try {
+    b = await request.json();
+  } catch {
+    return Response.json({ text: "" }, { status: 400 });
+  }
+  const msgs = (Array.isArray(b.messages) ? b.messages : [])
+    .slice(-8)
+    .map((m) => ({
+      role: m?.role === "assistant" ? "assistant" : "user",
+      content: String(m?.content || "").trim().slice(0, 600),
+    }))
+    .filter((m) => m.content);
+
+  if (!msgs.length || msgs[msgs.length - 1].role !== "user") {
+    return Response.json({ text: "" }, { status: 400 });
+  }
+
+  const system = buildGigiSystemPrompt(b);
+  const r = await runCloudflareAI(env, [{ role: "system", content: system }, ...msgs]);
+  if (!r.text) return Response.json({ text: "", err: r.err }, { status: 502 });
+  return Response.json({ text: r.text, model: r.model });
+}

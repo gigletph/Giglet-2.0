@@ -1,0 +1,145 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  parseTimeToken,
+  parseHoursFromText,
+  computeEffectiveHours,
+  calculatePay,
+  ageOf,
+  assembleBirthdate,
+  isValidPHPhone,
+  trustScore,
+  explainTrustScore,
+  distanceBetweenTowns,
+  hasScheduleConflict,
+  scoreSmartMatch,
+  formatRating,
+  generateCheckInCode,
+  matchGigiGigs,
+  inferNotificationTarget,
+} from "./logic.js";
+import { TX } from "./i18n.js";
+
+test("parseHoursFromText parses Flyer Helper 9AM-12NN as 3 hours", () => {
+  assert.equal(parseTimeToken("9AM"), 9 * 60);
+  assert.equal(parseTimeToken("12NN"), 12 * 60);
+  assert.equal(parseHoursFromText("9AM-12NN"), 3);
+  assert.equal(parseHoursFromText("8 AM - 4 PM"), 8);
+});
+
+test("computeEffectiveHours & calculatePay fix Flyer Helper mismatch", () => {
+  const flyerHelper = {
+    h: "9AM-12NN",
+    hr: 5,
+    r: 100,
+    stt: null,
+    ett: null,
+  };
+  assert.equal(computeEffectiveHours(flyerHelper), 3);
+  assert.equal(calculatePay(flyerHelper), 300);
+
+  const explicitTimes = {
+    h: "9AM-12NN",
+    hr: 5,
+    r: 120,
+    stt: "09:00",
+    ett: "13:00",
+  };
+  assert.equal(computeEffectiveHours(explicitTimes), 4);
+  assert.equal(calculatePay(explicitTimes), 480);
+});
+
+test("assembleBirthdate & ageOf handle 3-part Month/Day/Year accurately", () => {
+  assert.equal(assembleBirthdate(2008, 5, 15), "2008-05-15");
+  assert.equal(assembleBirthdate(2008, 2, 30), ""); // invalid calendar date
+  const now = new Date("2026-11-27T12:00:00");
+  assert.equal(ageOf("2010-11-27", now), 16);
+  assert.equal(ageOf("2010-11-28", now), 15);
+  assert.equal(ageOf("2012-01-01", now), 14);
+});
+
+test("isValidPHPhone validates 11-digit 09XXXXXXXXX numbers", () => {
+  assert.equal(isValidPHPhone("09171234567"), true);
+  assert.equal(isValidPHPhone("9171234567"), false);
+  assert.equal(isValidPHPhone("091712345"), false);
+});
+
+test("formatRating prevents ambiguous 1-star pill", () => {
+  assert.equal(formatRating(1), "1.0/5");
+  assert.equal(formatRating(4.5), "4.5/5");
+  assert.equal(formatRating(null), null);
+});
+
+test("trustScore & explainTrustScore calculate bounded 0-100 score with breakdown", () => {
+  assert.equal(trustScore({ done: 0 }), null);
+  assert.equal(trustScore({ done: 3, avg_rating: 5, no_shows: 0 }), 100);
+  assert.equal(trustScore({ done: 1, avg_rating: 3, no_shows: 2 }), 16);
+  const exp = explainTrustScore({ done: 2, avg_rating: 5, no_shows: 0 });
+  assert.equal(exp.score, 98);
+  assert.equal(exp.donePts, 8);
+});
+
+test("distanceBetweenTowns calculates approximate distance in South Cotabato", () => {
+  assert.equal(distanceBetweenTowns("Koronadal City", "Koronadal City"), 0);
+  const km = distanceBetweenTowns("Koronadal City", "Polomolok");
+  assert.ok(km > 30 && km < 48);
+});
+
+test("hasScheduleConflict detects overlapping time shifts on the same date", () => {
+  const existing = [{ id: 1, t: "Booth", d: "2026-11-28", stt: "09:00", ett: "12:00" }];
+  assert.ok(hasScheduleConflict({ id: 2, d: "2026-11-28", stt: "11:00", ett: "14:00" }, existing));
+  assert.equal(hasScheduleConflict({ id: 2, d: "2026-11-28", stt: "13:00", ett: "16:00" }, existing), null);
+});
+
+test("scoreSmartMatch returns compatibility score and human-readable reasons", () => {
+  const gig = { id: 1, eid: "e1", t: "Event Booth", c: "Events & Bazaars", m: "Koronadal City", d: "2026-11-28", r: 120, stt: "09:00" };
+  const res = scoreSmartMatch(gig, { town: "Koronadal City", category: "Events & Bazaars", minRate: 100 }, { e1: { verified: true } });
+  assert.equal(res.score, 99);
+  assert.ok(res.reasons.some((r) => r.includes("Koronadal City")));
+  assert.ok(res.reasons.some((r) => r.includes("Verified employer")));
+});
+
+test("generateCheckInCode is deterministic 4-digit code", () => {
+  const c1 = generateCheckInCode(4, "student-abc");
+  const c2 = generateCheckInCode(4, "student-abc");
+  assert.equal(c1, c2);
+  assert.match(c1, /^\d{4}$/);
+});
+
+test("matchGigiGigs returns matching gigs by town and keyword", () => {
+  const gigs = [
+    { id: 1, eid: "e1", t: "Fiesta Booth Assistant", c: "Events & Bazaars", m: "Koronadal City", d: "2026-11-28", r: 120, mode: "physical", x: "Booth setup", q: "" },
+    { id: 4, eid: "e1", t: "Flyer Helper", c: "Store Helper", m: "Lake Sebu", d: "2026-11-27", r: 100, mode: "physical", x: "Hand out flyers", q: "" },
+  ];
+  const empMap = { e1: { name: "Hop & Shop", verified: true } };
+  const res = matchGigiGigs("gigs in Lake Sebu", gigs, empMap);
+  assert.equal(res[0].id, 4);
+});
+
+test("inferNotificationTarget routes SQL trigger notifications accurately", () => {
+  const ctx = {
+    gigs: [{ id: 1, t: "Fiesta Booth Assistant" }],
+    apps: [{ id: 10, gig_id: 1, student_id: "stu-1" }],
+    msgs: [],
+    role: "student",
+  };
+  assert.deepEqual(inferNotificationTarget({ body: "Your application for Fiesta Booth Assistant is now Accepted." }, ctx), { type: "app", gigId: 1 });
+  assert.deepEqual(inferNotificationTarget({ body: "Payment recorded for Fiesta Booth Assistant. Please confirm you received it." }, ctx), { type: "pay", gigId: 1 });
+  assert.deepEqual(inferNotificationTarget({ body: "New message about Fiesta Booth Assistant", link: "chat:1|stu-1" }, ctx), { type: "chat", thread: "1|stu-1" });
+});
+
+test("i18n translations have full key parity across en, fil, ceb, hil", () => {
+  const baseSections = Object.keys(TX.en);
+  for (const lang of ["fil", "ceb", "hil"]) {
+    assert.deepEqual(Object.keys(TX[lang]), baseSections, `Missing top-level sections in ${lang}`);
+    for (const sec of baseSections) {
+      if (typeof TX.en[sec] === "object") {
+        assert.deepEqual(
+          Object.keys(TX[lang][sec]),
+          Object.keys(TX.en[sec]),
+          `Missing keys in ${lang}.${sec}`
+        );
+      }
+    }
+  }
+});
