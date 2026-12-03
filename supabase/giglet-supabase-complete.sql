@@ -21,9 +21,10 @@ create table if not exists profiles (
   emergency_phone text,
   guardian_name text,
   guardian_phone text,
-  consent_status text not null default 'none' check (consent_status in ('none', 'pending', 'verified', 'revoked')),
+  consent_status text not null default 'none' check (consent_status in ('none', 'pending', 'submitted', 'verified', 'revoked')),
   skills text[] default '{}',
   verified boolean default false,
+  verify_level text default 'manual',
   suspended boolean default false,
   verification_path text,
   payout_method text,
@@ -165,7 +166,8 @@ create table if not exists app_config (
   k text primary key,
   v text
 );
-insert into app_config (k, v) values ('auto_verify', 'on') on conflict (k) do nothing;
+insert into app_config (k, v) values ('auto_verify', 'off')
+  on conflict (k) do update set v = 'off' where app_config.v = 'on';
 
 -- 2. Upgrade Existing Tables Safely (adds any missing columns without touching data)
 alter table profiles add column if not exists full_name text default 'Gigler';
@@ -214,6 +216,13 @@ alter table applications add column if not exists employer_rating int;
 alter table applications add column if not exists employer_review text;
 alter table applications add column if not exists no_show boolean default false;
 
+alter table profiles add column if not exists verify_level text default 'manual';
+do $$ begin
+  alter table profiles drop constraint if exists profiles_consent_status_check;
+  alter table profiles add constraint profiles_consent_status_check check (consent_status in ('none', 'pending', 'submitted', 'verified', 'revoked'));
+exception when others then null;
+end $$;
+
 alter table consent_requests add column if not exists reviewed boolean default false;
 do $$ begin
   alter table consent_requests drop constraint if exists consent_requests_status_check;
@@ -225,6 +234,53 @@ do $$ begin
   alter table gigs add constraint min_rate check (rate >= 65) not valid;
 exception when duplicate_object then null;
 end $$;
+
+-- 2b. Self-Healing Security Repair Migration (downgrades accounts approved without required docs)
+update consent_requests
+set status = case
+      when coalesce(trim(id_path), '') <> '' and coalesce(trim(photo_path), '') <> '' and coalesce(trim(signature_path), '') <> '' then 'submitted'
+      else 'pending'
+    end,
+    reviewed = false
+where status = 'approved'
+  and (
+    coalesce(trim(id_path), '') = ''
+    or coalesce(trim(photo_path), '') = ''
+    or coalesce(trim(signature_path), '') = ''
+    or coalesce(revoked, false)
+  );
+
+update profiles p
+set consent_status = case
+  when p.birthdate is null then 'none'
+  when exists (
+    select 1 from consent_requests cr
+    where cr.student_id = p.id
+      and cr.status = 'submitted'
+      and not coalesce(cr.revoked, false)
+      and coalesce(trim(cr.id_path), '') <> ''
+      and coalesce(trim(cr.photo_path), '') <> ''
+      and coalesce(trim(cr.signature_path), '') <> ''
+  ) then 'submitted'
+  else 'pending'
+end
+where p.role = 'student'
+  and p.consent_status = 'verified'
+  and (
+    p.birthdate is null
+    or (
+      date_part('year', age(p.birthdate)) < 18
+      and not exists (
+        select 1 from consent_requests cr
+        where cr.student_id = p.id
+          and cr.status = 'approved'
+          and not coalesce(cr.revoked, false)
+          and coalesce(trim(cr.id_path), '') <> ''
+          and coalesce(trim(cr.photo_path), '') <> ''
+          and coalesce(trim(cr.signature_path), '') <> ''
+      )
+    )
+  );
 
 -- 3. Security Helper Functions
 create or replace function is_admin() returns boolean
@@ -260,7 +316,7 @@ create or replace function handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
   r text := coalesce(new.raw_user_meta_data->>'role', 'student');
-  av text := 'on';
+  av text := 'off';
   bd date := null;
   nm text := coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), nullif(trim(new.raw_user_meta_data->>'name'), ''), split_part(coalesce(new.email, 'Gigler'), '@', 1));
 begin
@@ -275,7 +331,7 @@ begin
   insert into profiles (
     id, role, full_name, business_name, birthdate, municipality, school, phone,
     emergency_contact, emergency_phone, guardian_name, guardian_phone,
-    consent_status, verified
+    consent_status, verified, verify_level
   ) values (
     new.id,
     r,
@@ -290,11 +346,12 @@ begin
     nullif(new.raw_user_meta_data->>'guardian_name', ''),
     nullif(new.raw_user_meta_data->>'guardian_phone', ''),
     case
-      when r = 'student' and bd is not null and date_part('year', age(bd)) < 18 then 'pending'
-      when r = 'student' then 'verified'
+      when r = 'student' and bd is not null and date_part('year', age(bd)) >= 18 then 'verified'
+      when r = 'student' and bd is not null then 'pending'
       else 'none'
     end,
-    case when r = 'employer' and coalesce(av, 'on') = 'on' then true else false end
+    case when r = 'employer' and coalesce(av, 'off') = 'on' then true else false end,
+    case when r = 'employer' and coalesce(av, 'off') = 'on' then 'auto' else 'manual' end
   )
   on conflict (id) do nothing;
   return new;
@@ -318,11 +375,12 @@ alter table announcements enable row level security;
 alter table feedback enable row level security;
 alter table app_config enable row level security;
 
--- Profiles policies
+-- Profiles policies (strictly column-scoped; sensitive columns protected by profile_guard trigger)
 drop policy if exists p_sel on profiles;
 drop policy if exists p_upd on profiles;
 create policy p_sel on profiles for select using (id = auth.uid() or is_admin());
 create policy p_upd on profiles for update using (id = auth.uid() or is_admin()) with check (id = auth.uid() or is_admin());
+revoke update on profiles from anon, authenticated;
 grant update (school, phone, municipality, emergency_contact, emergency_phone, payout_method, payout_name, payout_number, skills, share_passport, email_notifs, gig_alerts, business_name, full_name, app_state) on profiles to authenticated;
 
 -- Gigs policies
@@ -331,7 +389,13 @@ drop policy if exists g_ins on gigs;
 drop policy if exists g_upd on gigs;
 drop policy if exists g_del on gigs;
 create policy g_sel on gigs for select using (true);
-create policy g_ins on gigs for insert with check (employer_id = auth.uid() or is_admin());
+create policy g_ins on gigs for insert with check (
+  is_admin()
+  or (
+    employer_id = auth.uid()
+    and exists (select 1 from profiles p where p.id = auth.uid() and p.role = 'employer' and not coalesce(p.suspended, false))
+  )
+);
 create policy g_upd on gigs for update using (employer_id = auth.uid() or is_admin());
 create policy g_del on gigs for delete using (employer_id = auth.uid() or is_admin());
 
@@ -415,7 +479,23 @@ on conflict (id) do nothing;
 drop policy if exists cd_ins on storage.objects;
 drop policy if exists cd_sel on storage.objects;
 create policy cd_ins on storage.objects for insert
-  with check (bucket_id = 'consent-docs' and (auth.role() in ('authenticated', 'anon')));
+  with check (
+    bucket_id = 'consent-docs' and (
+      (
+        (storage.foldername(name))[1] = 'guardian'
+        and exists (
+          select 1 from public.consent_requests cr
+          where cr.token = (storage.foldername(name))[2]
+            and cr.status = 'pending'
+            and not coalesce(cr.revoked, false)
+        )
+      )
+      or (
+        auth.role() = 'authenticated'
+        and (storage.foldername(name))[1] = auth.uid()::text
+      )
+    )
+  );
 create policy cd_sel on storage.objects for select
   using (
     bucket_id = 'consent-docs' and (
@@ -431,19 +511,111 @@ create policy cd_sel on storage.objects for select
   );
 
 -- 7. Guards & Triggers
+create or replace function profile_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or is_admin() or coalesce(current_setting('giglet.trusted_rpc', true), '') = '1' then
+    return new;
+  end if;
+  if new.role is distinct from old.role
+     or new.verified is distinct from old.verified
+     or new.verify_level is distinct from old.verify_level
+     or new.suspended is distinct from old.suspended
+     or new.consent_status is distinct from old.consent_status
+     or new.birthdate is distinct from old.birthdate
+     or new.guardian_name is distinct from old.guardian_name
+     or new.guardian_phone is distinct from old.guardian_phone
+     or new.verification_path is distinct from old.verification_path then
+    raise exception 'Not allowed to modify protected profile fields directly';
+  end if;
+  return new;
+end $$;
+drop trigger if exists profile_guard_t on profiles;
+create trigger profile_guard_t before update on profiles for each row execute function profile_guard();
+
 create or replace function gig_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is null or is_admin() then return new; end if;
+  if coalesce(new.rate, 0) < 65 then raise exception 'Minimum rate is ₱65/hr'; end if;
+  if coalesce(new.hours, 0) <= 0 or coalesce(new.hours, 0) > 8 then raise exception 'Hours must be between 0.5 and 8'; end if;
+  if coalesce(new.slots, 0) < 1 then raise exception 'At least 1 slot is required'; end if;
   if tg_op = 'INSERT' then
+    if not exists (select 1 from profiles p where p.id = auth.uid() and p.role = 'employer' and not coalesce(p.suspended, false)) then
+      raise exception 'Only active employers can post gigs';
+    end if;
     new.featured := false;
-  elsif new.featured is distinct from old.featured or new.employer_id <> old.employer_id then
-    raise exception 'Not allowed';
+    if new.review_status not in ('approved', 'flagged') then new.review_status := 'approved'; end if;
+  else
+    if new.featured is distinct from old.featured
+       or new.employer_id <> old.employer_id
+       or new.review_status is distinct from old.review_status
+       or new.review_note is distinct from old.review_note then
+      raise exception 'Not allowed';
+    end if;
   end if;
   return new;
 end $$;
 drop trigger if exists gig_guard_t on gigs;
 create trigger gig_guard_t before insert or update on gigs for each row execute function gig_guard();
+
+create or replace function app_insert_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  sp record;
+  g record;
+  emp record;
+  stu_age int;
+begin
+  if auth.uid() is null or is_admin() then return new; end if;
+  if new.student_id <> auth.uid() then raise exception 'Not allowed'; end if;
+  select * into sp from profiles where id = new.student_id;
+  if not found or sp.role <> 'student' or coalesce(sp.suspended, false) then
+    raise exception 'Only active Giglers can apply';
+  end if;
+  if sp.birthdate is null then
+    raise exception 'Add your birthdate first';
+  end if;
+  stu_age := date_part('year', age(sp.birthdate))::int;
+  if stu_age < 15 then
+    raise exception 'Giglet is for ages 15 and up';
+  end if;
+
+  select * into g from gigs where id = new.gig_id;
+  if not found or g.status <> 'open' or coalesce(g.review_status, 'approved') <> 'approved' or g.work_date < current_date then
+    raise exception 'This gig is not open for applications';
+  end if;
+
+  select * into emp from profiles where id = g.employer_id;
+  if not found or not coalesce(emp.verified, false) or coalesce(emp.suspended, false) then
+    raise exception 'This employer is not verified yet';
+  end if;
+
+  if stu_age < 18 then
+    if g.mode = 'online' then
+      raise exception 'Online gigs are for ages 18+';
+    end if;
+    if sp.consent_status <> 'verified' or not exists (
+      select 1 from consent_requests cr
+      where cr.student_id = sp.id
+        and cr.status = 'approved'
+        and not coalesce(cr.revoked, false)
+        and coalesce(trim(cr.id_path), '') <> ''
+        and coalesce(trim(cr.photo_path), '') <> ''
+        and coalesce(trim(cr.signature_path), '') <> ''
+    ) then
+      raise exception 'Verified guardian consent documents (ID, picture, signature) are required before applying';
+    end if;
+  end if;
+
+  new.status := 'Pending';
+  new.pay_status := 'unpaid';
+  new.fee_paid := false;
+  new.no_show := false;
+  return new;
+end $$;
+drop trigger if exists app_insert_guard_t on applications;
+create trigger app_insert_guard_t before insert on applications for each row execute function app_insert_guard();
 
 create or replace function fill_gig() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -596,7 +768,26 @@ create view student_stats as
   group by a.student_id;
 
 create view student_public as
-  select p.id, p.full_name, p.municipality, p.school, p.skills, p.consent_status,
+  select p.id, p.full_name, p.municipality, p.school, p.skills,
+    case
+      when p.consent_status = 'revoked' then 'revoked'
+      when p.birthdate is not null and date_part('year', age(p.birthdate)) >= 18 then 'verified'
+      when p.consent_status = 'verified' and exists (
+        select 1 from consent_requests cr
+        where cr.student_id = p.id
+          and cr.status = 'approved'
+          and not coalesce(cr.revoked, false)
+          and coalesce(trim(cr.id_path), '') <> ''
+          and coalesce(trim(cr.photo_path), '') <> ''
+          and coalesce(trim(cr.signature_path), '') <> ''
+      ) then 'verified'
+      when exists (
+        select 1 from consent_requests cr
+        where cr.student_id = p.id and cr.status = 'submitted' and not coalesce(cr.revoked, false)
+      ) then 'submitted'
+      when p.birthdate is not null and date_part('year', age(p.birthdate)) < 18 then 'pending'
+      else 'none'
+    end as consent_status,
     case when p.birthdate is null then null else date_part('year', age(p.birthdate))::int end as age,
     coalesce(st.done, 0) as done, st.avg_rating, coalesce(st.no_shows, 0) as no_shows,
     coalesce((p.app_state->'game'->>'best')::int, 0) as game_best,
@@ -718,7 +909,7 @@ declare
   r text;
   bd date := null;
   nm text;
-  av text := 'on';
+  av text := 'off';
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
   if exists (select 1 from profiles where id = uid) then return; end if;
@@ -737,7 +928,7 @@ begin
   insert into profiles (
     id, role, full_name, business_name, birthdate, municipality, school, phone,
     emergency_contact, emergency_phone, guardian_name, guardian_phone,
-    consent_status, verified
+    consent_status, verified, verify_level
   ) values (
     uid, r, nm,
     nullif(u.raw_user_meta_data->>'business_name', ''),
@@ -750,11 +941,12 @@ begin
     nullif(u.raw_user_meta_data->>'guardian_name', ''),
     nullif(u.raw_user_meta_data->>'guardian_phone', ''),
     case
-      when r = 'student' and bd is not null and date_part('year', age(bd)) < 18 then 'pending'
-      when r = 'student' and bd is not null then 'verified'
+      when r = 'student' and bd is not null and date_part('year', age(bd)) >= 18 then 'verified'
+      when r = 'student' and bd is not null then 'pending'
       else 'none'
     end,
-    case when r = 'employer' and coalesce(av, 'on') = 'on' then true else false end
+    case when r = 'employer' and coalesce(av, 'off') = 'on' then true else false end,
+    case when r = 'employer' and coalesce(av, 'off') = 'on' then 'auto' else 'manual' end
   ) on conflict (id) do nothing;
 end $$;
 grant execute on function ensure_profile() to authenticated;
@@ -764,10 +956,15 @@ language plpgsql security definer set search_path = public as $$
 declare tok text;
 begin
   if auth.uid() is null then raise exception 'Not logged in'; end if;
+  if not exists (select 1 from profiles where id = auth.uid() and role = 'student') then
+    raise exception 'Only Gigler accounts can create consent requests';
+  end if;
+  update consent_requests set status = 'expired' where student_id = auth.uid() and status = 'pending';
   tok := encode(gen_random_bytes(16), 'hex');
   insert into consent_requests (student_id, token, status) values (auth.uid(), tok, 'pending');
   return tok;
 end $$;
+grant execute on function create_consent_request() to authenticated;
 
 create or replace function consent_info(t text) returns json
 language sql security definer set search_path = public as $$
@@ -785,18 +982,33 @@ create or replace function submit_guardian_consent(
 language plpgsql security definer set search_path = public as $$
 declare sid uuid;
 begin
-  select student_id into sid from consent_requests where token = t and status = 'pending' limit 1;
+  select student_id into sid
+  from consent_requests
+  where token = t and status = 'pending' and not coalesce(revoked, false)
+  limit 1;
   if sid is null then raise exception 'Consent link is invalid or already used'; end if;
+  if coalesce(trim(gname), '') = '' or coalesce(trim(gaddr), '') = '' or coalesce(gphone, '') !~ '^09[0-9]{9}$' then
+    raise exception 'Valid guardian name, 11-digit mobile number, and address are required.';
+  end if;
   if coalesce(trim(idp), '') = '' or coalesce(trim(php), '') = '' or coalesce(trim(sigp), '') = '' then
     raise exception 'Guardian valid ID, guardian picture, and guardian signature are all required before submission.';
   end if;
+  if idp not like ('guardian/' || t || '/%') or php not like ('guardian/' || t || '/%') or sigp not like ('guardian/' || t || '/%') then
+    raise exception 'Invalid document upload path.';
+  end if;
+  if not exists (select 1 from storage.objects where bucket_id = 'consent-docs' and name = idp)
+     or not exists (select 1 from storage.objects where bucket_id = 'consent-docs' and name = php)
+     or not exists (select 1 from storage.objects where bucket_id = 'consent-docs' and name = sigp) then
+    raise exception 'Uploaded consent documents could not be verified in storage. Please upload all 3 files again.';
+  end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
   update consent_requests
-  set status = 'submitted', reviewed = false, guardian_name = gname, relationship = rel, guardian_phone = gphone,
-      guardian_email = gemail, guardian_address = gaddr, emergency_notes = notes,
+  set status = 'submitted', reviewed = false, guardian_name = trim(gname), relationship = rel, guardian_phone = gphone,
+      guardian_email = gemail, guardian_address = trim(gaddr), emergency_notes = notes,
       id_path = idp, photo_path = php, signature_path = sigp, submitted_at = now()
   where token = t;
   update profiles
-  set consent_status = 'submitted', guardian_name = gname, guardian_phone = gphone
+  set consent_status = 'submitted', guardian_name = trim(gname), guardian_phone = gphone
   where id = sid;
 end $$;
 grant execute on function submit_guardian_consent(text, text, text, text, text, text, text, text, text, text) to anon, authenticated;
@@ -840,14 +1052,28 @@ begin
 end $$;
 
 create or replace function submit_verification(p text) returns void
-language sql security definer set search_path = public as $$
-  update profiles set verification_path = p where id = auth.uid() and role = 'employer'
-$$;
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'Not authenticated'; end if;
+  if coalesce(trim(p), '') = '' or p not like (auth.uid()::text || '/%') then
+    raise exception 'Invalid verification document path';
+  end if;
+  if not exists (select 1 from storage.objects where bucket_id = 'consent-docs' and name = p) then
+    raise exception 'Uploaded document not found';
+  end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update profiles set verification_path = p, verify_level = 'pending_doc' where id = auth.uid() and role = 'employer';
+end $$;
+grant execute on function submit_verification(text) to authenticated;
 
 create or replace function admin_get_config(k text) returns text
-language sql security definer set search_path = public as $$
-  select v from app_config where app_config.k = admin_get_config.k limit 1
-$$;
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  return (select v from app_config where app_config.k = admin_get_config.k limit 1);
+end $$;
+revoke execute on function admin_get_config(text) from public, anon;
+grant execute on function admin_get_config(text) to authenticated;
 
 create or replace function admin_set_config(k text, v text) returns void
 language plpgsql security definer set search_path = public as $$
@@ -857,14 +1083,20 @@ begin
 end $$;
 
 create or replace function admin_verify(u uuid, v boolean) returns void
-language sql security definer set search_path = public as $$
-  update profiles set verified = v where id = u and is_admin()
-$$;
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update profiles set verified = v, verify_level = case when v then 'admin' else 'manual' end where id = u and role = 'employer';
+end $$;
 
 create or replace function admin_suspend(u uuid, s boolean) returns void
-language sql security definer set search_path = public as $$
-  update profiles set suspended = s where id = u and is_admin()
-$$;
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update profiles set suspended = s where id = u;
+end $$;
 
 create or replace function admin_consent_ok(i bigint) returns void
 language plpgsql security definer set search_path = public as $$
@@ -874,14 +1106,18 @@ begin
   select student_id into sid
   from consent_requests
   where id = i
+    and status in ('submitted', 'approved')
+    and coalesce(trim(guardian_name), '') <> ''
+    and coalesce(trim(guardian_phone), '') <> ''
     and coalesce(trim(id_path), '') <> ''
     and coalesce(trim(photo_path), '') <> ''
     and coalesce(trim(signature_path), '') <> ''
     and not coalesce(revoked, false)
   limit 1;
   if sid is null then
-    raise exception 'Cannot approve minor account: Guardian valid ID, picture, and signature are all required.';
+    raise exception 'Cannot approve minor account: Submitted guardian details, valid ID, picture, and signature are all required.';
   end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
   update consent_requests set status = 'approved', reviewed = true where id = i;
   update profiles set consent_status = 'verified' where id = sid;
 end $$;
@@ -890,26 +1126,33 @@ create or replace function admin_revoke_consent(u uuid) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if not is_admin() then raise exception 'Admin only'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
   update profiles set consent_status = 'revoked' where id = u;
   update consent_requests set revoked = true where student_id = u;
 end $$;
 
 create or replace function admin_feature(g bigint, f boolean) returns void
-language sql security definer set search_path = public as $$
-  update gigs set featured = f where id = g and is_admin()
-$$;
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  update gigs set featured = f where id = g;
+end $$;
 
 create or replace function admin_mark_fees(e uuid) returns void
-language sql security definer set search_path = public as $$
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
   update applications set fee_paid = true
-  where status = 'Completed' and not coalesce(fee_paid, false) and is_admin()
-    and gig_id in (select id from gigs where employer_id = e)
-$$;
+  where status = 'Completed' and not coalesce(fee_paid, false)
+    and gig_id in (select id from gigs where employer_id = e);
+end $$;
 
 create or replace function admin_gig_review(g bigint, s text, note text default null) returns void
-language sql security definer set search_path = public as $$
-  update gigs set review_status = s, review_note = note where id = g and is_admin()
-$$;
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  update gigs set review_status = s, review_note = note where id = g;
+end $$;
 
 create or replace function export_data(p_kind text, p_key text) returns json
 language plpgsql security definer set search_path = public as $$
@@ -952,13 +1195,18 @@ language plpgsql security definer set search_path = public as $$
 declare
   uid uuid := auth.uid();
   cur_role text;
-  av text := 'on';
+  cur_bd date;
+  cur_consent text;
+  eff_bd date;
+  has_valid_docs boolean := false;
+  has_submitted_docs boolean := false;
+  av text := 'off';
   has_activity boolean := false;
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
   if p_role not in ('student', 'employer') then raise exception 'Invalid role'; end if;
 
-  select role into cur_role from profiles where id = uid;
+  select role, birthdate, consent_status into cur_role, cur_bd, cur_consent from profiles where id = uid;
   select (
     exists (select 1 from applications where student_id = uid)
     or exists (select 1 from gigs where employer_id = uid)
@@ -968,30 +1216,64 @@ begin
     raise exception 'Cannot change role after posting or applying';
   end if;
 
-  if p_role = 'student' then
-    if p_birthdate is null then raise exception 'Birthdate is required'; end if;
-    if date_part('year', age(p_birthdate)) < 15 then raise exception 'Giglet is for ages 15 and up'; end if;
+  if p_phone is not null and trim(p_phone) <> '' and trim(p_phone) !~ '^09[0-9]{9}$' then
+    raise exception 'Mobile number must be 11 digits starting with 09';
   end if;
 
+  if p_role = 'student' then
+    eff_bd := coalesce(cur_bd, p_birthdate);
+    if eff_bd is null then raise exception 'Birthdate is required'; end if;
+    if date_part('year', age(eff_bd)) < 15 then raise exception 'Giglet is for ages 15 and up'; end if;
+    if p_emergency_phone is not null and trim(p_emergency_phone) <> '' and trim(p_emergency_phone) !~ '^09[0-9]{9}$' then
+      raise exception 'Emergency contact number must be 11 digits starting with 09';
+    end if;
+  end if;
+
+  select exists (
+    select 1 from consent_requests cr
+    where cr.student_id = uid
+      and cr.status = 'approved'
+      and not coalesce(cr.revoked, false)
+      and coalesce(trim(cr.id_path), '') <> ''
+      and coalesce(trim(cr.photo_path), '') <> ''
+      and coalesce(trim(cr.signature_path), '') <> ''
+  ) into has_valid_docs;
+
+  select exists (
+    select 1 from consent_requests cr
+    where cr.student_id = uid
+      and cr.status = 'submitted'
+      and not coalesce(cr.revoked, false)
+      and coalesce(trim(cr.id_path), '') <> ''
+      and coalesce(trim(cr.photo_path), '') <> ''
+      and coalesce(trim(cr.signature_path), '') <> ''
+  ) into has_submitted_docs;
+
   select v into av from app_config where k = 'auto_verify' limit 1;
+  perform set_config('giglet.trusted_rpc', '1', true);
 
   update profiles set
     role = p_role,
     municipality = nullif(trim(p_municipality), ''),
-    birthdate = case when p_role = 'student' then coalesce(birthdate, p_birthdate) else null end,
+    birthdate = case when p_role = 'student' then eff_bd else null end,
     school = case when p_role = 'student' then coalesce(nullif(trim(p_school), ''), school) else school end,
     phone = coalesce(nullif(trim(p_phone), ''), phone),
     emergency_contact = case when p_role = 'student' then coalesce(nullif(trim(p_emergency_contact), ''), emergency_contact) else emergency_contact end,
     emergency_phone = case when p_role = 'student' then coalesce(nullif(trim(p_emergency_phone), ''), emergency_phone) else emergency_phone end,
     business_name = case when p_role = 'employer' then coalesce(nullif(trim(p_business_name), ''), business_name) else business_name end,
     consent_status = case
-      when p_role = 'student' and date_part('year', age(coalesce(birthdate, p_birthdate))) < 18 then
-        case when consent_status = 'verified' then 'verified' else 'pending' end
+      when p_role = 'student' and date_part('year', age(eff_bd)) < 18 then
+        case
+          when cur_consent = 'revoked' then 'revoked'
+          when cur_consent = 'verified' and has_valid_docs then 'verified'
+          when has_submitted_docs then 'submitted'
+          else 'pending'
+        end
       when p_role = 'student' then 'verified'
       else 'none'
     end,
     verified = case
-      when p_role = 'employer' and coalesce(av, 'on') = 'on' then true
+      when p_role = 'employer' and coalesce(av, 'off') = 'on' then true
       else verified
     end
   where id = uid;

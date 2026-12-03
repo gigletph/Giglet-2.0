@@ -601,4 +601,28 @@ export function computePassportRank(doneCount = 0, certsCount = 0, gameStats = {
   return { xp, rank, nextRank, prevXp, nextXp, xpPct, rewards };
 }
 
+export function hasAllConsentDocs(consentReq) {
+  return Boolean(
+    consentReq &&
+      !consentReq.revoked &&
+      String(consentReq.id_path || "").trim() &&
+      String(consentReq.photo_path || "").trim() &&
+      String(consentReq.signature_path || "").trim()
+  );
+}
 
+export function isMinorConsentVerified(profile, consentReq = null, enforceDocs = true) {
+  if (!profile) return false;
+  const age = ageOf(profile.birthdate);
+  if (age == null || Number.isNaN(age) || age < 15) return false;
+  if (age >= 18) return true;
+  if (profile.consent_status !== "verified") return false;
+  if (!enforceDocs) return true;
+  return Boolean(consentReq && consentReq.status === "approved" && hasAllConsentDocs(consentReq));
+}
+
+export function isStudentEligibleToApply(profile, consentReq = null) {
+  if (!profile || profile.suspended) return false;
+  if (profile.role && profile.role !== "student") return false;
+  return isMinorConsentVerified(profile, consentReq, true);
+}

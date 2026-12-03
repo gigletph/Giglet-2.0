@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -78,10 +79,45 @@ app.post("/api/gigi", async (req, res) => {
   return res.status(502).json({ text: "", err: lastErr || "Cloudflare AI call failed" });
 });
 
+const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
+const SB_PK = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
+
+function sameSecret(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
+  const da = crypto.createHash("sha256").update(a).digest();
+  const db = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(da, db);
+}
+
+async function verifyAdminSession(authHeader) {
+  const auth = String(authHeader || "");
+  if (!auth.startsWith("Bearer ")) return { ok: false, status: 401 };
+  const token = auth.slice(7).trim();
+  if (!token) return { ok: false, status: 401 };
+  const uRes = await fetch(`${SB_URL}/auth/v1/user`, {
+    headers: { apikey: SB_PK, Authorization: `Bearer ${token}` },
+  });
+  if (!uRes.ok) return { ok: false, status: 401 };
+  const user = await uRes.json();
+  if (!user?.id) return { ok: false, status: 401 };
+  const pRes = await fetch(
+    `${SB_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}&select=role`,
+    { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+  );
+  if (!pRes.ok) return { ok: false, status: 403 };
+  const profs = await pRes.json();
+  if (!Array.isArray(profs) || profs[0]?.role !== "admin") return { ok: false, status: 403 };
+  return { ok: true };
+}
+
 // AI second opinion on flagged gigs via Cloudflare Workers AI REST API when configured
 app.post("/api/review", async (req, res) => {
   if (req.headers["x-giglet"] !== "1") {
     return res.status(403).json({ text: "" });
+  }
+  const authCheck = await verifyAdminSession(req.headers.authorization).catch(() => ({ ok: false, status: 401 }));
+  if (!authCheck.ok) {
+    return res.status(authCheck.status).json({ text: "", error: "Admin access required" });
   }
   const { CF_ACCOUNT_ID, CF_API_TOKEN } = process.env;
   if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
@@ -112,7 +148,7 @@ app.post("/api/review", async (req, res) => {
 // Email notification webhook via Brevo (shared styled HTML template with functions/api/notify.js)
 app.post("/api/notify", async (req, res) => {
   const { NOTIFY_SECRET, BREVO_API_KEY, MAIL_FROM, SITE_URL } = process.env;
-  if (!NOTIFY_SECRET || req.headers["x-secret"] !== NOTIFY_SECRET) {
+  if (!sameSecret(String(req.headers["x-secret"] || ""), String(NOTIFY_SECRET || ""))) {
     return res.status(401).send("Unauthorized");
   }
   if (!BREVO_API_KEY || !MAIL_FROM) {
@@ -122,7 +158,9 @@ app.post("/api/notify", async (req, res) => {
   if (!b || !b.to || !b.body || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.to)) {
     return res.status(400).send("Bad request");
   }
-  const site = SITE_URL || `${req.protocol}://${req.get("host")}`;
+  const rawHost = String(req.get("host") || "");
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : "localhost:3000";
+  const site = SITE_URL || `${req.protocol}://${safeHost}`;
   const html = buildNotifyEmailHtml(b.body, site);
 
   try {
@@ -148,8 +186,6 @@ app.post("/api/notify", async (req, res) => {
 });
 
 // CSV export for Google Sheets (ported from functions/api/export.js)
-const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
-const SB_PK = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
 
 app.get("/api/export", async (req, res) => {
   const kind = String(req.query.kind || "");

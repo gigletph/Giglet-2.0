@@ -25,6 +25,9 @@ import {
   POND_REWARDS,
   computePondRewards,
   computePassportRank,
+  hasAllConsentDocs,
+  isMinorConsentVerified,
+  isStudentEligibleToApply,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 
@@ -193,6 +196,33 @@ test("computePondRewards & computePassportRank unlock tangible perks and advance
   assert.equal(top.rank, "Pond Legend 🌟");
   assert.equal(top.rewards.unlocked.length, 4);
   assert.equal(top.rewards.equippedHat, "star");
+});
+
+test("isMinorConsentVerified & isStudentEligibleToApply reject minor accounts without submitted 3-doc approval", () => {
+  const minorNoDocs = { role: "student", birthdate: "2010-05-01", consent_status: "verified" };
+  assert.equal(hasAllConsentDocs(null), false);
+  assert.equal(isMinorConsentVerified(minorNoDocs, null), false);
+  assert.equal(isStudentEligibleToApply(minorNoDocs, null), false);
+
+  const partialDocs = { status: "approved", revoked: false, id_path: "a", photo_path: "b", signature_path: "" };
+  assert.equal(isMinorConsentVerified(minorNoDocs, partialDocs), false);
+
+  const revokedDocs = { status: "approved", revoked: true, id_path: "a", photo_path: "b", signature_path: "c" };
+  assert.equal(isMinorConsentVerified(minorNoDocs, revokedDocs), false);
+
+  const unreviewedDocs = { status: "submitted", revoked: false, id_path: "a", photo_path: "b", signature_path: "c" };
+  assert.equal(isMinorConsentVerified(minorNoDocs, unreviewedDocs), false);
+
+  const approvedDocs = { status: "approved", revoked: false, id_path: "a", photo_path: "b", signature_path: "c" };
+  assert.equal(isMinorConsentVerified(minorNoDocs, approvedDocs), true);
+  assert.equal(isStudentEligibleToApply(minorNoDocs, approvedDocs), true);
+
+  const missingDob = { role: "student", birthdate: null, consent_status: "verified" };
+  assert.equal(isMinorConsentVerified(missingDob, null), false);
+
+  const adult = { role: "student", birthdate: "2002-01-01", consent_status: "verified" };
+  assert.equal(isMinorConsentVerified(adult, null), true);
+  assert.equal(isStudentEligibleToApply({ ...adult, suspended: true }, null), false);
 });
 
 test("i18n translations have full key parity across en, fil, ceb, hil", () => {

@@ -25,6 +25,9 @@ import {
   POND_REWARDS,
   computePondRewards,
   computePassportRank,
+  hasAllConsentDocs,
+  isMinorConsentVerified,
+  isStudentEligibleToApply,
 } from "./logic.js";
 import { LANGUAGES, getTX } from "./i18n.js";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
@@ -77,6 +80,7 @@ const S = {
   reps: [],
   profs: [],
   cr: null,
+  crs_me: [],
   crs: [],
   fbs: [],
   anns: [],
@@ -344,10 +348,19 @@ const dn = () => mine().filter((a) => a.status === "Completed");
 const pst = (a) => a.pay_status || "unpaid";
 const amt = (a) => (gg(a.gig_id) ? P(gg(a.gig_id)) : 0);
 const filled = (g) => S.apps.filter((a) => a.gig_id === g.id && ["Accepted", "Completed"].includes(a.status)).length;
-const can = () => {
-  const a = ageOf(S.p?.birthdate);
-  return a != null && (a >= 18 || (a >= 15 && S.p?.consent_status === "verified"));
+const getBestConsentReq = (reqs = []) => {
+  const list = Array.isArray(reqs) ? reqs : [];
+  return (
+    list.find((c) => c.status === "approved" && hasAllConsentDocs(c)) ||
+    list.find((c) => c.status === "submitted" && hasAllConsentDocs(c)) ||
+    list[0] ||
+    null
+  );
 };
+const approvedConsentReq = () =>
+  (S.crs_me || []).find((c) => c.status === "approved" && hasAllConsentDocs(c)) ||
+  (S.cr?.status === "approved" && hasAllConsentDocs(S.cr) ? S.cr : null);
+const can = () => isStudentEligibleToApply(S.p, approvedConsentReq());
 const safeUrl = (u) => {
   const s = String(u || "").trim();
   return /^https?:\/\//i.test(s) ? s : "";
@@ -441,13 +454,15 @@ async function loadAnn() {
 
 async function loadExtra() {
   S.cr = null;
+  S.crs_me = [];
   S.crs = [];
   S.fbs = [];
   S.anns = [];
   try {
     if (role() === "student" && S.user) {
-      const r = await sb.from("consent_requests").select("*").eq("student_id", S.user.id).order("id", { ascending: false }).limit(1);
-      S.cr = r.data?.[0] || null;
+      const r = await sb.from("consent_requests").select("*").eq("student_id", S.user.id).order("id", { ascending: false }).limit(10);
+      S.crs_me = r.data || [];
+      S.cr = getBestConsentReq(S.crs_me);
     }
     if (role() === "admin" && S.user) {
       const [a, b, c, d] = await Promise.all([
@@ -1360,7 +1375,7 @@ const views = {
         ["Add 3 or more skills", (S.p?.skills || []).length >= 3, "profile()", "Add skills"],
         ["Add an emergency contact", !!S.p?.emergency_contact, "profile()", "Add"],
         ["Save a payout method (GCash/Maya/MariBank/Cash)", isPayoutConfigured(S.p), "TB.s='e';render()", "Set up"],
-        ["Guardian consent approved", ageOf(S.p?.birthdate) >= 18 || S.p?.consent_status === "verified", S.p?.birthdate ? "profile()" : "setupModal()", S.p?.birthdate ? "Open" : "Add DOB"],
+        ["Guardian consent approved", isMinorConsentVerified(S.p, approvedConsentReq(), true), S.p?.birthdate ? "profile()" : "setupModal()", S.p?.birthdate ? "Open" : "Add DOB"],
         ["Apply to your first gig", ms.length > 0, "go('gigs')", "Browse gigs"],
         ["Complete your first gig", d.length > 0, "go('gigs')", "Find a gig"],
       ];
@@ -1585,7 +1600,7 @@ const views = {
         ["Public Ready", !!S.p?.share_passport, "Shareable CV link on", "🔗", "+Bonus"],
       ];
       const unlockedCnt = quests.filter((q) => q[1]).length;
-      const passportAcc = pRw.equippedHat || (ageOf(S.p?.birthdate) >= 18 || S.p?.consent_status === "verified" ? "shield" : "cap");
+      const passportAcc = pRw.equippedHat || (isMinorConsentVerified(S.p, approvedConsentReq(), true) ? "shield" : "cap");
       b =
         `<div class="passport-hero">
           <div class="passport-top">
@@ -1863,6 +1878,8 @@ const views = {
       const tw = Object.keys(MU).map((m) => [m, S.gigs.filter((g) => g.m === m).length]).filter((x) => x[1]).sort((a, c) => c[1] - a[1]);
       const ct = CATS.map((c) => [c, S.gigs.filter((g) => g.c === c).length]).filter((x) => x[1]).sort((a, c) => c[1] - a[1]);
       const fin2 = S.apps.filter((a) => ["Accepted", "Completed", "Cancelled"].includes(a.status)).length;
+      const verifiedMinorIds = new Set((S.crs || []).filter((c) => c.status === "approved" && hasAllConsentDocs(c)).map((c) => c.student_id));
+      const minorsList = stus.filter((s) => ageOf(s.birthdate) != null && ageOf(s.birthdate) < 18);
       b = `<div class="g4">
         <div class="card stat">Giglers<b>${stus.length}</b></div>
         <div class="card stat">Employers<b>${emps.length}</b></div>
@@ -1876,18 +1893,19 @@ const views = {
       <div class="grid">
         <div class="card"><h3>Gigs by town</h3>${tw.map((x) => bar(x[0], x[1], tw[0][1])).join("") || '<p class="note">No data yet.</p>'}</div>
         <div class="card"><h3>Gigs by category</h3>${ct.map((x) => bar(x[0], x[1], ct[0][1])).join("") || '<p class="note">No data yet.</p>'}</div>
-        <div class="card"><h3>Quality</h3><p>Completion rate: <b>${fin2 ? Math.round((cd.length / fin2) * 100) : 0}%</b></p><p>Verified employers: <b>${emps.filter((e) => e.verified).length}/${emps.length}</b></p><p>Minors with verified consent: <b>${stus.filter((s) => ageOf(s.birthdate) < 18 && s.consent_status === "verified").length}/${stus.filter((s) => ageOf(s.birthdate) < 18).length}</b></p></div>
+        <div class="card"><h3>Quality</h3><p>Completion rate: <b>${fin2 ? Math.round((cd.length / fin2) * 100) : 0}%</b></p><p>Verified employers: <b>${emps.filter((e) => e.verified).length}/${emps.length}</b></p><p>Minors with verified consent: <b>${minorsList.filter((s) => s.consent_status === "verified" && verifiedMinorIds.has(s.id)).length}/${minorsList.length}</b></p></div>
       </div>`;
     }
     if (t === "e") {
-      b = `<div class="card">${emps.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")} ${p.verified ? '<span class="chip v">Verified</span>' : '<span class="chip">Pending</span>'}${p.suspended ? '<span class="chip">Suspended</span>' : ""}${p.verification_path ? '<span class="chip sun">Doc uploaded</span>' : ""}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View document</button> ` : ""}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify" : "Verify"}</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button></span></div>`).join("") || '<p class="note">No employers yet.</p>'}</div>`;
+      b = `<div class="card">${emps.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")} ${p.verified ? '<span class="chip v">Verified</span>' : '<span class="chip">Pending</span>'}${p.suspended ? '<span class="chip">Suspended</span>' : ""}${p.verification_path ? '<span class="chip sun">Doc uploaded</span>' : '<span class="chip">No doc</span>'}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View document</button> ` : ""}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify" : "Verify"}</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button></span></div>`).join("") || '<p class="note">No employers yet.</p>'}</div>`;
     }
     if (t === "c") {
       b = `<div class="card"><h3>👪 Guardian Consents</h3>${(S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status)).map((c) => {
         const p = S.profs.find((x) => x.id === c.student_id) || {};
-        const completeDocs = !!(c.id_path && c.photo_path && c.signature_path);
+        const completeDocs = hasAllConsentDocs(c);
+        const verifiedNow = c.status === "approved" && completeDocs && p.consent_status === "verified";
         const docSummary = `${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Photo" : "✖ Photo"} · ${c.signature_path ? "✔ Sig" : "✖ Sig"}`;
-        return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate) ?? "—"} <span class="chip ${p.consent_status === "verified" ? "v" : "sun"}">${p.consent_status === "verified" ? "Approved" : c.revoked ? "Revoked" : "Pending review"}</span><br><span class="note">Guardian: ${esc(c.guardian_name || "—")} (${esc(c.relationship || "")}) ${esc(c.guardian_phone || "")} · ${docSummary} · ${c.submitted_at ? new Date(c.submitted_at).toLocaleDateString("en-PH") : ""}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${!c.revoked && p.consent_status !== "verified" && completeDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : ""}${c.revoked ? "" : `<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button>`}</span></div>`;
+        return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate) ?? "—"} <span class="chip ${verifiedNow ? "v" : "sun"}">${verifiedNow ? "Approved" : c.revoked ? "Revoked" : !completeDocs ? "Incomplete docs" : "Pending review"}</span><br><span class="note">Guardian: ${esc(c.guardian_name || "—")} (${esc(c.relationship || "")}) ${esc(c.guardian_phone || "")} · ${docSummary} · ${c.submitted_at ? new Date(c.submitted_at).toLocaleDateString("en-PH") : ""}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${!c.revoked && !verifiedNow && completeDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : ""}${c.revoked ? "" : `<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button>`}</span></div>`;
       }).join("") || '<p class="note">No consents yet.</p>'}</div>`;
     }
     if (t === "g") {
@@ -1897,7 +1915,13 @@ const views = {
       b = `<div class="card">${S.reps.map((r) => `<div class="row"><span>🚩 <b>${esc(gg(r.gig_id)?.t || "Removed gig")}</b>: ${esc(r.reason)}</span><span><span class="st">${r.status}</span> ${r.status === "Open" ? `<button class="btn sm" onclick="act(sb.from('reports').update({status:'Resolved'}).eq('id',${r.id}))">Resolve</button>` : ""}</span></div>`).join("") || '<p class="note">No reports.</p>'}</div>`;
     }
     if (t === "s") {
-      b = `<div class="card">${stus.map((p) => `<div class="row"><span><b>${esc(p.full_name)}</b> · ${esc(p.municipality || "")} · age ${ageOf(p.birthdate) ?? "—"} ${ageOf(p.birthdate) != null && ageOf(p.birthdate) < 18 ? `<span class="chip sun">consent ${p.consent_status}</span>` : ""}${p.suspended ? '<span class="chip">Suspended</span>' : ""}</span><button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button></div>`).join("") || '<p class="note">No Giglers yet.</p>'}</div>`;
+      const verifiedIds = new Set((S.crs || []).filter((c) => c.status === "approved" && hasAllConsentDocs(c)).map((c) => c.student_id));
+      b = `<div class="card">${stus.map((p) => {
+        const a = ageOf(p.birthdate);
+        const isMinor = a != null && a < 18;
+        const docMismatch = isMinor && p.consent_status === "verified" && !verifiedIds.has(p.id);
+        return `<div class="row"><span><b>${esc(p.full_name)}</b> · ${esc(p.municipality || "")} · age ${a ?? "—"} ${isMinor ? `<span class="chip ${docMismatch ? "sun" : p.consent_status === "verified" ? "v" : "sun"}">${docMismatch ? "⚠ Unverified docs" : `consent ${p.consent_status}`}</span>` : ""}${p.suspended ? '<span class="chip">Suspended</span>' : ""}</span><span>${docMismatch ? `<button class="btn sm alt" onclick="admRevoke('${p.id}')">Revoke consent</button> ` : ""}<button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button></span></div>`;
+      }).join("") || '<p class="note">No Giglers yet.</p>'}</div>`;
     }
     if (t === "v") {
       b = `<div class="g4"><div class="card stat">Fees pending<b>₱${allDue * FEE}</b></div><div class="card stat">Fees collected<b>₱${coll * FEE}</b></div></div>
@@ -2668,6 +2692,7 @@ async function submitApp(id, av, msg, btn) {
 
 async function apply(id, btn) {
   if (needStu()) return;
+  if (S.p?.suspended) return toast("Your account is suspended.");
   const g = gg(id);
   if (!g) return;
   if (g.d && g.d < tdy()) return toast("This gig's date has already passed.");
@@ -2927,6 +2952,7 @@ async function geocodeGigPin(prefix = "post") {
 
 async function postGig(e) {
   e.preventDefault();
+  if (S.p?.suspended) return toast("Your employer account is suspended.");
   const f = Object.fromEntries(new FormData(e.target));
   const b = e.target.querySelector("button.sun");
   const on = f.mode === "online";
@@ -4458,11 +4484,19 @@ async function tsk(s) {
 async function svP(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
-  const f = Object.fromEntries(fd);
-  f.email_notifs = fd.has("email_notifs");
-  f.gig_alerts = fd.has("gig_alerts");
-  f.payout_method = normalizePayoutMethod(f.payout_method);
-  if (f.payout_method === "Cash") f.payout_number = null;
+  const payoutMethod = normalizePayoutMethod(fd.get("payout_method"));
+  const f = {
+    school: String(fd.get("school") || "").trim() || null,
+    phone: String(fd.get("phone") || "").trim() || null,
+    municipality: String(fd.get("municipality") || "").trim(),
+    emergency_contact: String(fd.get("emergency_contact") || "").trim(),
+    emergency_phone: String(fd.get("emergency_phone") || "").trim(),
+    payout_method: payoutMethod || null,
+    payout_name: String(fd.get("payout_name") || "").trim() || null,
+    payout_number: payoutMethod === "Cash" ? null : (String(fd.get("payout_number") || "").trim() || null),
+    email_notifs: fd.has("email_notifs"),
+    gig_alerts: fd.has("gig_alerts"),
+  };
   if (f.phone && !isPH(f.phone)) return toast("Your mobile number must be 11 digits starting with 09.");
   if (!isPH(f.emergency_phone)) return toast("Emergency contact number must be 11 digits starting with 09.");
   if (!f.municipality) return toast("Choose your city or municipality.");
@@ -4597,8 +4631,14 @@ async function saveSetup(e) {
 async function svE(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
-  const f = Object.fromEntries(fd);
-  f.email_notifs = fd.has("email_notifs");
+  const isEmp = role() === "employer";
+  const nameVal = String(fd.get(isEmp ? "business_name" : "full_name") || "").trim();
+  const f = {
+    ...(isEmp ? { business_name: nameVal } : { full_name: nameVal }),
+    phone: String(fd.get("phone") || "").trim() || null,
+    municipality: String(fd.get("municipality") || "").trim() || null,
+    email_notifs: fd.has("email_notifs"),
+  };
   if (f.phone && !isPH(f.phone)) return toast("Mobile number must be 11 digits starting with 09.");
   const r = await sb.from("profiles").update(f).eq("id", S.user.id);
   if (r.error) return toast(r.error.message);
@@ -4621,16 +4661,20 @@ const consentLink = (t) => location.origin + "/#consent-" + t;
 function consentCard() {
   const p = S.p;
   const a = ageOf(p.birthdate);
-  const c = S.cr;
-  const ok = p.consent_status === "verified";
-  const sub = p.consent_status === "submitted" || c?.status === "submitted";
-  const gName = p.guardian_name || c?.guardian_name || "";
-  const gPhone = p.guardian_phone || c?.guardian_phone || "";
-  const gRel = c?.relationship || "";
+  const appReq = approvedConsentReq();
+  const c = appReq || (S.crs_me || []).find((x) => x.status === "submitted" && !x.revoked) || S.cr;
+  const pendingReq = (S.crs_me || []).find((x) => x.status === "pending") || (S.cr?.status === "pending" ? S.cr : null);
+  const ok = isMinorConsentVerified(p, appReq, true);
+  const needsDocsFlag = !ok && p.consent_status === "verified";
   const hasId = !!(c?.id_path);
   const hasPhoto = !!(c?.photo_path);
   const hasSig = !!(c?.signature_path);
   const hasAnyDoc = hasId || hasPhoto || hasSig;
+  const hasAllDocs = hasAllConsentDocs(c);
+  const sub = !ok && !c?.revoked && hasAllDocs && (c?.status === "submitted" || p.consent_status === "submitted");
+  const gName = (hasAllDocs ? (c?.guardian_name || p.guardian_name) : c?.guardian_name) || "";
+  const gPhone = (hasAllDocs ? (c?.guardian_phone || p.guardian_phone) : c?.guardian_phone) || "";
+  const gRel = c?.relationship || "";
 
   const emBlock = `<div class="consent-section">
     <div class="consent-section-title">🚑 Emergency Contact</div>
@@ -4660,9 +4704,13 @@ function consentCard() {
 
   const statusChip = ok
     ? '<span class="chip v" style="margin:0">✔ Parental consent approved</span>'
-    : sub
-      ? '<span class="chip sun" style="margin:0">⏳ Submitted · awaiting admin review</span>'
-      : '<span class="chip sun" style="margin:0">❗ Consent & docs required before applying</span>';
+    : needsDocsFlag
+      ? '<span class="chip sun" style="margin:0">⚠ Consent incomplete · docs required</span>'
+      : sub
+        ? '<span class="chip sun" style="margin:0">⏳ Submitted · awaiting admin review</span>'
+        : c?.revoked
+          ? '<span class="chip sun" style="margin:0">✖ Consent revoked · resubmit docs</span>'
+          : '<span class="chip sun" style="margin:0">❗ Consent & docs required before applying</span>';
 
   const docBadge = (label, present) =>
     `<span class="consent-doc-pill ${present ? "ok" : "miss"}">${present ? "✔" : "○"} ${label}</span>`;
@@ -4694,10 +4742,10 @@ function consentCard() {
       !ok
         ? `<div class="consent-section">
             <div class="consent-section-title">Consent Link for Parent / Guardian</div>
-            <p class="note" style="margin:0 0 8px">Before your minor account is approved, your parent/guardian must submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> via this private link:</p>
+            <p class="note" style="margin:0 0 8px">${needsDocsFlag ? "<b>Action needed:</b> Required guardian files are missing, so consent cannot stay approved. Ask your parent/guardian to submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> via this private link:" : "Before your minor account is approved, your parent/guardian must submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> via this private link:"}</p>
             ${
-              c && c.status === "pending"
-                ? `<input readonly value="${consentLink(c.token)}" onclick="this.select()"><p style="margin:8px 0 0;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm sun" onclick="copyC('${c.token}')">Copy link</button> <button type="button" class="btn sm" onclick="shareC('${c.token}')">Share</button> <button type="button" class="btn sm alt" onclick="newC()">New link</button></p>`
+              pendingReq
+                ? `<input readonly value="${consentLink(pendingReq.token)}" onclick="this.select()"><p style="margin:8px 0 0;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm sun" onclick="copyC('${pendingReq.token}')">Copy link</button> <button type="button" class="btn sm" onclick="shareC('${pendingReq.token}')">Share</button> <button type="button" class="btn sm alt" onclick="newC()">New link</button></p>`
                 : `<button type="button" class="btn sm sun" onclick="newC()">${sub ? "Create updated consent link" : "Create parent consent link"}</button>`
             }
           </div>`
@@ -5107,9 +5155,19 @@ async function aiReview(id) {
   modal(`<h2>🤖 AI second opinion</h2><div id="ai"><p class="note">Checking…</p></div><p class="note">Automatic rules flagged: ${esc(g.rn || "")}</p><button class="btn alt" onclick="closeM()">Close</button>`);
   let t = "";
   try {
+    const { data } = await sb.auth.getSession();
+    const token = data?.session?.access_token;
+    if (!token) {
+      $("#ai").innerHTML = '<p class="note">Admin sign-in session required for AI review.</p>';
+      return;
+    }
     const r = await fetch("/api/review", {
       method: "POST",
-      headers: { "content-type": "application/json", "x-giglet": "1" },
+      headers: {
+        "content-type": "application/json",
+        "x-giglet": "1",
+        Authorization: `Bearer ${token}`,
+      },
       body: JSON.stringify({ title: g.t, description: g.x, requirements: g.q, perks: g.p, rate: g.r, hours: effHrs(g), mode: g.mode }),
     });
     if (r.ok) t = (await r.json()).text;
@@ -5120,16 +5178,20 @@ const gset = (g, s, n) => act(sb.rpc("admin_gig_review", { g, s, note: n }), s =
 
 function admQueue() {
   const fg = S.gigs.filter((g) => g.rs === "flagged");
-  const au = S.profs.filter((p) => p.role === "employer" && p.verify_level === "auto" && p.verified);
+  const pe = S.profs.filter((p) => p.role === "employer" && !p.verified && p.verification_path && !p.suspended);
+  const au = S.profs.filter((p) => p.role === "employer" && p.verified && (p.verify_level === "auto" || !p.verification_path));
+  const am = S.profs.filter((p) => p.role === "student" && ageOf(p.birthdate) != null && ageOf(p.birthdate) < 18 && p.consent_status === "verified" && !(S.crs || []).some((c) => c.student_id === p.id && c.status === "approved" && hasAllConsentDocs(c)));
   const cs = (S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status) && !c.reviewed && !c.revoked);
   const rp = S.reps.filter((r) => r.status === "Open");
   const sn = S.profs.filter((p) => p.role === "student" && !p.suspended && (S.stu[p.id]?.no_shows || 0) >= 2);
-  const tot = fg.length + au.length + cs.length + rp.length + sn.length;
+  const tot = fg.length + pe.length + au.length + am.length + cs.length + rp.length + sn.length;
   const sec = (t, n, body) => (n ? `<div class="card" style="margin-bottom:16px"><h3>${t} <span class="cnt">${n}</span></h3>${body}</div>` : "");
   return `<div class="card" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">${gigi(tot ? "wow" : "happy", "shield", 74)}<div style="flex:1;min-width:200px"><h3>Review queue</h3><p class="note">${tot ? `${tot} item(s) need review.` : "🎉 All clear! Nothing needs moderation right now."}</p></div><span class="chip ${AUTOV ? "v" : ""}">Auto-verify employers: ${AUTOV ? "On" : "Off"}</span> <button class="btn sm alt" onclick="rpc('admin_set_config',{k:'auto_verify',v:'${AUTOV ? "off" : "on"}'});AUTOV=!AUTOV">Turn ${AUTOV ? "off" : "on"}</button></div><div style="margin-top:16px"></div>
     ${sec("🚩 Flagged gigs", fg.length, fg.map((g) => `<div class="row"><div><b>${esc(g.t)}</b> · ${esc(en(g))}<br><span class="note">Why: ${esc(g.rn || "flagged")}</span></div><div><button class="btn sm" onclick="gset(${g.id},'approved',null)">Approve</button> <button class="btn sm bad" onclick="admReject(${g.id})">Reject</button> <button class="btn sm alt" onclick="aiReview(${g.id})">🤖 AI opinion</button></div></div>`).join(""))}
-    ${sec("🏢 Employers to spot-check", au.length, au.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> ` : ""}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Keep</button> <button class="btn sm bad" onclick="rpc('admin_verify',{u:'${p.id}',v:false})">Revoke</button></span></div>`).join(""))}
-    ${sec("👪 Parental consents", cs.length, cs.map((c) => { const p = S.profs.find((x) => x.id === c.student_id) || {}; const okDocs = !!(c.id_path && c.photo_path && c.signature_path); return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · guardian ${esc(c.guardian_name || "—")}<br><span class="note">${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Picture" : "✖ Picture"} · ${c.signature_path ? "✔ Signature" : "✖ Signature"}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${okDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : '<span class="chip sun">Incomplete docs</span> '}<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button></span></div>`; }).join(""))}
+    ${sec("🏢 Employers awaiting verification", pe.length, pe.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span><button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> <button class="btn sm sun" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Approve</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend</button></span></div>`).join(""))}
+    ${sec("🏢 Employers to spot-check (no doc / auto-verified)", au.length, au.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> ` : '<span class="chip sun">No doc uploaded</span> '}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Keep</button> <button class="btn sm bad" onclick="rpc('admin_verify',{u:'${p.id}',v:false})">Revoke</button></span></div>`).join(""))}
+    ${sec("🚨 Minor consents missing docs", am.length, am.map((p) => `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate)}<br><span class="note">Marked verified without complete 3 guardian documents</span></span><span><button class="btn sm bad" onclick="admRevoke('${p.id}')">Revoke consent</button></span></div>`).join(""))}
+    ${sec("👪 Parental consents", cs.length, cs.map((c) => { const p = S.profs.find((x) => x.id === c.student_id) || {}; const okDocs = hasAllConsentDocs(c); return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · guardian ${esc(c.guardian_name || "—")}<br><span class="note">${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Picture" : "✖ Picture"} · ${c.signature_path ? "✔ Signature" : "✖ Signature"}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${okDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : '<span class="chip sun">Incomplete docs</span> '}<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button></span></div>`; }).join(""))}
     ${sec("📣 Open reports", rp.length, rp.map((r) => `<div class="row"><span>🚩 <b>${esc(gg(r.gig_id)?.t || "Removed gig")}</b>: ${esc(r.reason)}</span><span><button class="btn sm" onclick="act(sb.from('reports').update({status:'Resolved'}).eq('id',${r.id}))">Resolve</button></span></div>`).join(""))}
     ${sec("⚠ Repeated no-shows", sn.length, sn.map((p) => `<div class="row"><span><b>${esc(p.full_name)}</b> · ${S.stu[p.id].no_shows} no-shows</span><button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend</button></div>`).join(""))}`;
 }

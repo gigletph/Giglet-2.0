@@ -39,8 +39,18 @@ export function buildNotifyEmailHtml(body, site) {
 </html>`;
 }
 
+function sameSecret(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
+  const max = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < max; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
 export async function onRequestPost({ request, env }) {
-  if (!env.NOTIFY_SECRET || request.headers.get("x-secret") !== env.NOTIFY_SECRET) return new Response("Unauthorized", { status: 401 });
+  if (!sameSecret(request.headers.get("x-secret") || "", env.NOTIFY_SECRET || "")) return new Response("Unauthorized", { status: 401 });
   if (!env.BREVO_API_KEY || !env.MAIL_FROM) return new Response("Email is not configured", { status: 503 });
   const b = await request.json().catch(() => null);
   if (!b || !b.to || !b.body || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.to)) return new Response("Bad request", { status: 400 });
