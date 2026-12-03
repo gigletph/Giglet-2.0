@@ -125,6 +125,18 @@ create table if not exists reports (
   created_at timestamptz default now()
 );
 
+create table if not exists safety_alerts (
+  id bigint generated always as identity primary key,
+  student_id uuid references profiles(id) on delete cascade,
+  actor_id uuid references profiles(id) on delete set null,
+  gig_id bigint references gigs(id) on delete set null,
+  kind text not null default 'minor_safety',
+  severity text not null default 'caution' check (severity in ('caution', 'block', 'critical')),
+  detail text not null,
+  status text not null default 'Open' check (status in ('Open', 'Resolved', 'Dismissed')),
+  created_at timestamptz default now()
+);
+
 create table if not exists consent_requests (
   id bigint generated always as identity primary key,
   student_id uuid not null references profiles(id) on delete cascade,
@@ -227,6 +239,12 @@ alter table consent_requests add column if not exists reviewed boolean default f
 do $$ begin
   alter table consent_requests drop constraint if exists consent_requests_status_check;
   alter table consent_requests add constraint consent_requests_status_check check (status in ('pending', 'submitted', 'approved', 'expired'));
+exception when others then null;
+end $$;
+
+do $$ begin
+  alter table safety_alerts drop constraint if exists safety_alerts_status_check;
+  alter table safety_alerts add constraint safety_alerts_status_check check (status in ('Open', 'Resolved', 'Dismissed'));
 exception when others then null;
 end $$;
 
@@ -370,10 +388,16 @@ alter table applications enable row level security;
 alter table messages enable row level security;
 alter table notifications enable row level security;
 alter table reports enable row level security;
+alter table safety_alerts enable row level security;
 alter table consent_requests enable row level security;
 alter table announcements enable row level security;
 alter table feedback enable row level security;
 alter table app_config enable row level security;
+
+drop policy if exists sa_sel on safety_alerts;
+drop policy if exists sa_adm on safety_alerts;
+create policy sa_sel on safety_alerts for select using (student_id = auth.uid() or actor_id = auth.uid() or is_admin());
+create policy sa_adm on safety_alerts for all using (is_admin()) with check (is_admin());
 
 -- Profiles policies (strictly column-scoped; sensitive columns protected by profile_guard trigger)
 drop policy if exists p_sel on profiles;
@@ -566,6 +590,8 @@ declare
   g record;
   emp record;
   stu_age int;
+  day_hrs numeric := 0;
+  txt_blob text := '';
 begin
   if auth.uid() is null or is_admin() then return new; end if;
   if new.student_id <> auth.uid() then raise exception 'Not allowed'; end if;
@@ -595,6 +621,23 @@ begin
     if g.mode = 'online' then
       raise exception 'Online gigs are for ages 18+';
     end if;
+    if (coalesce(trim(g.start_time), '') ~ '^\d{1,2}:\d{2}' and left(trim(g.start_time), 5)::time < time '06:00')
+       or (coalesce(trim(g.end_time), '') ~ '^\d{1,2}:\d{2}' and left(trim(g.end_time), 5)::time > time '20:00') then
+      raise exception 'Minor shifts must be within daytime hours (6:00 AM - 8:00 PM)';
+    end if;
+    select coalesce(sum(g2.hours), 0) into day_hrs
+    from applications a2
+    join gigs g2 on g2.id = a2.gig_id
+    where a2.student_id = sp.id
+      and a2.status in ('Pending', 'Accepted')
+      and g2.work_date = g.work_date;
+    if coalesce(day_hrs, 0) + coalesce(g.hours, 0) > 8 then
+      raise exception 'Minors cannot exceed 8 total gig hours on the same day';
+    end if;
+    txt_blob := coalesce(g.title, '') || ' ' || coalesce(g.description, '') || ' ' || coalesce(g.requirements, '');
+    if txt_blob ~* '\y(alcohol|liquor|beer|nightclub|bartender|casino|gambling|betting|welding|chainsaw|scaffolding|rooftop|excavation|chemical|pesticide|overnight|graveyard|night\s*shift|escort|bikini|lingerie|registration\s*fee|placement\s*fee)\y' then
+      raise exception 'Listing blocked by Minor Safety Protocol (hazardous or restricted terms)';
+    end if;
     if sp.consent_status <> 'verified' or not exists (
       select 1 from consent_requests cr
       where cr.student_id = sp.id
@@ -616,6 +659,43 @@ begin
 end $$;
 drop trigger if exists app_insert_guard_t on applications;
 create trigger app_insert_guard_t before insert on applications for each row execute function app_insert_guard();
+
+create or replace function message_insert_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  sp record;
+  stu_age int;
+  adm record;
+  msg_txt text := coalesce(new.body, '');
+begin
+  select id, birthdate, full_name into sp from profiles where id = new.student_id;
+  if sp.birthdate is not null then
+    stu_age := date_part('year', age(sp.birthdate))::int;
+    if stu_age < 18 then
+      if msg_txt ~* '(registration\s*fee|placement\s*fee|processing\s*fee|deposit\s*first|pay.*before|send\s*(gcash|maya|money|load)|cash\s*bond|send.*(pic|photo|selfie|video|nude|body)|private\s*photo|alone\s*in\s*(my|a)\s*room|don''?t\s*tell\s*(your\s*)?(mom|dad|parent|guardian))' then
+        raise exception 'Blocked by Minor Safety Protocol: prohibited fee, private photo, or secrecy request.';
+      end if;
+      if msg_txt ~* '(09[0-9]{9}|\+639[0-9]{9}|telegram|viber|whatsapp|dm\s*me\s*on|add\s*me\s*on)' then
+        insert into safety_alerts (student_id, actor_id, gig_id, kind, severity, detail)
+        values (
+          new.student_id,
+          new.sender_id,
+          new.gig_id,
+          'minor_chat_contact',
+          'caution',
+          'Off-platform contact or phone number shared in minor chat: ' || left(msg_txt, 160)
+        );
+        for adm in select id from profiles where role = 'admin' loop
+          insert into notifications (user_id, body)
+          values (adm.id, 'Minor Safety Alert: off-platform contact flagged in chat for ' || coalesce(sp.full_name, 'Minor Gigler') || '.');
+        end loop;
+      end if;
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists message_insert_guard_t on messages;
+create trigger message_insert_guard_t before insert on messages for each row execute function message_insert_guard();
 
 create or replace function fill_gig() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -894,7 +974,9 @@ begin
         'admin_gig_review',
         'export_data',
         'complete_oauth_profile',
-        'ensure_profile'
+        'ensure_profile',
+        'log_minor_safety_alert',
+        'admin_resolve_safety_alert'
       ])
   loop
     execute 'drop function if exists ' || fn.sig || ' cascade';
@@ -952,7 +1034,7 @@ end $$;
 grant execute on function ensure_profile() to authenticated;
 
 create or replace function create_consent_request() returns text
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = public, extensions as $$
 declare tok text;
 begin
   if auth.uid() is null then raise exception 'Not logged in'; end if;
@@ -960,7 +1042,7 @@ begin
     raise exception 'Only Gigler accounts can create consent requests';
   end if;
   update consent_requests set status = 'expired' where student_id = auth.uid() and status = 'pending';
-  tok := encode(gen_random_bytes(16), 'hex');
+  tok := replace(gen_random_uuid()::text, '-', '');
   insert into consent_requests (student_id, token, status) values (auth.uid(), tok, 'pending');
   return tok;
 end $$;
@@ -1279,6 +1361,51 @@ begin
   where id = uid;
 end $$;
 grant execute on function complete_oauth_profile(text, text, date, text, text, text, text, text) to authenticated;
+
+create or replace function log_minor_safety_alert(
+  p_student_id uuid,
+  p_kind text,
+  p_severity text,
+  p_detail text,
+  p_gig_id bigint default null
+) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  adm record;
+  sname text;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if p_severity not in ('caution', 'block', 'critical') then
+    raise exception 'Invalid severity';
+  end if;
+  select full_name into sname from profiles where id = p_student_id;
+  insert into safety_alerts (student_id, actor_id, gig_id, kind, severity, detail)
+  values (
+    coalesce(p_student_id, uid),
+    uid,
+    p_gig_id,
+    left(coalesce(nullif(trim(p_kind), ''), 'minor_safety'), 60),
+    p_severity,
+    left(coalesce(nullif(trim(p_detail), ''), 'Flagged by AI Minor Safety Monitor'), 400)
+  );
+  if p_severity in ('block', 'critical') then
+    for adm in select id from profiles where role = 'admin' loop
+      insert into notifications (user_id, body)
+      values (adm.id, '🛡️ Minor Safety Block (' || coalesce(sname, 'Minor') || '): ' || left(coalesce(p_detail, ''), 120));
+    end loop;
+  end if;
+end $$;
+grant execute on function log_minor_safety_alert(uuid, text, text, text, bigint) to authenticated;
+
+create or replace function admin_resolve_safety_alert(p_id bigint, p_status text default 'Resolved') returns void
+language plpgsql security definer set search_path = public as $$
+declare next_status text := case when p_status in ('Resolved', 'Dismissed') then p_status else 'Resolved' end;
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  update safety_alerts set status = next_status where id = p_id;
+end $$;
+grant execute on function admin_resolve_safety_alert(bigint, text) to authenticated;
 
 -- 10. Optional Admin Setup Helper (run after creating the user in Authentication -> Users)
 -- insert into public.profiles (id, role, full_name, verified)

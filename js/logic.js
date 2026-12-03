@@ -626,3 +626,271 @@ export function isStudentEligibleToApply(profile, consentReq = null) {
   if (profile.role && profile.role !== "student") return false;
   return isMinorConsentVerified(profile, consentReq, true);
 }
+
+function toClockMinutes(val) {
+  if (!val || typeof val !== "string") return null;
+  const m = val.trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+export function classifyAccountAge(profile) {
+  if (!profile) {
+    return {
+      kind: "guest",
+      age: null,
+      isMinor: false,
+      isAdult: false,
+      label: "Visitor",
+      shortBadge: "Guest",
+      rulesSummary: "",
+    };
+  }
+  const role = profile.role || "student";
+  if (role === "employer") {
+    return {
+      kind: "employer",
+      age: null,
+      isMinor: false,
+      isAdult: true,
+      label: "Employer Account",
+      shortBadge: "Employer",
+      rulesSummary: "Verified employers post safe, ₱65+/hr gigs and respect 15–17 minor rules.",
+    };
+  }
+  if (role === "admin") {
+    return {
+      kind: "admin",
+      age: null,
+      isMinor: false,
+      isAdult: true,
+      label: "Admin Moderator",
+      shortBadge: "Admin",
+      rulesSummary: "Platform moderation and minor safety oversight.",
+    };
+  }
+  const age = ageOf(profile.birthdate);
+  if (age == null || Number.isNaN(age)) {
+    return {
+      kind: "unverified",
+      age: null,
+      isMinor: false,
+      isAdult: false,
+      label: "Age Unverified",
+      shortBadge: "⚠ Age unverified",
+      rulesSummary: "Add your birthdate to confirm 15+ eligibility and minor protection status.",
+    };
+  }
+  if (age < 15) {
+    return {
+      kind: "underage",
+      age,
+      isMinor: true,
+      isAdult: false,
+      label: `Under 15 (Age ${age} · Not Eligible)`,
+      shortBadge: "Under 15",
+      rulesSummary: "Under 15 cannot apply for work on Giglet (RA 9231).",
+    };
+  }
+  if (age < 18) {
+    return {
+      kind: "minor",
+      age,
+      isMinor: true,
+      isAdult: false,
+      label: `Minor (Age ${age} · Protected Mode)`,
+      shortBadge: `🛡️ Minor (${age})`,
+      rulesSummary:
+        "Strict Minor Protocol: Verified 3-doc guardian consent required · Daytime physical shifts only (6:00 AM – 8:00 PM) · Max 8 hrs/day · AI Safety Monitor active.",
+    };
+  }
+  return {
+    kind: "adult",
+    age,
+    isMinor: false,
+    isAdult: true,
+    label: `Adult (Age ${age} · Full Access)`,
+    shortBadge: "✔ Adult (18+)",
+    rulesSummary: "Adult status confirmed (18+): No guardian consent needed; full physical & online gig access.",
+  };
+}
+
+const MINOR_HAZARD_RE =
+  /\b(alcohol|liquor|beer|nightclub|clubbing|bar\s+tender|bartender|casino|gambling|betting|welding|chainsaw|scaffolding|rooftop|excavation|chemical|pesticide|overnight|graveyard|night\s*shift|escort|bikini|lingerie|registration\s*fee|placement\s*fee)\b/i;
+
+export function checkMinorGigSafety(gig, profile, sameDayBookedHours = 0) {
+  const ageInfo = classifyAccountAge(profile);
+  if (ageInfo.isAdult) return { allowed: true, isMinor: false, reasons: [] };
+  if (ageInfo.kind === "unverified") {
+    return { allowed: false, isMinor: false, reasons: ["Add your birthdate first so we can verify 15+ / minor rules."] };
+  }
+  if (ageInfo.kind === "underage") {
+    return { allowed: false, isMinor: true, reasons: ["Giglet work is restricted to ages 15 and up (RA 9231)."] };
+  }
+
+  const reasons = [];
+  if (!gig) return { allowed: false, isMinor: true, reasons: ["Gig not found."] };
+  if (gig.mode === "online") {
+    reasons.push("Online/remote gigs are restricted to ages 18+ for minor safety.");
+  }
+  const stMin = toClockMinutes(gig.stt || gig.start_time || "");
+  const etMin = toClockMinutes(gig.ett || gig.end_time || "");
+  if (stMin != null && stMin < 6 * 60) {
+    reasons.push("Minor shifts cannot start before 6:00 AM.");
+  }
+  if (etMin != null && etMin > 20 * 60) {
+    reasons.push("Minor shifts must end by 8:00 PM (daytime curfew).");
+  }
+  const shiftHrs = computeEffectiveHours(gig);
+  if (shiftHrs > 8) {
+    reasons.push("Minors cannot take shifts longer than 8 hours.");
+  }
+  if ((Number(sameDayBookedHours) || 0) + shiftHrs > 8) {
+    reasons.push("Combined gigs on the same day cannot exceed 8 hours for minors.");
+  }
+  const blob = `${gig.t || gig.title || ""} ${gig.x || gig.description || ""} ${gig.q || gig.requirements || ""}`;
+  if (MINOR_HAZARD_RE.test(blob)) {
+    reasons.push("This listing contains restricted or hazardous terms for minors under 18.");
+  }
+  return { allowed: reasons.length === 0, isMinor: true, reasons };
+}
+
+export function analyzeMinorSafetyText(text = "") {
+  const raw = String(text || "").trim();
+  if (!raw) return { risk: "safe", categories: [], reason: "" };
+
+  const categories = [];
+  let risk = "safe";
+  const reasons = [];
+
+  if (/(registration\s*fee|placement\s*fee|processing\s*fee|deposit\s*first|pay.*before|send\s*(gcash|maya|money|load)|cash\s*bond)/i.test(raw)) {
+    risk = "block";
+    categories.push("fee_scam");
+    reasons.push("Asking a minor for fees, deposits, or money is strictly prohibited.");
+  }
+  if (/(send.*(pic|photo|selfie|video|nude|body)|private\s*photo|hotel|motel|alone\s*in\s*(my|a)\s*room|don'?t\s*tell\s*(your\s*)?(mom|dad|parent|guardian)|keep.*secret)/i.test(raw)) {
+    risk = "block";
+    categories.push("minor_grooming_risk");
+    reasons.push("Blocked by Minor Safety Protocol: inappropriate meetup, secrecy, or private photo request.");
+  }
+  if (/(overnight|graveyard|midnight|11\s*pm|12\s*am|1\s*am|2\s*am|3\s*am|4\s*am|alcohol|liquor|drinking\s*session|bar\s*job)/i.test(raw)) {
+    risk = "block";
+    categories.push("minor_curfew_hazard");
+    reasons.push("Blocked by Minor Safety Protocol: late-night hours or age-restricted setting for under-18.");
+  }
+  if (risk !== "block" && /(09\d{9}|\+639\d{9}|telegram|viber|whatsapp|dm\s*me\s*on|add\s*me\s*on\s*(fb|facebook|ig|tiktok|snap)|home\s*address)/i.test(raw)) {
+    risk = "caution";
+    categories.push("off_platform_contact");
+    reasons.push("Safety reminder for minors: keep conversations inside Giglet and do not share personal phone numbers or home addresses.");
+  }
+
+  return {
+    risk,
+    categories,
+    reason: reasons[0] || "",
+  };
+}
+
+export const GIG_REWARDS = [
+  {
+    id: "first_hop",
+    icon: "🌱",
+    title: "First Gig Starter",
+    reqLabel: "Complete 1 verified gig",
+    target: 1,
+    metric: "done",
+    bonusXp: 35,
+    perk: "Unlocks Stamp #1 on your Passport + Trust Score activation",
+  },
+  {
+    id: "triple_hopper",
+    icon: "⚡",
+    title: "3-Gig Achiever",
+    reqLabel: "Complete 3 verified gigs",
+    target: 3,
+    metric: "done",
+    bonusXp: 75,
+    perk: "Unlocks Rising Hopper tier + Priority Smart Match badge",
+  },
+  {
+    id: "five_pro",
+    icon: "🏆",
+    title: "5-Gig Rising Pro",
+    reqLabel: "Complete 5 verified gigs",
+    target: 5,
+    metric: "done",
+    bonusXp: 125,
+    perk: "Unlocks 'Pro Earner' highlight for employers reviewing applicants",
+  },
+  {
+    id: "five_star",
+    icon: "⭐",
+    title: "5★ Community Favorite",
+    reqLabel: "Earn a 5-star employer rating",
+    target: 5,
+    metric: "fiveStar",
+    bonusXp: 50,
+    perk: "Displays '5★ Rated' standout mark on your Giglet Passport",
+  },
+  {
+    id: "scholar_earner",
+    icon: "🎓",
+    title: "Certified Safe Earner",
+    reqLabel: "1+ gig & 2+ Learning micro-certs",
+    target: 2,
+    metric: "scholar",
+    bonusXp: 100,
+    perk: "Unlocks Verified Safe Earner ribbon on your public CV",
+  },
+];
+
+export function computeGigRewards(completedApps = [], certsCount = 0) {
+  const apps = Array.isArray(completedApps) ? completedApps : [];
+  const doneCount = apps.length;
+  const certs = Number(certsCount) || 0;
+  const hasFiveStar = apps.some((a) => {
+    const q = Number(a?.rating_quality || 0);
+    const p = Number(a?.rating_punctuality || 0);
+    const t = Number(a?.rating_attitude || 0);
+    return q + p + t > 0 && Math.round((q + p + t) / 3) >= 5;
+  });
+
+  const unlocked = [];
+  const locked = [];
+  let totalBonusXp = 0;
+
+  for (const r of GIG_REWARDS) {
+    let current = 0;
+    if (r.metric === "done") current = doneCount;
+    else if (r.metric === "fiveStar") current = hasFiveStar ? 5 : 0;
+    else if (r.metric === "scholar") current = doneCount >= 1 ? Math.min(2, certs) : 0;
+
+    const done = current >= r.target;
+    const item = {
+      ...r,
+      current,
+      done,
+      pct: done ? 100 : Math.min(95, Math.max(4, Math.round((current / Math.max(1, r.target)) * 100))),
+    };
+    if (done) {
+      unlocked.push(item);
+      totalBonusXp += r.bonusXp;
+    } else {
+      locked.push(item);
+    }
+  }
+
+  return {
+    unlocked,
+    locked,
+    next: locked[0] || null,
+    unlockedIds: unlocked.map((x) => x.id),
+    totalBonusXp,
+    doneCount,
+    hasFiveStar,
+  };
+}
+

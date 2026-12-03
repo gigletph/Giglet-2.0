@@ -28,6 +28,11 @@ import {
   hasAllConsentDocs,
   isMinorConsentVerified,
   isStudentEligibleToApply,
+  classifyAccountAge,
+  checkMinorGigSafety,
+  analyzeMinorSafetyText,
+  GIG_REWARDS,
+  computeGigRewards,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 
@@ -223,6 +228,55 @@ test("isMinorConsentVerified & isStudentEligibleToApply reject minor accounts wi
   const adult = { role: "student", birthdate: "2002-01-01", consent_status: "verified" };
   assert.equal(isMinorConsentVerified(adult, null), true);
   assert.equal(isStudentEligibleToApply({ ...adult, suspended: true }, null), false);
+});
+
+test("classifyAccountAge & checkMinorGigSafety enforce strict minor vs adult boundaries", () => {
+  const minor = { role: "student", birthdate: "2010-05-01" };
+  const adult = { role: "student", birthdate: "2001-05-01" };
+  const unverified = { role: "student", birthdate: null };
+
+  assert.equal(classifyAccountAge(minor).kind, "minor");
+  assert.equal(classifyAccountAge(minor).isMinor, true);
+  assert.equal(classifyAccountAge(adult).kind, "adult");
+  assert.equal(classifyAccountAge(adult).isAdult, true);
+  assert.equal(classifyAccountAge(unverified).kind, "unverified");
+
+  const onlineGig = { mode: "online", stt: "09:00", ett: "12:00", hr: 3, t: "Data Entry" };
+  assert.equal(checkMinorGigSafety(onlineGig, minor).allowed, false);
+  assert.equal(checkMinorGigSafety(onlineGig, adult).allowed, true);
+
+  const lateGig = { mode: "physical", stt: "18:00", ett: "21:30", hr: 3.5, t: "Event Crew" };
+  assert.equal(checkMinorGigSafety(lateGig, minor).allowed, false);
+
+  const safeDayGig = { mode: "physical", stt: "09:00", ett: "13:00", hr: 4, t: "Booth Assistant" };
+  assert.equal(checkMinorGigSafety(safeDayGig, minor, 2).allowed, true);
+  assert.equal(checkMinorGigSafety(safeDayGig, minor, 5).allowed, false);
+
+  assert.equal(analyzeMinorSafetyText("Please send ₱200 registration fee on GCash first").risk, "block");
+  assert.equal(analyzeMinorSafetyText("Don't tell your mom, send a selfie tonight").risk, "block");
+  assert.equal(analyzeMinorSafetyText("Message me on Telegram 09171234567").risk, "caution");
+  assert.equal(analyzeMinorSafetyText("See you at Koronadal City Hall booth at 9 AM!").risk, "safe");
+});
+
+test("computeGigRewards tracks completed gig milestones and bonus perks", () => {
+  assert.equal(GIG_REWARDS.length, 5);
+  const zero = computeGigRewards([], 0);
+  assert.equal(zero.unlocked.length, 0);
+  assert.equal(zero.next.id, "first_hop");
+
+  const three = computeGigRewards(
+    [
+      { rating_quality: 5, rating_punctuality: 5, rating_attitude: 5 },
+      { rating_quality: 4, rating_punctuality: 4, rating_attitude: 4 },
+      { rating_quality: 5, rating_punctuality: 4, rating_attitude: 5 },
+    ],
+    2
+  );
+  assert.ok(three.unlockedIds.includes("first_hop"));
+  assert.ok(three.unlockedIds.includes("triple_hopper"));
+  assert.ok(three.unlockedIds.includes("five_star"));
+  assert.ok(three.unlockedIds.includes("scholar_earner"));
+  assert.equal(three.unlockedIds.includes("five_pro"), false);
 });
 
 test("i18n translations have full key parity across en, fil, ceb, hil", () => {

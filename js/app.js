@@ -28,6 +28,11 @@ import {
   hasAllConsentDocs,
   isMinorConsentVerified,
   isStudentEligibleToApply,
+  classifyAccountAge,
+  checkMinorGigSafety,
+  analyzeMinorSafetyText,
+  GIG_REWARDS,
+  computeGigRewards,
 } from "./logic.js";
 import { LANGUAGES, getTX } from "./i18n.js";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
@@ -85,6 +90,7 @@ const S = {
   fbs: [],
   anns: [],
   ann: null,
+  safetyAlerts: [],
   lang: ls("lang", "en"),
   saved: JSON.parse(ls("saved", "[]") || "[]"),
   recent: JSON.parse(ls("recent", "[]") || "[]"),
@@ -126,6 +132,7 @@ let CLOUD_SYNCED_AT = null;
 let POST_MAP = null;
 let POST_MARKER = null;
 let FOCUS_GIG_ID = null;
+let PIN_SPOT_MODE = false;
 let sb = null;
 
 const ukey = (k) => `${k}_${S.user?.id || "guest"}`;
@@ -458,11 +465,16 @@ async function loadExtra() {
   S.crs = [];
   S.fbs = [];
   S.anns = [];
+  S.safetyAlerts = [];
   try {
     if (role() === "student" && S.user) {
       const r = await sb.from("consent_requests").select("*").eq("student_id", S.user.id).order("id", { ascending: false }).limit(10);
       S.crs_me = r.data || [];
       S.cr = getBestConsentReq(S.crs_me);
+      try {
+        const sa = await sb.from("safety_alerts").select("*").eq("student_id", S.user.id).order("id", { ascending: false }).limit(20);
+        if (sa.data) S.safetyAlerts = sa.data;
+      } catch {}
     }
     if (role() === "admin" && S.user) {
       const [a, b, c, d] = await Promise.all([
@@ -475,6 +487,10 @@ async function loadExtra() {
       S.fbs = b.data || [];
       S.anns = c.data || [];
       AUTOV = d.data !== "off";
+      try {
+        const sa = await sb.from("safety_alerts").select("*").order("id", { ascending: false }).limit(60);
+        if (sa.data) S.safetyAlerts = sa.data;
+      } catch {}
     }
   } catch (e) {
     console.warn("loadExtra skipped optional tables:", e?.message || e);
@@ -699,13 +715,27 @@ function chrome() {
   } else if (userRole === "admin") {
     navLinks =
       `<button class="lk dk ${r === "admin" && TB.a === "q" ? "on" : ""}" onclick="TB.a='q';go('admin');render()">${tx.nav.adminQueue}</button>` +
+      `<button class="lk dk ${r === "admin" && TB.a === "mprot" ? "on" : ""}" onclick="TB.a='mprot';go('admin');render()">🛡️ Minors</button>` +
       `<button class="lk dk ${r === "admin" && TB.a === "o" ? "on" : ""}" onclick="TB.a='o';go('admin');render()">Overview</button>` +
       `<button class="lk dk ${r === "admin" && TB.a === "e" ? "on" : ""}" onclick="TB.a='e';go('admin');render()">Employers</button>` +
-      `<button class="lk dk ${r === "admin" && TB.a === "c" ? "on" : ""}" onclick="TB.a='c';go('admin');render()">Consents</button>` +
-      `<button class="lk dk ${r === "admin" && TB.a === "r" ? "on" : ""}" onclick="TB.a='r';go('admin');render()">Reports</button>`;
+      `<button class="lk dk ${r === "admin" && TB.a === "c" ? "on" : ""}" onclick="TB.a='c';go('admin');render()">Consents</button>`;
   }
 
   const showChatAndNotif = u && userRole !== "admin";
+  const ageChipHtml = (() => {
+    if (!u || userRole !== "student") return "";
+    const ai = classifyAccountAge(S.p);
+    if (ai.kind === "minor") {
+      return `<button type="button" class="age-status-chip minor dk" onclick="TB.s='safety';go('student');render()" title="Minor Protection Active (Under 18)">🛡️ Minor · ${ai.age}y</button>`;
+    }
+    if (ai.kind === "adult") {
+      return `<button type="button" class="age-status-chip adult dk" onclick="profile()" title="Adult 18+ Verified — Not a Minor">✔ Adult · 18+</button>`;
+    }
+    if (ai.kind === "underage") {
+      return `<button type="button" class="age-status-chip warn dk" onclick="ageMsg()">⛔ Under 15</button>`;
+    }
+    return `<button type="button" class="age-status-chip warn dk" onclick="setupModal()" title="Verify your birthdate">⚠ Verify Age</button>`;
+  })();
   $("#nav").innerHTML = `
     <div class="logo" role="link" tabindex="0" aria-label="Giglet home" onclick="go('home')" onkeydown="if(event.key==='Enter')go('home')">
       <svg width="38" height="38" viewBox="0 0 100 100" aria-hidden="true"><use href="#frog"/></svg>
@@ -713,6 +743,7 @@ function chrome() {
       <button class="age" onclick="event.stopPropagation();ageInfo()" aria-label="Age requirements 15+">15+</button>
     </div>
     ${navLinks}
+    ${ageChipHtml}
     ${showChatAndNotif ? `<button class="lk dk ${r === "inbox" ? "on" : ""}" aria-label="${tx.nav.chats}" onclick="go('inbox')">${ic("chat")}${un ? ` <span class="cnt">${un}</span>` : ""}</button>` : ""}
     ${showChatAndNotif ? `<button class="lk ${r === "notifications" ? "on" : ""}" aria-label="${tx.nav.alerts}" onclick="notes()">${ic("bell")}${nn ? ` <span class="cnt">${nn}</span>` : ""}</button>` : ""}
     <button class="acct" onclick="menu()" aria-haspopup="dialog" aria-label="Open account menu">
@@ -1209,11 +1240,15 @@ const views = {
         <button type="button" class="btn sm alt" onclick="mapZoom(1)" aria-label="Zoom in">＋</button>
         <button type="button" class="btn sm alt" onclick="mapZoom(-1)" aria-label="Zoom out">－</button>
         <button type="button" class="btn sm alt" id="map-near-btn" onclick="loc()">${esc(tx.map.nearMe)}</button>
+        <button type="button" class="btn sm ${PIN_SPOT_MODE ? "sun" : "alt"}" id="map-pin-spot-btn" onclick="togglePinMySpot()">${PIN_SPOT_MODE ? "🎯 Tap Map to Pin…" : USER_GEO ? "📍 Move My Pin" : "📍 Pin My Spot"}</button>
+        ${USER_GEO ? `<button type="button" class="btn sm alt" onclick="clearMyPin()">✕ Clear Pin</button>` : ""}
         <button type="button" class="btn sm ${SHOW_EMPTY_PINS ? "sun" : "alt"}" id="map-empty-btn" onclick="toggleEmptyPins()">${esc(tx.map.showEmpty)}</button>
+        ${role() === "employer" ? `<button type="button" class="btn sm sun" onclick="TB.e='p';go('employer');render()">➕ Post & Pin Gig</button>` : ""}
       </div>
+      ${PIN_SPOT_MODE ? `<div class="pin-banner">🎯 <b>Location Pinner Active:</b> Tap anywhere on the map below to drop your personal pin and sort nearby gigs by exact distance. <button type="button" class="btn sm alt" onclick="togglePinMySpot()">Cancel</button></div>` : USER_GEO ? `<div class="pin-banner ok">📍 <b>Location Pinned (${USER_GEO[0].toFixed(4)}, ${USER_GEO[1].toFixed(4)})</b> — Drag your blue pin anytime to re-center distances.</div>` : ""}
       <div class="map-split">
         <div>
-          <div id="lm" class="lm"></div>
+          <div id="lm" class="lm ${PIN_SPOT_MODE ? "pin-crosshair" : ""}"></div>
           <p id="mn" class="note"></p>
         </div>
         <div class="card">
@@ -1366,24 +1401,29 @@ const views = {
     const { xp, rank: lvl, nextXp, nextRank, xpPct, rewards: pondRw } = rankInfo;
     const heroHat = pondRw.equippedHat || "cap";
 
-    const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["a", "Applications"], ["e", "Earnings"], ["c", "Calendar"], ["p", "Passport"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button><button class="btn sm alt" onclick="go('play')">🐸 Play</button></div>`;
+    const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["a", "Applications"], ["e", "Earnings"], ["c", "Calendar"], ["p", "Passport"], ["safety", "🛡️ Minor Safety"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button><button class="btn sm alt" onclick="go('play')">🐸 Play</button></div>`;
     let b = "";
 
     if (t === "o") {
       const wk = d.length;
+      const ageSt = classifyAccountAge(S.p);
       const chk = [
+        ["Verify age / birthdate (Minor vs 18+ Adult)", !!S.p?.birthdate, "setupModal()", "Add DOB"],
         ["Add 3 or more skills", (S.p?.skills || []).length >= 3, "profile()", "Add skills"],
         ["Add an emergency contact", !!S.p?.emergency_contact, "profile()", "Add"],
         ["Save a payout method (GCash/Maya/MariBank/Cash)", isPayoutConfigured(S.p), "TB.s='e';render()", "Set up"],
-        ["Guardian consent approved", isMinorConsentVerified(S.p, approvedConsentReq(), true), S.p?.birthdate ? "profile()" : "setupModal()", S.p?.birthdate ? "Open" : "Add DOB"],
+        [ageSt.isAdult ? "Adult 18+ status verified (no consent needed)" : "Guardian consent & 3 docs approved", isMinorConsentVerified(S.p, approvedConsentReq(), true), S.p?.birthdate ? "openConsentNow()" : "setupModal()", S.p?.birthdate ? "Upload Docs" : "Add DOB"],
         ["Apply to your first gig", ms.length > 0, "go('gigs')", "Browse gigs"],
         ["Complete your first gig", d.length > 0, "go('gigs')", "Find a gig"],
       ];
       const ok = chk.filter((x) => x[1]).length;
       const freshPosts = live().slice(0, 3);
 
+      const minorNeedsConsent = ageSt.isMinor && !isMinorConsentVerified(S.p, approvedConsentReq(), true);
       b = `
-        <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+        ${ageVerificationCard(true)}
+        ${minorNeedsConsent ? `<div style="margin-top:14px">${consentCard()}</div>` : ""}
+        <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:14px">
           ${gigi("happy", heroHat, 84)}
           <div style="flex:1;min-width:220px">
             <h3>${greet()}, Gigler ${esc(myName().split(" ")[0])}! 🍃</h3>
@@ -1419,6 +1459,7 @@ const views = {
             ${chk.map((c) => `<div class="row"><span>${c[1] ? "✔" : "○"} ${c[0]}</span>${c[1] ? "" : `<button class="btn sm sun" onclick="${c[2]}">${c[3]}</button>`}</div>`).join("")}
           </div>
         </div>
+        ${gigRewardsCard(d, certs.length)}
 
         <div class="card" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
           <div>
@@ -1632,7 +1673,9 @@ const views = {
             <div class="passport-mini-stat"><span>Pond Coins</span><b>🪙 ${pRw.stats.coins}</b></div>
           </div>
         </div>` +
+        ageVerificationCard(true) +
         consentCard() +
+        gigRewardsCard(d, certs.length) +
         `<div class="card" style="margin-top:16px">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <h3 style="margin:0">🐸 Pond Hop Rewards & Gigi Companion Look (${pRw.unlocked.length}/${POND_REWARDS.length})</h3>
@@ -1712,6 +1755,7 @@ const views = {
             .join("")}
         </div>`;
     }
+    if (t === "safety") b = studentSafetyTab();
     if (t === "s") b = `<div class="grid">${S.saved.map(gg).filter(Boolean).map(card).join("") || `<div class="card" style="grid-column:1/-1;text-align:center">${gigi("happy", "", 72)}<p class="note">No saved gigs yet. Tap ☆ Save on any listing to bookmark it for later!</p><button class="btn sm sun" onclick="go('gigs')">Browse gigs</button></div>`}</div>`;
     if (t === "r") b = revTab();
 
@@ -1853,7 +1897,7 @@ const views = {
 
     const vbox = vf
       ? '<p><span class="chip v">✔ Verified employer</span></p>'
-      : `<div class="card" style="box-shadow:none;margin-bottom:14px"><b>⏳ Verification needed</b><p class="note">Upload a photo of your business permit or a valid ID. An admin reviews it. You can post gigs now; they go live as Verified once approved.</p>${S.p?.verification_path ? '<p><span class="chip sun">Submitted, waiting for review</span></p>' : ""}<input type="file" class="vfile" accept="image/*"><p><button class="btn sm sun" onclick="upV()">Upload document</button></p></div>`;
+      : `<div class="card" style="box-shadow:none;margin-bottom:14px"><b>⏳ Verification needed</b><p class="note">Upload a photo or PDF of your business permit or a valid ID. An admin reviews it. You can post gigs now; they go live as Verified once approved.</p>${S.p?.verification_path ? '<p><span class="chip sun">Submitted, waiting for review</span></p>' : ""}<input type="file" class="vfile" accept="image/*,.pdf"><p><button class="btn sm sun" onclick="upV()">Upload document</button></p></div>`;
 
     return `<section><h2>${esc(myName())}</h2>${setupBanner()}${vbox}${tabs}${b}</section>`;
   },
@@ -1871,8 +1915,9 @@ const views = {
     const coll = cd.length - allDue;
     const bar = (l, v, m) => `<div style="margin:6px 0"><div class="note">${esc(l)} · ${v}</div><div class="bar"><i style="width:${m ? Math.round((v / m) * 100) : 0}%"></i></div></div>`;
 
-    const tabs = `<div class="tabs">${[["q", "Review queue"], ["o", "Overview"], ["e", "Employers"], ["c", "Consents"], ["g", "Gigs"], ["r", "Reports"], ["s", "Giglers"], ["v", "Revenue"], ["x", "Sheets & Docs"], ["m", "Messages"], ["n", "Announce"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.a='${k}';render()">${n}</button>`).join("")}</div>`;
+    const tabs = `<div class="tabs">${[["q", "Review queue"], ["mprot", "🛡️ Minors Protection"], ["o", "Overview"], ["e", "Employers"], ["c", "Consents"], ["g", "Gigs"], ["r", "Reports"], ["s", "Giglers"], ["v", "Revenue"], ["x", "Sheets & Docs"], ["m", "Messages"], ["n", "Announce"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.a='${k}';render()">${n}</button>`).join("")}</div>`;
     let b = "";
+    if (t === "mprot") b = admMinorsProtection();
 
     if (t === "o") {
       const tw = Object.keys(MU).map((m) => [m, S.gigs.filter((g) => g.m === m).length]).filter((x) => x[1]).sort((a, c) => c[1] - a[1]);
@@ -2200,16 +2245,36 @@ function auth(su) {
         }
         <button type="submit" class="btn sun auth-submit">${esc(su ? tx.signUpBtn : "Sign in")}</button>
       </form>
-      <div class="auth-or"><span>Other options</span></div>
-      <button type="button" class="btn auth-oauth" onclick="oauthSignIn('google',${su})">
-        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-          <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"/>
-          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24z"/>
-          <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
-          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
-        </svg>
-        <span>${su ? "Sign up with Google" : "Sign in with Google"}</span>
-      </button>
+      <div class="auth-or"><span>${su ? "Or sign up with" : "Or continue with"}</span></div>
+      <div class="auth-oauth-grid">
+        <button type="button" class="btn auth-oauth" onclick="oauthSignIn('google',${su})">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24z"/>
+            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
+          </svg>
+          <span>Google</span>
+        </button>
+        <button type="button" class="btn auth-oauth" onclick="oauthSignIn('apple',${su})">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/>
+          </svg>
+          <span>Apple</span>
+        </button>
+        <button type="button" class="btn auth-oauth" onclick="oauthSignIn('facebook',${su})">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#1877F2" d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.41c0-3.025 1.792-4.697 4.533-4.697 1.312 0 2.686.236 2.686.236v2.971H15.83c-1.491 0-1.956.93-1.956 1.886v2.267h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z"/>
+          </svg>
+          <span>Facebook</span>
+        </button>
+        <button type="button" class="btn auth-oauth" onclick="oauthSignIn('github',${su})">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55 0-.27-.01-1.18-.02-2.14-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18.92-.26 1.91-.39 2.9-.39.98 0 1.97.13 2.9.39 2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.12 3.06.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.42.36.79 1.07.79 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+          <span>GitHub</span>
+        </button>
+      </div>
     </div>
   </section>`;
 }
@@ -2351,66 +2416,75 @@ function copyTxt(txt, msg = "Copied!") {
   );
 }
 
-function googleOAuthHelpModal() {
+const OAUTH_META = {
+  google: { name: "Google", console: "Google Cloud Console → Credentials → Web OAuth Client" },
+  apple: { name: "Apple", console: "Apple Developer → Certificates, Identifiers & Profiles → Services ID (Sign in with Apple)" },
+  facebook: { name: "Facebook", console: "Meta for Developers → App → Facebook Login → Settings" },
+  github: { name: "GitHub", console: "GitHub → Settings → Developer settings → OAuth Apps" },
+};
+
+function oauthHelpModal(provider = "google") {
+  const pm = OAUTH_META[provider] || { name: provider, console: `${provider} Developer Portal` };
   const cbUrl = `${SB_URL}/auth/v1/callback`;
   const curOrig = location.origin;
-  modal(`<h2>🔑 Connect Google Sign-In (1-minute setup)</h2>
-    <p class="note">Google Sign-In uses your Supabase project's Google provider, which isn't turned on yet.</p>
+  modal(`<h2>🔑 Connect ${esc(pm.name)} Sign-In</h2>
+    <p class="note">${esc(pm.name)} Sign-In uses your Supabase project's <b>${esc(pm.name)}</b> OAuth provider, which isn't turned on yet.</p>
     <div style="text-align:left;font-size:0.9rem;line-height:1.55">
-      <p><b>1. In Google Cloud Console → APIs & Services → Credentials → Create OAuth Client ID (Web application):</b><br>
-      Authorized redirect URI:<br>
+      <p><b>1. In ${esc(pm.console)}:</b><br>
+      Add this Authorized Callback / Redirect URI:<br>
       <code style="display:inline-block;padding:4px 8px;background:var(--pale);border-radius:8px;word-break:break-all">${esc(cbUrl)}</code>
       <button type="button" class="btn sm alt" onclick="copyTxt('${esc(cbUrl)}','Callback URL copied!')">Copy</button></p>
-      <p><b>2. In Supabase Dashboard → Authentication → Providers → Google:</b><br>
-      Toggle <b>Enable Sign in with Google</b> ON and paste your Google <b>Client ID</b> + <b>Client Secret</b>.</p>
+      <p><b>2. In Supabase Dashboard → Authentication → Providers → ${esc(pm.name)}:</b><br>
+      Toggle <b>Enable Sign in with ${esc(pm.name)}</b> ON and paste the Client/App ID + Secret.</p>
       <p><b>3. In Supabase → Authentication → URL Configuration → Redirect URLs:</b><br>
       Add <code>${esc(curOrig)}/**</code> and <code>https://giglet.site/**</code>
       <button type="button" class="btn sm alt" onclick="copyTxt('${esc(curOrig)}/**','Redirect URL copied!')">Copy</button></p>
     </div>
     <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
-      <button type="button" class="btn sun" onclick="retestGoogle()">Check Connection & Sign In</button>
+      <button type="button" class="btn sun" onclick="retestOAuth('${esc(provider)}')">Check Connection & Sign In</button>
       <button type="button" class="btn alt" onclick="closeM()">Use Email Instead</button>
     </p>`);
 }
 
-async function retestGoogle() {
+async function retestOAuth(provider = "google") {
   closeM();
-  await oauthSignIn("google", route() === "signup");
+  await oauthSignIn(provider, route() === "signup");
 }
+const retestGoogle = () => retestOAuth("google");
 
 async function oauthSignIn(provider, isSignup = false) {
+  const pm = OAUTH_META[provider] || { name: provider };
   const selectedRole = document.querySelector('#app form select[name="role"]')?.value || "student";
   try {
     localStorage.setItem("g_oauth_intent", JSON.stringify({ mode: isSignup ? "signup" : "login", role: selectedRole }));
   } catch {}
 
   try {
-    // Pre-check Supabase external providers so we give an instant, actionable guide if Google isn't toggled ON yet
-    if (provider === "google") {
-      try {
-        const sr = await fetch(`${SB_URL}/auth/v1/settings`, { headers: { apikey: SB_KEY } });
-        if (sr.ok) {
-          const st = await sr.json();
-          if (st?.external && st.external.google === false) {
-            googleOAuthHelpModal();
-            return;
-          }
+    try {
+      const sr = await fetch(`${SB_URL}/auth/v1/settings`, { headers: { apikey: SB_KEY } });
+      if (sr.ok) {
+        const st = await sr.json();
+        if (st?.external && st.external[provider] === false) {
+          oauthHelpModal(provider);
+          return;
         }
-      } catch {}
+      }
+    } catch {}
+
+    const opts = {
+      redirectTo: cleanRedirectUrl(),
+      skipBrowserRedirect: true,
+    };
+    if (provider === "google") {
+      opts.queryParams = { access_type: "offline", prompt: "select_account" };
+    } else if (provider === "facebook") {
+      opts.scopes = "email,public_profile";
     }
 
-    const { data, error } = await sb.auth.signInWithOAuth({
-      provider,
-      options: {
-        redirectTo: cleanRedirectUrl(),
-        skipBrowserRedirect: true,
-        queryParams: { access_type: "offline", prompt: "select_account" },
-      },
-    });
+    const { data, error } = await sb.auth.signInWithOAuth({ provider, options: opts });
     if (error) throw error;
-    if (!data?.url) throw Error("Could not generate Google sign-in URL.");
+    if (!data?.url) throw Error(`Could not generate ${pm.name} sign-in URL.`);
 
-    // Google blocks iframes (X-Frame-Options: DENY). Top-level windows redirect immediately; iframes break out cleanly.
     if (window.self === window.top) {
       window.location.assign(data.url);
       return;
@@ -2419,17 +2493,17 @@ async function oauthSignIn(provider, isSignup = false) {
       window.top.location.href = data.url;
       return;
     } catch {}
-    modal(`<h2>Continue with Google</h2>
-      <p class="note">For security, Google Sign-In opens in a full browser tab outside this preview frame. Click below to finish signing ${isSignup ? "up" : "in"}!</p>
+    modal(`<h2>Continue with ${esc(pm.name)}</h2>
+      <p class="note">For security, ${esc(pm.name)} Sign-In opens in a full browser tab outside this preview frame. Click below to finish signing ${isSignup ? "up" : "in"}!</p>
       <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
-        <a class="btn sun" href="${esc(data.url)}" target="_blank" rel="noopener noreferrer" onclick="closeM()">Continue with Google →</a>
+        <a class="btn sun" href="${esc(data.url)}" target="_blank" rel="noopener noreferrer" onclick="closeM()">Continue with ${esc(pm.name)} →</a>
         <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
       </p>`);
   } catch (er) {
-    if (/provider is not enabled/i.test(er?.message || "")) {
-      googleOAuthHelpModal();
+    if (/provider is not enabled|unsupported provider/i.test(er?.message || "")) {
+      oauthHelpModal(provider);
     } else {
-      toast(er?.message || "Could not start Google sign-in.");
+      toast(er?.message || `Could not start ${pm.name} sign-in.`);
     }
   }
 }
@@ -2585,10 +2659,18 @@ function bindF() {
   drawList();
 }
 
+function myBookedHoursOn(workDate) {
+  if (!workDate || role() !== "student") return 0;
+  return S.apps
+    .filter((a) => a.student_id === S.user?.id && ["Pending", "Accepted", "Completed"].includes(a.status))
+    .map((a) => gg(a.gig_id))
+    .filter((x) => x && x.d === workDate)
+    .reduce((sum, x) => sum + effHrs(x), 0);
+}
+
 function detail(id) {
   const g = gg(id);
   if (!g) return;
-  // Track recently viewed
   S.recent = [g.id, ...S.recent.filter((x) => x !== g.id)].slice(0, 6);
   ss("recent", JSON.stringify(S.recent));
 
@@ -2598,7 +2680,9 @@ function detail(id) {
   const hrs = effHrs(g);
   const totalPay = calculatePay(g);
   const isPast = !!(g.d && g.d < tdy());
-  const minor = role() === "student" && ageOf(S.p?.birthdate) != null && ageOf(S.p?.birthdate) < 18;
+  const ageInfo = role() === "student" ? classifyAccountAge(S.p) : null;
+  const minor = !!ageInfo?.isMinor;
+  const safetyCheck = role() === "student" ? checkMinorGigSafety(g, S.p, myBookedHoursOn(g.d)) : { allowed: true, reasons: [] };
   const ok = role() === "student" && S.apps.some((x) => x.gig_id === id && x.student_id === S.user?.id && ["Accepted", "Completed"].includes(x.status));
 
   modal(`<h2>${esc(g.t)}</h2>
@@ -2607,6 +2691,7 @@ function detail(id) {
       <span class="chip">${CI[g.c] || "🧰"} ${esc(g.c)}</span>
       <span class="chip">${on ? "💻 Online (18+)" : "🏢 Physical (15+)"}</span>
       ${isPast ? '<span class="chip warn">📅 Past date</span>' : ""}
+      ${minor ? '<span class="chip sun">🛡️ Minor Protected</span>' : ageInfo?.isAdult ? '<span class="chip v">✔ Adult 18+</span>' : ""}
       ${r ? `<a href="#" class="chip sun" style="text-decoration:none" onclick="ecard('${g.eid}');return false">⭐ ${r}</a>` : ""}
     </p>
     ${v ? "" : '<div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:10px"><b>⚠ Awaiting verification</b><br>An admin has not verified this employer yet. You can read the gig, and applying unlocks once verification is complete.</div>'}
@@ -2635,8 +2720,8 @@ function detail(id) {
             ? '<p class="note">Log in as a Gigler (student) to apply.</p>'
             : !v
               ? '<button class="btn alt" onclick="closeM()">Close</button>'
-              : on && minor
-                ? '<p class="note">🔒 Online gigs are for ages 18+ for safety.</p><button class="btn alt" onclick="closeM()">Close</button>'
+              : !safetyCheck.allowed
+                ? `<div class="warnbox" style="margin:10px 0"><b>🛡️ Blocked by Minor Safety Protocol</b><ul style="margin:6px 0 0 18px">${safetyCheck.reasons.map((rs) => `<li>${esc(rs)}</li>`).join("")}</ul></div><button class="btn alt" onclick="closeM()">Close</button>`
                 : `<label>Your availability on ${fmt(g.d)}</label>
                    <div style="display:flex;gap:8px">
                      <input type="time" id="avs" value="${g.stt || "09:00"}" aria-label="Available from">
@@ -2702,11 +2787,12 @@ async function apply(id, btn) {
     setupModal();
     return;
   }
-  if (g.mode === "online" && ageOf(S.p?.birthdate) < 18) return toast("Online gigs are for ages 18+.");
-  if (!can()) return toast("Guardian consent is needed first. Open your profile.");
   const s1 = $("#avs").value;
   const e1 = $("#ave").value;
   if (!s1 || !e1 || s1 >= e1) return toast("Choose a valid start and end time.");
+  const minorCheck = checkMinorGigSafety({ ...g, stt: s1, ett: e1 }, S.p, myBookedHoursOn(g.d));
+  if (!minorCheck.allowed) return toast(minorCheck.reasons[0]);
+  if (!can()) return toast("Guardian consent with all 3 uploaded documents is needed first.");
   const av = fmt(g.d) + ", " + s1 + " to " + e1;
   if (!$("#ag").checked) return toast("Please accept the work agreement.");
   const msg = $("#im")?.value || "";
@@ -3130,9 +3216,14 @@ function arow(a, g) {
   const rw = computePondRewards({ best: s.game_best || 0, coins: s.game_coins || 0, xp: s.game_xp || 0 });
   const code = generateCheckInCode(g.id, a.student_id);
   const sl = getShortlist().includes(a.student_id);
+  const ageTag = s.age != null
+    ? s.age < 18
+      ? `<span class="chip sun">🛡️ Minor (${s.age} · Daytime 6AM–8PM only)</span>`
+      : `<span class="chip v">✔ Adult (${s.age} · 18+)</span>`
+    : "";
   return `<div class="row">
     <div>
-      <b>${esc(s.full_name || "Gigler")}</b> ${trChip(a.student_id)}${rw.scamSpotterReady ? ' <span class="chip v">🛡️ Scam-Spotter</span>' : ""}
+      <b>${esc(s.full_name || "Gigler")}</b> ${trChip(a.student_id)} ${ageTag}${rw.scamSpotterReady ? ' <span class="chip v">🛡️ Scam-Spotter</span>' : ""}
       <div>${(s.skills || []).map((x) => `<span class="sk">${esc(x)}</span>`).join("")}</div>
       <div class="note">${esc(a.availability)}${a.message ? " · “" + esc(a.message) + "”" : ""}${a.checked_in ? " · ⏱ In " + tm(a.checked_in) : ""}${a.checked_out ? " · Out " + tm(a.checked_out) : ""}</div>
       ${a.status === "Accepted" ? `<div class="note">Check-in code for this Gigler: <span class="chip sun">${code}</span></div>` : ""}
@@ -3159,13 +3250,15 @@ function compareApps(gigId) {
   modal(`<h2>⚖️ Compare applicants · ${esc(g.t)}</h2>
     <p class="note">Shortlisted & highest-trust Giglers appear first.</p>
     <div class="tw"><table class="cmp">
-      <tr><th>Gigler</th><th>Trust</th><th>Gigs done</th><th>Skills</th><th>Status</th><th>Action</th></tr>
+      <tr><th>Gigler</th><th>Age Status</th><th>Trust</th><th>Gigs done</th><th>Skills</th><th>Status</th><th>Action</th></tr>
       ${sorted.map((a) => {
         const s = S.stu[a.student_id] || {};
         const t = trust(s);
         const rw = computePondRewards({ best: s.game_best || 0, coins: s.game_coins || 0, xp: s.game_xp || 0 });
+        const ageCell = s.age != null ? (s.age < 18 ? `<span class="chip sun">🛡️ Minor (${s.age})</span>` : `<span class="chip v">✔ Adult (${s.age})</span>`) : "—";
         return `<tr>
           <td>${sl.includes(a.student_id) ? "⭐ " : ""}<b>${esc(s.full_name || "Gigler")}</b>${rw.scamSpotterReady ? ' <span class="chip v">🛡️</span>' : ""}<br><span class="note">${esc(s.municipality || "")}</span></td>
+          <td>${ageCell}</td>
           <td>${t == null ? "New" : `<b>${t}/100</b>`}</td>
           <td>${s.done || 0}${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}` : ""}</td>
           <td>${(s.skills || []).slice(0, 3).map((x) => `<span class="sk">${esc(x)}</span>`).join("") || "—"}</td>
@@ -3296,6 +3389,13 @@ const QR = () =>
     ? ["Is this gig still open?", "What should I bring?", "I'll be there. Thank you!"]
     : ["Thanks for applying!", "Please arrive 10 minutes early.", "Can you confirm your availability?"];
 
+function isMinorInThread(sid) {
+  if (!sid) return false;
+  if (S.stu[sid]?.age != null) return S.stu[sid].age < 18;
+  if (S.user?.id === sid) return classifyAccountAge(S.p).isMinor;
+  return false;
+}
+
 function renderThread() {
   const el = $("#thr");
   if (!el) return;
@@ -3307,9 +3407,10 @@ function renderThread() {
     return;
   }
   if (msgr) msgr.classList.add("open");
-  const g = SEL.split("|")[0];
+  const [g, sid] = SEL.split("|");
   const G = gg(g);
   const a = thr()[SEL] || [];
+  const minorChat = isMinorInThread(sid);
   if (THF !== SEL) {
     THF = SEL;
     el.innerHTML = `
@@ -3317,11 +3418,12 @@ function renderThread() {
         <button class="btn sm alt bk" onclick="SEL='';THF='';renderConvs();renderThread()" aria-label="Back to conversations">←</button>
         <span class="av sm">${esc((cvName(SEL)[0] || "?").toUpperCase())}</span>
         <div style="flex:1;min-width:0">
-          <b>${esc(cvName(SEL))}</b><br>
+          <b>${esc(cvName(SEL))}</b> ${minorChat ? '<span class="chip sun" style="margin:0 0 0 4px">🛡️ Minor Chat</span>' : ""}<br>
           <button style="background:none;border:0;padding:0;cursor:pointer;color:var(--forest-deep);text-decoration:underline;font-size:.85rem;font-weight:700" onclick="detail(${g})">${esc(G?.t || "View gig")}</button>
         </div>
         <button class="btn sm alt" onclick="rep(${g})" aria-label="Report this chat">🚩</button>
       </div>
+      ${minorChat ? `<div class="minor-chat-shield">🛡️ <b>AI Minor Safety Monitor Active:</b> Messages are protected against fees, night shifts, grooming, and off-platform contact.</div>` : ""}
       <div class="thm" id="thm"></div>
       <div class="chips" style="padding:6px 10px 0">${QR().map((x) => `<button type="button" onclick="qsend(this.textContent)">${esc(x)}</button>`).join("")}</div>
       <form class="thf" onsubmit="sendInline(event)">
@@ -3352,6 +3454,31 @@ function renderThread() {
   chrome();
 }
 
+async function runSafetyMonitorCheck(text, { gigId = null, studentId = null, isMinor = true } = {}) {
+  const localVerdict = analyzeMinorSafetyText(text);
+  let verdict = { ...localVerdict, monitoredBy: "rules" };
+  try {
+    const { data } = await sb.auth.getSession();
+    const token = data?.session?.access_token;
+    if (token) {
+      const r = await fetch("/api/safety-monitor", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-giglet": "1",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ text, gigId, studentId, isMinor, context: "chat" }),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        if (j?.risk) verdict = j;
+      }
+    }
+  } catch {}
+  return verdict;
+}
+
 async function sendInline(e) {
   e.preventDefault();
   const inp = $("#tin");
@@ -3359,8 +3486,41 @@ async function sendInline(e) {
   const v = (inp?.value || "").trim();
   if (!v || !SEL) return;
   const [gid, sid] = SEL.split("|");
-  inp.value = "";
+  const minorChat = isMinorInThread(sid);
+
   if (btn) btn.disabled = true;
+  if (minorChat) {
+    const verdict = await runSafetyMonitorCheck(v, { gigId: +gid, studentId: sid, isMinor: true });
+    if (verdict.risk === "block") {
+      if (btn) btn.disabled = false;
+      try {
+        await sb.rpc("log_minor_safety_alert", {
+          p_student_id: sid,
+          p_kind: verdict.categories?.[0] || "minor_safety_block",
+          p_severity: "block",
+          p_detail: `${verdict.reason || "Blocked by AI Minor Safety Monitor."} Excerpt: ${v.slice(0, 120)}`,
+          p_gig_id: +gid,
+        });
+      } catch {}
+      modal(`<h2>🛡️ Blocked by Minor Safety Protocol</h2>
+        <p>${esc(verdict.reason || "This message violates Giglet's protection policy for minors under 18.")}</p>
+        <p class="note">For safety (RA 9231 &amp; RA 11930), keep gigs daytime, public, and fee-free inside Giglet.</p>
+        <button class="btn sun" onclick="closeM()">Understood</button>`);
+      return;
+    }
+    if (verdict.risk === "caution") {
+      toast("🛡️ Minor Safety Tip: " + (verdict.reason || "Keep chats & details inside Giglet."));
+      sb.rpc("log_minor_safety_alert", {
+        p_student_id: sid,
+        p_kind: verdict.categories?.[0] || "off_platform_contact",
+        p_severity: "caution",
+        p_detail: `${verdict.reason || "Caution flagged in minor chat."} Excerpt: ${v.slice(0, 120)}`,
+        p_gig_id: +gid,
+      }).then(() => {});
+    }
+  }
+
+  inp.value = "";
   const r = await sb.from("messages").insert({ gig_id: +gid, student_id: sid, sender_id: S.user.id, body: v });
   if (btn) btn.disabled = false;
   if (r.error) return toast(r.error.message);
@@ -3983,9 +4143,28 @@ function renderMapPins() {
   });
 
   if (USER_GEO) {
-    L.circleMarker(USER_GEO, { radius: 8, color: "#192619", weight: 2, fillColor: "#4285F4", fillOpacity: 0.95 })
-      .bindPopup("You are here")
+    const uPin = L.marker(USER_GEO, {
+      draggable: true,
+      icon: L.divIcon({
+        className: "",
+        html: '<div class="mk-user-pin" title="Your pinned location (drag to move)">📍</div>',
+        iconSize: [30, 30],
+        iconAnchor: [15, 28],
+      }),
+      zIndexOffset: 500,
+    })
+      .bindPopup("<b>Your pinned spot</b><br><span style='font-size:.78rem'>Drag this pin to re-center nearby gig distances.</span>")
       .addTo(MAP_PIN_GRP);
+    uPin.on("dragend", () => {
+      const pos = uPin.getLatLng();
+      USER_GEO = [pos.lat, pos.lng];
+      const banner = document.querySelector(".pin-banner.ok");
+      if (banner) {
+        banner.innerHTML = `📍 <b>Location Pinned (${USER_GEO[0].toFixed(4)}, ${USER_GEO[1].toFixed(4)})</b> — Drag your pin anytime to re-center distances.`;
+      }
+      pl();
+      toast("📍 Pin moved! Nearby gigs re-sorted by distance.");
+    });
   }
 }
 
@@ -4039,6 +4218,19 @@ function clearMapTown() {
   pl();
 }
 
+function togglePinMySpot() {
+  PIN_SPOT_MODE = !PIN_SPOT_MODE;
+  if (PIN_SPOT_MODE) toast("🎯 Tap anywhere on the map to drop your location pin.");
+  render();
+}
+
+function clearMyPin() {
+  USER_GEO = null;
+  PIN_SPOT_MODE = false;
+  toast("Cleared your custom location pin.");
+  render();
+}
+
 function initMap() {
   if (!window.L) {
     if ($("#lm")) $("#lm").innerHTML = '<p style="padding:20px">The map library could not load.</p>';
@@ -4051,12 +4243,22 @@ function initMap() {
     MAP_PIN_GRP = null;
   }
   if (!$("#lm")) return;
-  LM = L.map("lm", { zoomControl: false }).setView(MS && MU[MS] ? MU[MS] : [6.38, 124.85], MS ? 12 : 10);
+  const initCenter = MS && MU[MS] ? MU[MS] : USER_GEO || [6.38, 124.85];
+  const initZoom = MS || USER_GEO ? 12 : 10;
+  LM = L.map("lm", { zoomControl: false }).setView(initCenter, initZoom);
   MAP_TILE_GRP = L.layerGroup().addTo(LM);
   MAP_PIN_GRP = L.layerGroup().addTo(LM);
   renderMapTiles();
   renderMapPins();
   pl();
+  LM.on("click", (ev) => {
+    if (!PIN_SPOT_MODE || !ev?.latlng) return;
+    USER_GEO = [ev.latlng.lat, ev.latlng.lng];
+    PIN_SPOT_MODE = false;
+    MS = "";
+    toast("📍 Spot pinned! Gigs sorted nearest to your pin.");
+    render();
+  });
   if (FOCUS_GIG_ID && MAP_GIG_MARKERS[FOCUS_GIG_ID]) {
     const target = MAP_GIG_MARKERS[FOCUS_GIG_ID];
     FOCUS_GIG_ID = null;
@@ -4448,6 +4650,7 @@ function profile() {
   modal(`<div style="display:flex;gap:12px;align-items:center"><div class="av" style="width:60px;height:60px;font-size:1.7rem">${esc((p.full_name || "?")[0])}</div><div><h2 style="margin:0">${esc(p.full_name)}</h2><span class="chip v">Gigler</span>${stuAge != null ? `<span class="chip sun">Age ${stuAge}</span>` : `<button type="button" class="btn sm sun" onclick="setupModal()">Add birthdate</button>`}</div></div>
     <div class="g4" style="margin-top:14px"><div class="card stat">Gigs<b>${d.length}</b></div><div class="card stat">Hours<b>${h}</b></div><div class="card stat">Earned<b>₱${d.filter((a) => pst(a) === "confirmed").reduce((x, a) => x + amt(a), 0)}</b></div><div class="card stat">Trust<b>${trExp.score == null ? "New" : trExp.score}</b></div></div>
     <p class="note">${esc(trExp.summary)}</p>
+    ${ageVerificationCard(true)}
     ${consentCard()}
     <h3 style="margin-top:14px">Skills employers can see</h3><p class="note">Tap to add or remove.</p>
     <div>${SK.map((s) => `<span class="sk ${(p.skills || []).includes(s) ? "" : "off"}" onclick="tsk('${s}')">${s}</span>`).join("")}</div>
@@ -4656,6 +4859,185 @@ async function togEmail() {
   toast(v ? "Email alerts on" : "Email alerts off");
 }
 
+/* ---------- Age Verification UI, Gig Rewards & Student Minor Safety ---------- */
+function ageVerificationCard(compact = false) {
+  const p = S.p;
+  if (!p || (p.role && p.role !== "student")) return "";
+  const ageSt = classifyAccountAge(p);
+  const consentOk = isMinorConsentVerified(p, approvedConsentReq(), true);
+
+  if (ageSt.kind === "unverified") {
+    return `<div class="age-verify-banner is-unverified">
+      <div class="age-verify-head">
+        <div>
+          <span class="age-status-chip warn">⚠ AGE UNVERIFIED</span>
+          <h3>Verify Your Age (Minor vs 18+ Adult Status)</h3>
+          <p class="note">Giglet must confirm whether your account is a <b>Minor (&lt; 18 · Strict Protection Mode)</b> or an <b>Adult (18+ · Not a Minor)</b> before you can apply to gigs.</p>
+        </div>
+        <button type="button" class="btn sm sun" onclick="setupModal()">Verify Birthdate Now</button>
+      </div>
+    </div>`;
+  }
+
+  if (ageSt.kind === "underage") {
+    return `<div class="age-verify-banner is-underage">
+      <div class="age-verify-head">
+        <div>
+          <span class="age-status-chip minor">🚫 UNDER 15 (${ageSt.age} YRS) · LOCKED</span>
+          <h3>Account Restricted Under RA 9231</h3>
+          <p class="note">Only Giglers aged 15 and above can apply for gigs on Giglet.</p>
+        </div>
+        <button type="button" class="btn sm alt" onclick="ageInfo()">Age Rules</button>
+      </div>
+    </div>`;
+  }
+
+  if (ageSt.kind === "minor") {
+    return `<div class="age-verify-banner is-minor">
+      <div class="age-verify-head">
+        <div>
+          <span class="age-status-chip minor">🛡️ MINOR ACCOUNT · AGE ${ageSt.age} (UNDER 18)</span>
+          <h3>Verified Minor · Protected Mode Active</h3>
+          <p class="note">Website status: <b>Confirmed Minor (&lt; 18)</b> · ${consentOk ? "✔ 3-doc guardian consent approved" : "❗ Upload guardian Valid ID, Picture & Signature before applying"}.</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${!consentOk ? `<button type="button" class="btn sm sun" onclick="openConsentNow()">📎 Attach Guardian Docs</button>` : ""}
+          <button type="button" class="btn sm alt" onclick="TB.s='safety';go('student');render()">🛡️ Safety Protocol</button>
+        </div>
+      </div>
+      ${
+        !compact
+          ? `<div class="age-verify-pills">
+              <span class="chip">🕒 6:00 AM – 8:00 PM curfew</span>
+              <span class="chip">🏢 Physical gigs only</span>
+              <span class="chip">⏱ Max 8 hrs/day</span>
+              <span class="chip v">🤖 AI Safety Monitor ON</span>
+            </div>`
+          : ""
+      }
+    </div>`;
+  }
+
+  return `<div class="age-verify-banner is-adult">
+    <div class="age-verify-head">
+      <div>
+        <span class="age-status-chip adult">✔ ADULT (18+) · NOT A MINOR</span>
+        <h3>Verified Adult Account · Age ${ageSt.age}</h3>
+        <p class="note">Website status: <b>Confirmed Adult (Not a Minor)</b> — No parental consent required; physical and online gigs unlocked.</p>
+      </div>
+      ${!compact ? `<button type="button" class="btn sm alt" onclick="go('gigs')">Browse All Gigs →</button>` : ""}
+    </div>
+  </div>`;
+}
+
+function gigRewardsCard(completedApps = [], certsCount = 0) {
+  const rw = computeGigRewards(completedApps, certsCount);
+  const allItems = [...rw.unlocked, ...rw.locked];
+  return `<div class="card" style="margin-top:16px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <h3 style="margin:0">🎁 Gig Rewards &amp; Milestones (${rw.unlocked.length}/${GIG_REWARDS.length})</h3>
+      <span class="chip v">⚡ +${rw.totalBonusXp} Bonus Passport XP</span>
+    </div>
+    <p class="note" style="margin:6px 0 10px">Complete real verified gigs and Learning courses to unlock ranked Passport perks, Trust highlights, and Bonus XP.</p>
+    ${
+      rw.next
+        ? `<div class="pond-rw-next">
+            <div class="xp-head"><span>Next Reward: <b>${rw.next.icon} ${esc(rw.next.title)}</b></span><span>${rw.next.current}/${rw.next.target} · +${rw.next.bonusXp} XP</span></div>
+            <div class="xp-bar"><span class="xp-fill" style="width:${rw.next.pct}%"></span></div>
+          </div>`
+        : `<p class="note"><b>🎉 All ${GIG_REWARDS.length} Gig Rewards unlocked!</b> Every employer sees your standout achievements.</p>`
+    }
+    <div class="gig-rewards-grid">
+      ${allItems
+        .map(
+          (item) => `<div class="gig-rw-item ${item.done ? "unlocked" : "locked"}">
+            <div class="pond-rw-top">
+              <b>${item.icon} ${esc(item.title)}</b>
+              <span class="chip ${item.done ? "v" : ""}" style="margin:0">${item.done ? "✔ Unlocked" : `${item.current}/${item.target}`}</span>
+            </div>
+            <div class="note" style="font-size:.82rem">${esc(item.reqLabel)} · <b>+${item.bonusXp} XP</b></div>
+            <div class="note" style="font-size:.78rem;margin-top:4px">${esc(item.perk)}</div>
+          </div>`
+        )
+        .join("")}
+    </div>
+    <p style="margin:12px 0 0"><button type="button" class="btn sm sun" onclick="go('gigs')">Find Gigs to Unlock Rewards →</button></p>
+  </div>`;
+}
+
+function studentSafetyTab() {
+  const p = S.p || {};
+  const ageSt = classifyAccountAge(p);
+  const appReq = approvedConsentReq();
+  const consentOk = isMinorConsentVerified(p, appReq, true);
+  const c = appReq || (S.crs_me || []).find((x) => x.status === "submitted" && !x.revoked) || S.cr;
+  const hasAllDocs = hasAllConsentDocs(c);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const bookedToday = myBookedHoursOn(todayIso);
+  const myAlerts = (S.safetyAlerts || []).filter((x) => !x.student_id || x.student_id === S.user?.id);
+
+  return `
+    ${ageVerificationCard(false)}
+    <div class="minor-safety-grid" style="margin-top:16px">
+      <div class="card">
+        <h3>📋 Minor Protection Rules</h3>
+        <div class="row"><span><b>Account Age Status</b></span><span class="chip ${ageSt.isAdult ? "v" : ageSt.isMinor ? "sun" : ""}">${esc(ageSt.shortBadge)}</span></div>
+        <div class="row"><span><b>Shift Hours Allowed</b></span><span>${ageSt.isMinor ? "6:00 AM – 8:00 PM only" : ageSt.isAdult ? "Any legal hours (18+)" : "Pending DOB"}</span></div>
+        <div class="row"><span><b>Daily Hours Used Today</b></span><span><b>${bookedToday}h</b> / ${ageSt.isMinor ? "8h max" : "No minor cap"}</span></div>
+        <div class="row"><span><b>Work Format</b></span><span>${ageSt.isMinor ? "Physical / in-person only" : ageSt.isAdult ? "Physical & Online" : "Pending DOB"}</span></div>
+      </div>
+      <div class="card">
+        <h3>👪 Guardian Consent &amp; Documents</h3>
+        <p class="note">${ageSt.isAdult ? "Adult (18+) accounts do not need parental consent." : consentOk ? "✔ Your 3 guardian verification documents are approved." : "Minors (15–17) must attach Guardian Valid ID, Guardian Picture, and Guardian Signature."}</p>
+        <div class="consent-doc-pills" style="margin-bottom:12px">
+          <span class="consent-doc-pill ${c?.id_path ? "ok" : "miss"}">${c?.id_path ? "✔" : "○"} Valid ID</span>
+          <span class="consent-doc-pill ${c?.photo_path ? "ok" : "miss"}">${c?.photo_path ? "✔" : "○"} Picture</span>
+          <span class="consent-doc-pill ${c?.signature_path ? "ok" : "miss"}">${c?.signature_path ? "✔" : "○"} Signature</span>
+        </div>
+        ${
+          ageSt.isMinor
+            ? `<button type="button" class="btn sm sun" onclick="openConsentNow()">${hasAllDocs ? "Update / View Consent Upload" : "📎 Attach / Upload Guardian Docs Now"}</button>`
+            : `<button type="button" class="btn sm alt" onclick="profile()">Update Emergency Contact</button>`
+        }
+      </div>
+      <div class="card">
+        <h3>🤖 Active AI Safety Monitor</h3>
+        <p class="note">Every gig application and employer chat involving a minor is screened in real time for:</p>
+        <ul class="note" style="padding-left:18px;margin:8px 0">
+          <li>Upfront fees, deposits, or GCash/Maya payment demands</li>
+          <li>After-curfew shifts (past 8:00 PM) or hazardous venues</li>
+          <li>Private photo requests, secrecy, or off-platform personal info</li>
+        </ul>
+        <button type="button" class="btn sm alt" onclick="go('contact')">🚨 Report a Safety Concern</button>
+      </div>
+    </div>
+    ${consentCard()}
+    <div class="card" style="margin-top:16px">
+      <h3>🛡️ Safety Monitor Activity (${myAlerts.length})</h3>
+      ${
+        myAlerts.length
+          ? myAlerts
+              .map(
+                (a) => {
+                  const sev = a.severity || a.risk_level || "alert";
+                  const knd = a.kind || a.category || "safety_check";
+                  const det = a.detail || a.reason || "";
+                  return `<div class="row">
+                    <div>
+                      <span class="chip ${sev === "block" || sev === "critical" ? "sun" : ""}">${esc(sev.toUpperCase())}</span>
+                      <b>${esc(knd)}</b>
+                      <div class="note">${esc(det)}</div>
+                    </div>
+                    <span class="chip">${esc(a.status || "Open")}</span>
+                  </div>`;
+                }
+              )
+              .join("")
+          : '<p class="note">🎉 No safety alerts triggered on your account. Stay safe and keep chats inside Giglet!</p>'
+      }
+    </div>`;
+}
+
 /* ---------- Guardian Consent & Documents ---------- */
 const consentLink = (t) => location.origin + "/#consent-" + t;
 function consentCard() {
@@ -4741,23 +5123,86 @@ function consentCard() {
     ${
       !ok
         ? `<div class="consent-section">
-            <div class="consent-section-title">Consent Link for Parent / Guardian</div>
-            <p class="note" style="margin:0 0 8px">${needsDocsFlag ? "<b>Action needed:</b> Required guardian files are missing, so consent cannot stay approved. Ask your parent/guardian to submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> via this private link:" : "Before your minor account is approved, your parent/guardian must submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> via this private link:"}</p>
+            <div class="consent-section-title">Attach Files or Send Link to Parent / Guardian</div>
+            <p class="note" style="margin:0 0 8px">${needsDocsFlag ? "<b>Action needed:</b> Required guardian files are missing, so consent cannot stay approved. Attach or ask your parent/guardian to submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> (Image or PDF):" : "Before your minor account is approved, attach or ask your parent/guardian to submit their <b>Valid ID</b>, <b>Picture</b>, and <b>Signature</b> (Image or PDF):"}</p>
+            <p style="margin:0 0 10px;display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn sm sun" onclick="openConsentNow()">📎 Fill Out &amp; Attach Parental Consent Files</button>
+            </p>
             ${
               pendingReq
-                ? `<input readonly value="${consentLink(pendingReq.token)}" onclick="this.select()"><p style="margin:8px 0 0;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm sun" onclick="copyC('${pendingReq.token}')">Copy link</button> <button type="button" class="btn sm" onclick="shareC('${pendingReq.token}')">Share</button> <button type="button" class="btn sm alt" onclick="newC()">New link</button></p>`
-                : `<button type="button" class="btn sm sun" onclick="newC()">${sub ? "Create updated consent link" : "Create parent consent link"}</button>`
+                ? `<input readonly value="${consentLink(pendingReq.token)}" onclick="this.select()"><p style="margin:8px 0 0;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm alt" onclick="copyC('${pendingReq.token}')">Copy link</button> <button type="button" class="btn sm" onclick="shareC('${pendingReq.token}')">Share</button> <button type="button" class="btn sm alt" onclick="newC()">New link</button></p>`
+                : `<button type="button" class="btn sm alt" onclick="newC()">${sub ? "Create updated consent link" : "🔗 Create parent consent link"}</button>`
             }
           </div>`
         : ""
     }
   </div>`;
 }
+const CONSENT_SQL_FIX = `create or replace function create_consent_request() returns text
+language plpgsql security definer set search_path = public, extensions as $$
+declare tok text;
+begin
+  if auth.uid() is null then raise exception 'Not logged in'; end if;
+  if not exists (select 1 from profiles where id = auth.uid() and role = 'student') then
+    raise exception 'Only Gigler accounts can create consent requests';
+  end if;
+  update consent_requests set status = 'expired' where student_id = auth.uid() and status = 'pending';
+  tok := replace(gen_random_uuid()::text, '-', '');
+  insert into consent_requests (student_id, token, status) values (auth.uid(), tok, 'pending');
+  return tok;
+end $$;`;
+
+function copyConsentSqlFix() {
+  navigator.clipboard?.writeText(CONSENT_SQL_FIX);
+  toast("SQL fix copied! Paste it into Supabase SQL Editor and click Run.");
+}
+
+function handleConsentRpcError(err) {
+  const msg = String(err?.message || err || "Could not create consent request");
+  if (/gen_random_bytes/i.test(msg) || /does not exist/i.test(msg)) {
+    modal(`<h2>🛠️ One-Time Supabase SQL Fix Needed</h2>
+      <p>Your Supabase database still has an older <code>create_consent_request()</code> function referencing <code>gen_random_bytes</code>:</p>
+      <p class="note"><b>Error:</b> ${esc(msg)}</p>
+      <p class="note">Run the updated <code>supabase/giglet-supabase-complete.sql</code> in <b>Supabase → SQL Editor</b>, or copy and run this quick 11-line fix now:</p>
+      <pre style="background:var(--bg);border:1.5px solid var(--bd);border-radius:12px;padding:10px;font-size:.78rem;overflow:auto;white-space:pre-wrap">${esc(CONSENT_SQL_FIX)}</pre>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button type="button" class="btn sun" onclick="copyConsentSqlFix()">📋 Copy SQL Fix</button>
+        <button type="button" class="btn alt" onclick="closeM()">Close</button>
+      </p>`);
+    return;
+  }
+  toast(msg);
+}
+
 async function newC() {
   const r = await sb.rpc("create_consent_request");
-  if (r.error) return toast(r.error.message);
+  if (r.error) return handleConsentRpcError(r.error);
   await load();
   $("#mod") ? profile() : render();
+}
+async function openConsentNow() {
+  if (!S.user) return go("login");
+  if (!S.p?.birthdate) {
+    toast("Add your birthdate first so we can verify 15+ eligibility.");
+    return setupModal();
+  }
+  if (ageOf(S.p.birthdate) >= 18) {
+    return toast("Adult (18+) accounts do not need parental consent.");
+  }
+  let pendingReq = (S.crs_me || []).find((x) => x.status === "pending" && !x.revoked) || (S.cr?.status === "pending" && !S.cr?.revoked ? S.cr : null);
+  if (!pendingReq) {
+    toast("Opening guardian document uploader…");
+    const r = await sb.rpc("create_consent_request");
+    if (r.error) return handleConsentRpcError(r.error);
+    await load();
+    pendingReq = (S.crs_me || []).find((x) => x.status === "pending" && !x.revoked) || (S.cr?.status === "pending" && !S.cr?.revoked ? S.cr : null);
+    if (!pendingReq && typeof r.data === "string" && r.data) {
+      pendingReq = { token: r.data, status: "pending" };
+    }
+  }
+  if (!pendingReq?.token) return toast("Could not open consent upload form. Try creating a consent link.");
+  closeM();
+  go("consent-" + pendingReq.token);
 }
 const copyC = (t) => { navigator.clipboard?.writeText(consentLink(t)); toast("Link copied."); };
 const shareC = (t) => (navigator.share ? navigator.share({ title: "Giglet parent consent", url: consentLink(t) }).catch(() => {}) : copyC(t));
@@ -4775,9 +5220,41 @@ function shrink(f) {
       URL.revokeObjectURL(u);
       c.toBlob((b) => (b ? res(b) : rej(Error("Image error"))), "image/jpeg", 0.82);
     };
-    img.onerror = () => rej(Error("Could not read image."));
+    img.onerror = () => {
+      URL.revokeObjectURL(u);
+      rej(Error("Could not read image."));
+    };
     img.src = u;
   });
+}
+
+async function uploadConsentFile(file, prefixPath) {
+  if (!file) throw Error("Please choose a file.");
+  if (file.size > 5e6) throw Error(`"${file.name}" is too large (max 5 MB).`);
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  const isImg = String(file.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(file.name);
+  if (!isPdf && !isImg) throw Error(`"${file.name}" must be an image (JPG/PNG) or PDF file.`);
+  let body = file;
+  let ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+  let contentType = file.type || (isPdf ? "application/pdf" : "image/jpeg");
+
+  if (!isPdf && String(file.type || "").startsWith("image/")) {
+    try {
+      body = await shrink(file);
+      ext = "jpg";
+      contentType = "image/jpeg";
+    } catch {
+      body = file;
+    }
+  } else if (isPdf) {
+    ext = "pdf";
+    contentType = "application/pdf";
+  }
+
+  const path = `${prefixPath}-${Date.now()}.${ext}`;
+  const r = await sb.storage.from("consent-docs").upload(path, body, { contentType });
+  if (r.error) throw r.error;
+  return path;
 }
 
 function sigInit() {
@@ -4819,12 +5296,12 @@ async function guardianPage(t) {
     return;
   }
   if (i.status !== "pending") {
-    $("#app").innerHTML = `<section class="card"><h2>${i.status === "approved" ? "✔ Already completed" : "Link expired"}</h2></section>`;
+    $("#app").innerHTML = `<section class="card"><h2>${i.status === "approved" ? "✔ Already completed" : "Link expired"}</h2><p><button type="button" class="btn sm sun" onclick="go(S.user?dash():'home')">Back to Giglet</button></p></section>`;
     return;
   }
-  $("#app").innerHTML = `<section style="max-width:580px;margin:auto"><div class="card"><h2>👪 Parental Consent Form</h2>
-    <p>Approving <b>${esc(i.student)}</b> for light, non-hazardous, daytime gigs (max 8 hrs/day).</p>
-    <p class="note">Required before approval: <b>Guardian Valid ID</b>, <b>Guardian Picture</b>, and <b>Guardian Signature</b>.</p>
+  $("#app").innerHTML = `<section style="max-width:580px;margin:auto"><div class="card"><h2>👪 Parental Consent &amp; Document Upload</h2>
+    <p>Approving <b>${esc(i.student)}</b> for light, non-hazardous, daytime gigs (6:00 AM – 8:00 PM, max 8 hrs/day).</p>
+    <p class="note">Attach clear photos or PDFs (max 5 MB each) for: <b>Guardian Valid ID</b>, <b>Guardian Picture</b>, and <b>Guardian Signature</b>.</p>
     <form id="gform" onsubmit="subG(event,'${t}')">
       <label>Guardian full name</label><input name="gname" required minlength="3" maxlength="100">
       <label>Relationship</label><select name="rel"><option>Mother</option><option>Father</option><option>Legal guardian</option><option>Other</option></select>
@@ -4832,12 +5309,15 @@ async function guardianPage(t) {
       <label>Email (optional)</label><input name="gemail" type="email">
       <label>Home address</label><input name="gaddr" required maxlength="200">
       <label>Emergency notes</label><textarea name="notes" maxlength="500"></textarea>
-      <label>🪪 Photo of Guardian's Valid ID (required)</label><input type="file" id="gid" accept="image/*" required>
-      <label>🤳 Picture / Selfie of Guardian (required)</label><input type="file" id="gphoto" accept="image/*" capture="user" required>
-      <label>✍️ Guardian signature (required)</label><canvas id="sig" width="500" height="180" style="width:100%;border:1.5px solid #b3c3ac;border-radius:14px;background:#fff"></canvas>
-      <p><button type="button" class="btn sm alt" onclick="sigClear()">Clear signature</button></p>
-      <label style="font-weight:600"><input type="checkbox" required> I confirm I am the parent/legal guardian and approve under RA 10173.</label>
-      <p><button class="btn sun">Submit consent & docs for review</button></p>
+      <label>🪪 Guardian's Valid ID — Photo or PDF (required)</label><input type="file" id="gid" accept="image/*,.pdf" required>
+      <label>🤳 Guardian's Picture / Selfie — Photo or PDF (required)</label><input type="file" id="gphoto" accept="image/*,.pdf" required>
+      <label>✍️ Guardian signature — draw below OR attach file (required)</label>
+      <canvas id="sig" width="500" height="180" style="width:100%;border:1.5px solid #b3c3ac;border-radius:14px;background:#fff"></canvas>
+      <p style="margin:6px 0"><button type="button" class="btn sm alt" onclick="sigClear()">Clear drawn signature</button></p>
+      <label class="note" style="display:block;margin:6px 0 4px">Or upload a signature photo / PDF instead of drawing:</label>
+      <input type="file" id="gsigfile" accept="image/*,.pdf">
+      <label style="font-weight:600;margin-top:10px;display:flex;gap:8px;align-items:flex-start"><input type="checkbox" required> I confirm I am the parent/legal guardian and approve under RA 10173 &amp; RA 9231.</label>
+      <p><button class="btn sun">Submit consent &amp; docs for review</button> ${S.user ? `<button type="button" class="btn alt" onclick="go('student')">Back</button>` : ""}</p>
     </form></div></section>`;
   sigInit();
 }
@@ -4848,26 +5328,30 @@ async function subG(e, t) {
   const b = e.target.querySelector("button.sun");
   const idf = $("#gid")?.files[0];
   const phf = $("#gphoto")?.files[0];
-  if (!idf) return toast("Please upload a photo of the guardian's valid ID.");
-  if (!phf) return toast("Please upload a picture/selfie of the guardian.");
+  const sigf = $("#gsigfile")?.files[0];
+  if (!idf) return toast("Please attach the guardian's valid ID (image or PDF).");
+  if (!phf) return toast("Please attach a picture/selfie of the guardian.");
   if (!isPH(f.gphone)) return toast("Mobile number must be 11 digits starting with 09.");
-  if (!SIGN) return toast("Please draw the guardian signature in the box.");
+  if (!SIGN && !sigf) return toast("Please draw the guardian signature or attach a signature file.");
   b.disabled = true;
   toast("Uploading ID, picture & signature… please wait");
   try {
-    const up = async (blob, n, ext) => {
-      const path = `guardian/${t}/${n}-${Date.now()}.${ext}`;
-      const r = await sb.storage.from("consent-docs").upload(path, blob, { contentType: ext === "png" ? "image/png" : "image/jpeg" });
-      if (r.error) throw r.error;
-      return path;
-    };
-    const idp = await up(await shrink(idf), "id", "jpg");
-    const php = await up(await shrink(phf), "photo", "jpg");
-    const sg = await new Promise((res) => $("#sig").toBlob(res, "image/png"));
-    const sigp = await up(sg, "sig", "png");
+    const idp = await uploadConsentFile(idf, `guardian/${t}/id`);
+    const php = await uploadConsentFile(phf, `guardian/${t}/photo`);
+    let sigp = "";
+    if (sigf) {
+      sigp = await uploadConsentFile(sigf, `guardian/${t}/sig`);
+    } else {
+      const sg = await new Promise((res) => $("#sig").toBlob(res, "image/png"));
+      const sigPath = `guardian/${t}/sig-${Date.now()}.png`;
+      const sr = await sb.storage.from("consent-docs").upload(sigPath, sg, { contentType: "image/png" });
+      if (sr.error) throw sr.error;
+      sigp = sigPath;
+    }
     const r = await sb.rpc("submit_guardian_consent", { t, gname: f.gname, rel: f.rel, gphone: f.gphone, gemail: f.gemail || null, gaddr: f.gaddr, notes: f.notes || null, idp, php, sigp });
     if (r.error) throw r.error;
-    $("#app").innerHTML = '<section class="card" style="max-width:580px;margin:auto"><h2>✔ Consent Documents Submitted!</h2><p>Thank you! The guardian valid ID, picture, and signature were uploaded and sent for admin verification before the minor account is approved.</p></section>';
+    if (S.user) await load();
+    $("#app").innerHTML = `<section class="card" style="max-width:580px;margin:auto"><h2>✔ Consent Documents Submitted!</h2><p>Thank you! The guardian valid ID, picture, and signature were attached and sent for admin verification before the minor account is approved.</p>${S.user ? `<p><button type="button" class="btn sun" onclick="go('student')">Back to Dashboard →</button></p>` : ""}</section>`;
   } catch (er) {
     toast(er.message || "Upload failed");
     b.disabled = false;
@@ -4876,11 +5360,13 @@ async function subG(e, t) {
 
 async function upV() {
   const f = [...document.querySelectorAll(".vfile")].pop()?.files[0];
-  if (!f) return toast("Choose a photo of your business permit or valid ID.");
+  if (!f) return toast("Choose an image or PDF of your business permit or valid ID.");
   if (f.size > 5e6) return toast("File too large (max 5 MB).");
-  const ext = (f.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const isAllowed = f.type === "application/pdf" || String(f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif|pdf)$/i.test(f.name);
+  if (!isAllowed) return toast("Please attach an image (JPG/PNG) or PDF document.");
+  const ext = (f.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
   const path = `${S.user.id}/verify-${Date.now()}.${ext}`;
-  const u = await sb.storage.from("consent-docs").upload(path, f, { contentType: f.type });
+  const u = await sb.storage.from("consent-docs").upload(path, f, { contentType: f.type || (ext === "pdf" ? "application/pdf" : "image/jpeg") });
   if (u.error) return toast(u.error.message);
   const r = await sb.rpc("submit_verification", { p: path });
   if (r.error) return toast(r.error.message);
@@ -4889,10 +5375,18 @@ async function upV() {
   render();
 }
 
+function docPreviewHtml(path, signedUrl, label, maxH = "220px") {
+  const isPdf = /\.pdf$/i.test(String(path || "").split("?")[0]);
+  if (isPdf) {
+    return `<div style="margin-top:6px"><a class="btn sm sun" href="${esc(signedUrl)}" target="_blank" rel="noopener">📄 Open Attached PDF</a><iframe src="${esc(signedUrl)}" title="${esc(label)}" style="width:100%;height:${maxH};border:1px solid var(--bd);border-radius:10px;margin-top:8px;background:#fff"></iframe></div>`;
+  }
+  return `<img src="${esc(signedUrl)}" alt="${esc(label)}" style="max-height:${maxH};border-radius:10px;border:1px solid var(--bd);margin-top:6px">`;
+}
+
 async function viewC(path) {
-  const r = await sb.storage.from("consent-docs").createSignedUrl(path, 60);
+  const r = await sb.storage.from("consent-docs").createSignedUrl(path, 120);
   if (r.error) return toast(r.error.message);
-  modal(`<h2>Uploaded Document</h2><p><img src="${esc(r.data.signedUrl)}" alt="Uploaded document" style="max-height:70vh;border-radius:12px"></p><button class="btn alt" onclick="closeM()">Close</button>`);
+  modal(`<h2>Uploaded Document</h2><div>${docPreviewHtml(path, r.data.signedUrl, "Uploaded document", "62vh")}</div><p style="margin-top:12px"><button class="btn alt" onclick="closeM()">Close</button></p>`);
 }
 
 async function viewDocs(id) {
@@ -4915,7 +5409,7 @@ async function viewDocs(id) {
       continue;
     }
     const r = await sb.storage.from("consent-docs").createSignedUrl(p, 120);
-    h += r.data ? `<p><b>${n}</b><br><img src="${esc(r.data.signedUrl)}" alt="${n}" style="max-height:220px;border-radius:10px;border:1px solid var(--bd)"></p>` : `<p class="note">${n}: unavailable</p>`;
+    h += r.data ? `<p><b>${n}</b><br>${docPreviewHtml(p, r.data.signedUrl, n, "220px")}</p>` : `<p class="note">${n}: unavailable</p>`;
   }
   $("#dl").innerHTML = h;
 }
@@ -5176,17 +5670,174 @@ async function aiReview(id) {
 }
 const gset = (g, s, n) => act(sb.rpc("admin_gig_review", { g, s, note: n }), s === "approved" ? "Gig approved" : "Gig rejected");
 
+function setSafetyScanPreset(sample) {
+  const ta = $("#ai-scan-txt");
+  if (!ta) return;
+  ta.value = sample;
+  ta.focus();
+}
+
+async function runAdminSafetyScan(e) {
+  e.preventDefault();
+  const txt = ($("#ai-scan-txt")?.value || "").trim();
+  const out = $("#ai-scan-out");
+  if (!txt || !out) return;
+  out.innerHTML = '<p class="note">🤖 Running AI + Rules Minor Safety analysis…</p>';
+  const verdict = await runSafetyMonitorCheck(txt, { isMinor: true });
+  const badgeCls = verdict.risk === "block" ? "minor" : verdict.risk === "caution" ? "warn" : "adult";
+  const label = verdict.risk === "block" ? "🚫 BLOCKED" : verdict.risk === "caution" ? "⚠️ CAUTION" : "✔ SAFE";
+  out.innerHTML = `<div class="ai-scan-result">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <span class="age-status-chip ${badgeCls}">${label}</span>
+      <span class="note">Engine: <b>${esc(verdict.monitoredBy || "rules")}</b>${verdict.categories?.length ? ` · Categories: ${esc(verdict.categories.join(", "))}` : ""}</span>
+    </div>
+    <p style="margin:8px 0 0">${esc(verdict.reason || "No minor safety violations detected.")}</p>
+  </div>`;
+}
+
+function admMinorsProtection() {
+  const stus = S.profs.filter((p) => p.role === "student");
+  const minors = stus.filter((s) => {
+    const a = ageOf(s.birthdate);
+    return a != null && a >= 15 && a < 18;
+  });
+  const under15 = stus.filter((s) => {
+    const a = ageOf(s.birthdate);
+    return a != null && a < 15;
+  });
+  const unverifiedDob = stus.filter((s) => !s.birthdate);
+  const consentByStu = (uid) => (S.crs || []).find((c) => c.student_id === uid && c.status === "approved" && hasAllConsentDocs(c)) || (S.crs || []).find((c) => c.student_id === uid && !c.revoked);
+  const verifiedMinors = minors.filter((s) => {
+    const c = consentByStu(s.id);
+    return isMinorConsentVerified(s, c, true);
+  });
+  const missingDocMinors = minors.filter((s) => !verifiedMinors.some((v) => v.id === s.id));
+  const alerts = S.safetyAlerts || [];
+  const openAlerts = alerts.filter((x) => x.status === "Open");
+  const nameOf = (id) => S.profs.find((p) => p.id === id)?.full_name || "Account";
+
+  return `<div class="card" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      ${gigi(openAlerts.length ? "wow" : "happy", "shield", 76)}
+      <div style="flex:1;min-width:220px">
+        <h3 style="margin:0">🛡️ Minors Protection Command Center (Under 18)</h3>
+        <p class="note" style="margin:4px 0 0">Enforces RA 9231 &amp; RA 11930: strict 15–17 age gating, verified 3-doc guardian consent, 6:00 AM – 8:00 PM curfew, max 8h/day, and live AI + Rules safety screening.</p>
+      </div>
+    </div>
+
+    <div class="g4" style="margin-top:16px">
+      <div class="card stat">Minors (15–17)<b>${minors.length}</b><span class="note">${under15.length} under-15 blocked</span></div>
+      <div class="card stat">3/3 Docs Verified<b>${verifiedMinors.length}</b><span class="note">Consent + ID/Photo/Sig</span></div>
+      <div class="card stat ${missingDocMinors.length ? "warn" : ""}">Missing / Pending<b>${missingDocMinors.length}</b><span class="note">${unverifiedDob.length} missing DOB</span></div>
+      <div class="card stat ${openAlerts.length ? "warn" : ""}">Open AI Alerts<b>${openAlerts.length}</b><span class="note">${alerts.length} total logged</span></div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h3>🤖 Live AI Minor Safety Scanner</h3>
+      <p class="note">Test any gig post or employer-to-minor message against Giglet's Workers AI + rules minor protection engine.</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+        <button type="button" class="btn sm alt" onclick="setSafetyScanPreset('Looking for 2 students to help pack school supplies at Koronadal Mall, 9:00 AM to 4:00 PM, ₱80/hr.')">Test Safe Daytime</button>
+        <button type="button" class="btn sm alt" onclick="setSafetyScanPreset('Please send ₱250 GCash registration fee first before we schedule your gig.')">Test Fee Scam</button>
+        <button type="button" class="btn sm alt" onclick="setSafetyScanPreset('Overnight graveyard shift 11 PM to 5 AM tending bar and serving liquor.')">Test Curfew / Hazard</button>
+        <button type="button" class="btn sm alt" onclick="setSafetyScanPreset('DM me on Telegram or send selfie to 09171234567 and keep it secret.')">Test Grooming / Off-Platform</button>
+      </div>
+      <form onsubmit="runAdminSafetyScan(event)">
+        <textarea id="ai-scan-txt" rows="3" placeholder="Paste message or gig text to scan for minor safety risks…" required></textarea>
+        <p style="margin:8px 0 0"><button class="btn sm sun">🤖 Run Safety Scan</button></p>
+      </form>
+      <div id="ai-scan-out"></div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h3>🚨 AI &amp; Rule Safety Alerts (${openAlerts.length} Open)</h3>
+      ${
+        alerts.length
+          ? alerts
+              .slice(0, 25)
+              .map(
+                (a) => {
+                  const sev = a.severity || a.risk_level || "alert";
+                  const knd = a.kind || a.category || "safety_alert";
+                  const det = a.detail || a.reason || "";
+                  const actor = a.actor_id || a.sender_id || "";
+                  return `<div class="row">
+                    <div>
+                      <span class="age-status-chip ${sev === "block" || sev === "critical" ? "minor" : "warn"}">${esc(sev.toUpperCase())}</span>
+                      <b>${esc(knd)}</b>
+                      <div class="note">Minor: <b>${esc(nameOf(a.student_id))}</b> · Actor: <b>${esc(nameOf(actor))}</b>${a.gig_id ? ` · Gig #${a.gig_id}` : ""}</div>
+                      ${a.excerpt ? `<div class="note" style="font-style:italic">“${esc(a.excerpt)}”</div>` : ""}
+                      <div class="note">${esc(det)}</div>
+                    </div>
+                    <span style="display:flex;gap:6px;flex-wrap:wrap">
+                      <span class="chip">${esc(a.status || "Open")}</span>
+                      ${
+                        a.status === "Open"
+                          ? `<button type="button" class="btn sm" onclick="rpc('admin_resolve_safety_alert',{p_id:${a.id},p_status:'Resolved'})">Resolve</button>
+                             <button type="button" class="btn sm alt" onclick="rpc('admin_resolve_safety_alert',{p_id:${a.id},p_status:'Dismissed'})">Dismiss</button>
+                             ${actor ? `<button type="button" class="btn sm bad" onclick="rpc('admin_suspend',{u:'${actor}',s:true})">Suspend Sender</button>` : ""}`
+                          : ""
+                      }
+                    </span>
+                  </div>`;
+                }
+              )
+              .join("")
+          : '<p class="note">🎉 No minor safety alerts logged yet.</p>'
+      }
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h3>👧👦 Verified &amp; Pending Minor Accounts (Ages 15–17 · ${minors.length})</h3>
+      ${
+        minors.length
+          ? minors
+              .map((s) => {
+                const a = ageOf(s.birthdate);
+                const c = consentByStu(s.id);
+                const fullOk = isMinorConsentVerified(s, c, true);
+                const docMismatch = s.consent_status === "verified" && !fullOk;
+                return `<div class="row">
+                  <div>
+                    <span class="age-status-chip minor">🛡️ Minor (${a})</span>
+                    <b>${esc(s.full_name || "Gigler")}</b> · ${esc(s.municipality || "South Cotabato")}
+                    <div class="note">DOB: ${esc(s.birthdate || "—")} · ${c ? `${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Pic" : "✖ Pic"} · ${c.signature_path ? "✔ Sig" : "✖ Sig"}` : "No consent docs uploaded"}</div>
+                  </div>
+                  <span style="display:flex;gap:6px;flex-wrap:wrap">
+                    <span class="chip ${fullOk ? "v" : "sun"}">${fullOk ? "✔ Verified" : docMismatch ? "⚠ Missing Docs" : esc(s.consent_status || "none")}</span>
+                    ${c?.id ? `<button type="button" class="btn sm alt" onclick="viewDocs(${c.id})">View Docs</button>` : ""}
+                    ${c && !c.revoked && hasAllConsentDocs(c) && !fullOk ? `<button type="button" class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button>` : ""}
+                    ${fullOk || docMismatch ? `<button type="button" class="btn sm bad" onclick="admRevoke('${s.id}')">Revoke</button>` : ""}
+                  </span>
+                </div>`;
+              })
+              .join("")
+          : '<p class="note">No minor accounts (ages 15–17) registered yet.</p>'
+      }
+    </div>
+
+    ${
+      unverifiedDob.length || under15.length
+        ? `<div class="card" style="margin-top:16px">
+            <h3>⚠️ Age Unverified (${unverifiedDob.length}) &amp; 🚫 Under-15 Blocked (${under15.length})</h3>
+            ${unverifiedDob.map((s) => `<div class="row"><span><span class="age-status-chip warn">⚠ No DOB</span> <b>${esc(s.full_name || "Gigler")}</b> · ${esc(s.municipality || "")}</span><span class="note">Blocked from applying until age is verified</span></div>`).join("")}
+            ${under15.map((s) => `<div class="row"><span><span class="age-status-chip minor">🚫 Age ${ageOf(s.birthdate)}</span> <b>${esc(s.full_name || "Student")}</b></span><button type="button" class="btn sm bad" onclick="rpc('admin_suspend',{u:'${s.id}',s:${!s.suspended}})">${s.suspended ? "Restore" : "Suspend"}</button></div>`).join("")}
+          </div>`
+        : ""
+    }`;
+}
+
 function admQueue() {
   const fg = S.gigs.filter((g) => g.rs === "flagged");
   const pe = S.profs.filter((p) => p.role === "employer" && !p.verified && p.verification_path && !p.suspended);
   const au = S.profs.filter((p) => p.role === "employer" && p.verified && (p.verify_level === "auto" || !p.verification_path));
   const am = S.profs.filter((p) => p.role === "student" && ageOf(p.birthdate) != null && ageOf(p.birthdate) < 18 && p.consent_status === "verified" && !(S.crs || []).some((c) => c.student_id === p.id && c.status === "approved" && hasAllConsentDocs(c)));
   const cs = (S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status) && !c.reviewed && !c.revoked);
+  const sa = (S.safetyAlerts || []).filter((x) => x.status === "Open");
   const rp = S.reps.filter((r) => r.status === "Open");
   const sn = S.profs.filter((p) => p.role === "student" && !p.suspended && (S.stu[p.id]?.no_shows || 0) >= 2);
-  const tot = fg.length + pe.length + au.length + am.length + cs.length + rp.length + sn.length;
+  const tot = fg.length + pe.length + au.length + am.length + cs.length + sa.length + rp.length + sn.length;
   const sec = (t, n, body) => (n ? `<div class="card" style="margin-bottom:16px"><h3>${t} <span class="cnt">${n}</span></h3>${body}</div>` : "");
   return `<div class="card" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">${gigi(tot ? "wow" : "happy", "shield", 74)}<div style="flex:1;min-width:200px"><h3>Review queue</h3><p class="note">${tot ? `${tot} item(s) need review.` : "🎉 All clear! Nothing needs moderation right now."}</p></div><span class="chip ${AUTOV ? "v" : ""}">Auto-verify employers: ${AUTOV ? "On" : "Off"}</span> <button class="btn sm alt" onclick="rpc('admin_set_config',{k:'auto_verify',v:'${AUTOV ? "off" : "on"}'});AUTOV=!AUTOV">Turn ${AUTOV ? "off" : "on"}</button></div><div style="margin-top:16px"></div>
+    ${sec("🛡️ AI Minor Safety Alerts", sa.length, sa.map((a) => `<div class="row"><div><span class="chip sun">${esc((a.severity || a.risk_level || "alert").toUpperCase())}</span> <b>${esc(a.kind || a.category || "safety_alert")}</b><br><span class="note">${esc(a.detail || a.reason || a.excerpt || "")}</span></div><span><button class="btn sm" onclick="rpc('admin_resolve_safety_alert',{p_id:${a.id},p_status:'Resolved'})">Resolve</button> <button class="btn sm alt" onclick="TB.a='mprot';render()">Open Minors Hub</button></span></div>`).join(""))}
     ${sec("🚩 Flagged gigs", fg.length, fg.map((g) => `<div class="row"><div><b>${esc(g.t)}</b> · ${esc(en(g))}<br><span class="note">Why: ${esc(g.rn || "flagged")}</span></div><div><button class="btn sm" onclick="gset(${g.id},'approved',null)">Approve</button> <button class="btn sm bad" onclick="admReject(${g.id})">Reject</button> <button class="btn sm alt" onclick="aiReview(${g.id})">🤖 AI opinion</button></div></div>`).join(""))}
     ${sec("🏢 Employers awaiting verification", pe.length, pe.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span><button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> <button class="btn sm sun" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Approve</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend</button></span></div>`).join(""))}
     ${sec("🏢 Employers to spot-check (no doc / auto-verified)", au.length, au.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> ` : '<span class="chip sun">No doc uploaded</span> '}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Keep</button> <button class="btn sm bad" onclick="rpc('admin_verify',{u:'${p.id}',v:false})">Revoke</button></span></div>`).join(""))}
@@ -5459,15 +6110,15 @@ function render() {
 Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   S, TB, $, act, toast, gg, ss, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
-  setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap,
+  setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap, togglePinMySpot, clearMyPin,
   detail, tog, apply, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
-  profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
-  ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle,
+  profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
+  ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
   calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, ageInfo, ageMsg,
-  syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset,
+  syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,
   expEarnings, expFees, expApps, docReport, ics,
   get sb() { return sb; },
   get LM() { return LM; },
@@ -5481,6 +6132,8 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   get MS() { return MS; },
   set SHOW_EMPTY_PINS(v) { SHOW_EMPTY_PINS = v; },
   get SHOW_EMPTY_PINS() { return SHOW_EMPTY_PINS; },
+  set PIN_SPOT_MODE(v) { PIN_SPOT_MODE = v; },
+  get PIN_SPOT_MODE() { return PIN_SPOT_MODE; },
   set HT(v) { HT = v; },
   get HT() { return HT; },
   set NF(v) { NF = v; },

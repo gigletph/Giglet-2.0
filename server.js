@@ -5,7 +5,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { buildNotifyEmailHtml } from "./functions/api/notify.js";
 import { buildGigiSystemPrompt } from "./functions/api/gigi.js";
-import { calculatePay } from "./js/logic.js";
+import { parseSafetyAiVerdict } from "./functions/api/safety-monitor.js";
+import { analyzeMinorSafetyText, calculatePay } from "./js/logic.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -143,6 +144,72 @@ app.post("/api/review", async (req, res) => {
   } catch {
     return res.status(502).json({ text: "" });
   }
+});
+
+// Minor Safety Protocol AI Monitor (deterministic + Cloudflare Workers AI classification)
+app.post("/api/safety-monitor", async (req, res) => {
+  if (req.headers["x-giglet"] !== "1") {
+    return res.status(403).json({ error: "Forbidden" });
+  }
+  const auth = String(req.headers.authorization || "");
+  if (!auth.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Sign in required" });
+  }
+  const token = auth.slice(7).trim();
+  if (!token) return res.status(401).json({ error: "Sign in required" });
+  const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 900) : "";
+  if (!text) return res.status(400).json({ error: "Text is required" });
+
+  try {
+    const uRes = await fetch(`${SB_URL}/auth/v1/user`, {
+      headers: { apikey: SB_PK, Authorization: `Bearer ${token}` },
+    });
+    if (!uRes.ok) return res.status(401).json({ error: "Invalid session" });
+    const user = await uRes.json();
+    if (!user?.id) return res.status(401).json({ error: "Invalid session" });
+  } catch {
+    return res.status(401).json({ error: "Session verification failed" });
+  }
+
+  const ruleCheck = analyzeMinorSafetyText(text);
+  if (ruleCheck.risk === "block") {
+    return res.json({ ...ruleCheck, monitoredBy: "rules" });
+  }
+
+  const { CF_ACCOUNT_ID, CF_API_TOKEN } = process.env;
+  if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
+    return res.json({ ...ruleCheck, monitoredBy: "rules" });
+  }
+
+  const contextKind = String(req.body?.context || "chat").slice(0, 30);
+  const studentAge = Number(req.body?.studentAge);
+  const prompt = `You are Giglet's strict Minor Safety AI Monitor protecting students aged 15-17 in South Cotabato, Philippines (RA 9231 & RA 11930).
+Inspect this ${contextKind} text involving a student${Number.isFinite(studentAge) ? ` (age ${studentAge})` : " (minor under 18)"}:
+"${text}"
+Classify strictly as JSON only: {"risk":"safe"|"caution"|"block","reason":"short 1-sentence reason"}.
+Rules:
+- "block" if it asks for money/fees/deposit, private photos/selfies, secrecy from parents, isolated/hotel/private-room meetups, overnight/curfew work after 8PM/before 6AM, alcohol/bars, harassment, or grooming.
+- "caution" if it pressures moving off-platform (phone number, Telegram, WhatsApp, Viber, Facebook DM) or asks personal home address.
+- "safe" for normal polite work scheduling, venue questions, or task coordination.`;
+
+  for (const model of CF_MODELS) {
+    try {
+      const r = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CF_ACCOUNT_ID)}/ai/run/${model}`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${CF_API_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ messages: [{ role: "user", content: prompt }], max_tokens: 120, temperature: 0.1 }),
+        }
+      );
+      if (!r.ok) continue;
+      const out = await r.json();
+      const rawTxt = String(out?.result?.response || out?.result?.choices?.[0]?.message?.content || "").trim();
+      if (rawTxt) return res.json(parseSafetyAiVerdict(rawTxt, ruleCheck));
+    } catch {}
+  }
+
+  return res.json({ ...ruleCheck, monitoredBy: "rules" });
 });
 
 // Email notification webhook via Brevo (shared styled HTML template with functions/api/notify.js)
@@ -321,7 +388,7 @@ const PUBLIC_DIRS = ["css", "js", "assets"];
 for (const dir of PUBLIC_DIRS) {
   const full = path.join(__dirname, dir);
   if (fs.existsSync(full)) {
-    app.use(`/${dir}`, express.static(full, { dotfiles: "deny", index: false }));
+    app.use(`/${dir}`, express.static(full, { dotfiles: "deny", index: false, setHeaders: (res) => res.setHeader("Cache-Control", "no-cache") }));
   }
 }
 
@@ -339,11 +406,13 @@ const PUBLIC_FILES = new Map([
 app.get("*", (req, res) => {
   const file = PUBLIC_FILES.get(req.path);
   if (file) {
+    res.setHeader("Cache-Control", "no-cache");
     return res.sendFile(path.join(__dirname, file));
   }
   if (req.path.startsWith("/js/") || req.path.startsWith("/css/") || req.path.startsWith("/assets/")) {
     return res.status(404).send("Not found");
   }
+  res.setHeader("Cache-Control", "no-cache");
   return res.sendFile(path.join(__dirname, "index.html"));
 });
 

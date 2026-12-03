@@ -2145,4 +2145,279 @@ details[open] summary { color: var(--forest-deep); }
   margin-top: 8px;
 }
 
+/* ---------- Multi-Provider OAuth Sign-In Grid ---------- */
+.auth-oauth-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.auth-oauth {
+  width: 100%;
+  justify-content: center;
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--ink);
+  border: 1.5px solid var(--bd);
+  border-bottom-width: 3px;
+  font-weight: 700;
+  min-height: 44px;
+  padding: 8px 12px;
+}
+.auth-oauth:hover:not(:disabled) {
+  border-color: var(--forest);
+  background: var(--pale);
+}
+@media (max-width: 460px) {
+  .auth-oauth-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- Age Verification Chips & Banners ---------- */
+.age-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  border: 1.5px solid var(--bd);
+  background: var(--pale);
+  color: var(--ink);
+  vertical-align: middle;
+}
+button.age-status-chip {
+  cursor: pointer;
+}
+.age-status-chip.minor {
+  background: #FEF3C7;
+  border-color: #D97706;
+  color: #78350F;
+}
+.age-status-chip.adult {
+  background: #DCFCE7;
+  border-color: #16A34A;
+  color: #14532D;
+}
+.age-status-chip.warn {
+  background: #FEE2E2;
+  border-color: #DC2626;
+  color: #7F1D1D;
+}
+
+.age-verify-banner {
+  border-radius: 18px;
+  border: 2px solid var(--bd);
+  padding: 14px 16px;
+  background: var(--card);
+  margin: 12px 0;
+}
+.age-verify-banner.is-minor {
+  border-color: #D97706;
+  background: #FFFBEB;
+}
+.age-verify-banner.is-adult {
+  border-color: #22C55E;
+  background: #F0FDF4;
+}
+.age-verify-banner.is-unverified,
+.age-verify-banner.is-underage {
+  border-color: #EF4444;
+  background: #FEF2F2;
+}
+.age-verify-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.age-verify-banner h3 {
+  margin: 6px 0 4px;
+}
+.age-verify-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+/* ---------- Location Pinner UI ---------- */
+.pin-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin: 8px 0 12px;
+  border-radius: 14px;
+  border: 2px dashed #D49514;
+  background: #FFFBEB;
+  color: #78350F;
+  font-size: 0.9rem;
+}
+.pin-banner.ok {
+  border-style: solid;
+  border-color: var(--forest);
+  background: var(--pale);
+  color: var(--ink);
+}
+.lm.pin-crosshair,
+.lm.pin-crosshair .leaflet-grab {
+  cursor: crosshair !important;
+}
+.mk-user-pin {
+  font-size: 1.55rem;
+  line-height: 1;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.35));
+  cursor: grab;
+}
+
+/* ---------- Gig Rewards & Milestones ---------- */
+.gig-rewards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.gig-rw-item {
+  padding: 11px 13px;
+  border-radius: 14px;
+  border: 1.5px solid var(--bd);
+  background: var(--bg);
+}
+.gig-rw-item.unlocked {
+  border-color: var(--forest);
+  background: var(--pale);
+}
+.gig-rw-item.locked {
+  opacity: 0.86;
+}
+
+/* ---------- Minor Safety Grid, Chat Shield & AI Scanner ---------- */
+.minor-safety-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.minor-chat-shield {
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1.5px solid #D97706;
+  background: #FFFBEB;
+  color: #78350F;
+  font-size: 0.84rem;
+  margin-bottom: 10px;
+}
+.ai-scan-result {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1.5px solid var(--bd);
+  background: var(--bg);
+}
+
+/* ---------- Dark Mode Overrides ---------- */
+:root[data-theme="dark"] .age-status-chip.minor {
+  background: #3F2C06;
+  border-color: #F59E0B;
+  color: #FDE68A;
+}
+:root[data-theme="dark"] .age-status-chip.adult {
+  background: #10331F;
+  border-color: #22C55E;
+  color: #BBF7D0;
+}
+:root[data-theme="dark"] .age-status-chip.warn {
+  background: #3D1417;
+  border-color: #F87171;
+  color: #FECACA;
+}
+:root[data-theme="dark"] .age-verify-banner.is-minor {
+  background: #271E09;
+  border-color: #D97706;
+}
+:root[data-theme="dark"] .age-verify-banner.is-adult {
+  background: #0F261A;
+  border-color: #22C55E;
+}
+:root[data-theme="dark"] .age-verify-banner.is-unverified,
+:root[data-theme="dark"] .age-verify-banner.is-underage {
+  background: #2B1315;
+  border-color: #EF4444;
+}
+:root[data-theme="dark"] .pin-banner {
+  background: #2A2109;
+  color: #FDE68A;
+  border-color: #F59E0B;
+}
+:root[data-theme="dark"] .pin-banner.ok {
+  background: var(--pale);
+  color: var(--ink);
+  border-color: var(--forest);
+}
+:root[data-theme="dark"] .minor-chat-shield {
+  background: #2A2109;
+  color: #FDE68A;
+  border-color: #D97706;
+}
+:root[data-theme="dark"] .pond-unlock-toast {
+  background: #10331F;
+  border-color: #22C55E;
+  color: #DCFCE7;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .age-status-chip.minor {
+    background: #3F2C06;
+    border-color: #F59E0B;
+    color: #FDE68A;
+  }
+  :root:not([data-theme="light"]) .age-status-chip.adult {
+    background: #10331F;
+    border-color: #22C55E;
+    color: #BBF7D0;
+  }
+  :root:not([data-theme="light"]) .age-status-chip.warn {
+    background: #3D1417;
+    border-color: #F87171;
+    color: #FECACA;
+  }
+  :root:not([data-theme="light"]) .age-verify-banner.is-minor {
+    background: #271E09;
+    border-color: #D97706;
+  }
+  :root:not([data-theme="light"]) .age-verify-banner.is-adult {
+    background: #0F261A;
+    border-color: #22C55E;
+  }
+  :root:not([data-theme="light"]) .age-verify-banner.is-unverified,
+  :root:not([data-theme="light"]) .age-verify-banner.is-underage {
+    background: #2B1315;
+    border-color: #EF4444;
+  }
+  :root:not([data-theme="light"]) .pin-banner {
+    background: #2A2109;
+    color: #FDE68A;
+    border-color: #F59E0B;
+  }
+  :root:not([data-theme="light"]) .pin-banner.ok {
+    background: var(--pale);
+    color: var(--ink);
+    border-color: var(--forest);
+  }
+  :root:not([data-theme="light"]) .minor-chat-shield {
+    background: #2A2109;
+    color: #FDE68A;
+    border-color: #D97706;
+  }
+  :root:not([data-theme="light"]) .pond-unlock-toast {
+    background: #10331F;
+    border-color: #22C55E;
+    color: #DCFCE7;
+  }
+}
 
