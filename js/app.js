@@ -148,9 +148,9 @@ const addCert = (id) => {
     syncCloudBackup();
   }
 };
-const getPortfolio = () => readStore(ukey("port"), { bio: "", links: ["", "", ""] });
+const getPortfolio = () => readStore(ukey("port"), { bio: "", links: ["", "", ""], avatar: "" });
 const savePortfolio = (v) => { writeStore(ukey("port"), v); syncCloudBackup(); };
-const getPrivacy = () => readStore(ukey("priv"), { hideSchool: false, hideTown: false });
+const getPrivacy = () => readStore(ukey("priv"), { hideSchool: false, hideTown: false, hidePhoto: false });
 const savePrivacy = (v) => { writeStore(ukey("priv"), v); syncCloudBackup(); };
 const getShortlist = () => readStore(ukey("short"), []);
 const togShortlist = (sid) => {
@@ -247,8 +247,12 @@ function hydrateCloudBackup() {
   if (Object.keys(mergedAvail).length) writeStore(ukey("avail"), mergedAvail);
 
   const curPort = getPortfolio();
-  if (!curPort.bio && (cloud.port?.bio || gPort?.bio)) {
-    writeStore(ukey("port"), cloud.port?.bio ? cloud.port : gPort);
+  if ((!curPort.bio && (cloud.port?.bio || gPort?.bio)) || (!curPort.avatar && (cloud.port?.avatar || gPort?.avatar))) {
+    writeStore(ukey("port"), {
+      bio: curPort.bio || cloud.port?.bio || gPort?.bio || "",
+      links: curPort.links?.some(Boolean) ? curPort.links : (cloud.port?.links || gPort?.links || ["", "", ""]),
+      avatar: curPort.avatar || cloud.port?.avatar || gPort?.avatar || "",
+    });
   }
   if (cloud.priv) writeStore(ukey("priv"), { ...cloud.priv, ...getPrivacy() });
   if (Array.isArray(cloud.short)) {
@@ -425,6 +429,7 @@ function modal(h) {
 function closeM() {
   if (POST_MAP && !$("#post-pin-map")) destroyPinPicker();
   $("#mod")?.remove();
+  document.body.classList.remove("printing-resume");
   CONFIRM_CB = null;
   document.body.style.overflow = "";
   if (LASTF && LASTF.focus) {
@@ -736,6 +741,7 @@ function chrome() {
     }
     return `<button type="button" class="age-status-chip warn dk" onclick="setupModal()" title="Verify your birthdate">⚠ Verify Age</button>`;
   })();
+  const myAva = u && userRole === "student" ? safeAvatarUrl(getPortfolio().avatar) : "";
   $("#nav").innerHTML = `
     <div class="logo" role="link" tabindex="0" aria-label="Giglet home" onclick="go('home')" onkeydown="if(event.key==='Enter')go('home')">
       <svg width="38" height="38" viewBox="0 0 100 100" aria-hidden="true"><use href="#frog"/></svg>
@@ -747,7 +753,7 @@ function chrome() {
     ${showChatAndNotif ? `<button class="lk dk ${r === "inbox" ? "on" : ""}" aria-label="${tx.nav.chats}" onclick="go('inbox')">${ic("chat")}${un ? ` <span class="cnt">${un}</span>` : ""}</button>` : ""}
     ${showChatAndNotif ? `<button class="lk ${r === "notifications" ? "on" : ""}" aria-label="${tx.nav.alerts}" onclick="notes()">${ic("bell")}${nn ? ` <span class="cnt">${nn}</span>` : ""}</button>` : ""}
     <button class="acct" onclick="menu()" aria-haspopup="dialog" aria-label="Open account menu">
-      <span class="av sm">${u ? esc((myName() || "?")[0].toUpperCase()) : ic("menu")}</span>
+      <span class="av sm">${myAva ? `<img src="${esc(myAva)}" alt="${esc(myName())}">` : u ? esc((myName() || "?")[0].toUpperCase()) : ic("menu")}</span>
       <span class="nm dk">${u ? esc(myName().split(" ")[0]) : tx.nav.menu}</span>
     </button>
     ${u ? "" : `<button class="btn sm sun dk" onclick="go('signup')">${tx.nav.signup}</button>`}
@@ -829,9 +835,10 @@ function menu() {
   const nn = unn();
   const tx = T();
 
+  const menuAva = u && userRole === "student" ? safeAvatarUrl(getPortfolio().avatar) : "";
   modal(`
     <div style="display:flex;gap:12px;align-items:center;margin-bottom:6px">
-      <div class="av">${u ? esc((myName() || "?")[0].toUpperCase()) : ic("leaf")}</div>
+      <div class="av">${menuAva ? `<img src="${esc(menuAva)}" alt="${esc(myName())}">` : u ? esc((myName() || "?")[0].toUpperCase()) : ic("leaf")}</div>
       <div>
         <h3 style="margin:0">${u ? esc(myName()) : "Welcome to Giglet"}</h3>
         ${u ? `<span class="chip v">${userRole === "student" ? "Gigler (Student)" : esc(userRole || "Member")}</span>` : `<span class="note">${esc(tx.brand.tagline)}</span>`}
@@ -1185,10 +1192,23 @@ const views = {
 
       <section>
         <div class="band anim-card" style="text-align:center">
-          <h2>${esc(tx.home.readyTitle)}</h2>
-          <p>${esc(tx.home.readySub)}</p>
-          <button class="btn sun" onclick="go('signup')">${esc(tx.home.signStudent)}</button>
-          <button class="btn sun" onclick="go('hire')">${esc(tx.home.imEmployer)}</button>
+          ${
+            S.user
+              ? `<h2>Welcome back, ${esc(myName().split(" ")[0])}! 🐸</h2>
+                 <p>${role() === "employer" ? "Manage your applicants, gig pins, and completed payouts in your Employer dashboard." : role() === "admin" ? "Review pending verifications and monitor Minor Protection alerts from the Admin queue." : "100% free for Giglers — hop into open South Cotabato gigs or print your Resume Passport."}</p>
+                 <p style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:10px 0 0">
+                   <button class="btn sun" onclick="go('${dash()}')">Open My Dashboard →</button>
+                   ${role() === "employer"
+                     ? `<button class="btn alt" onclick="TB.e='p';go('employer');render()">Post a New Gig</button>`
+                     : role() === "admin"
+                       ? `<button class="btn alt" onclick="TB.a='mprot';go('admin');render()">🛡️ Minors Protection</button>`
+                       : `<button class="btn alt" onclick="go('gigs')">Browse Open Gigs</button>`}
+                 </p>`
+              : `<h2>${esc(tx.home.readyTitle)}</h2>
+                 <p>${esc(tx.home.readySub)}</p>
+                 <button class="btn sun" onclick="go('signup')">${esc(tx.home.signStudent)}</button>
+                 <button class="btn sun" onclick="go('hire')">${esc(tx.home.imEmployer)}</button>`
+          }
         </div>
       </section>
     `;
@@ -1642,11 +1662,12 @@ const views = {
       ];
       const unlockedCnt = quests.filter((q) => q[1]).length;
       const passportAcc = pRw.equippedHat || (isMinorConsentVerified(S.p, approvedConsentReq(), true) ? "shield" : "cap");
+      const portAva = safeAvatarUrl(port.avatar);
       b =
         `<div class="passport-hero">
           <div class="passport-top">
             <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
-              ${gigi(d.length >= 1 || pRw.unlocked.length ? "wink" : "happy", passportAcc, 76)}
+              ${portAva ? `<div class="passport-ava-wrap"><img src="${esc(portAva)}" alt="${esc(myName())}" class="passport-ava-img"><span class="passport-ava-mini">${gigi(d.length >= 1 || pRw.unlocked.length ? "wink" : "happy", passportAcc, 34)}</span></div>` : gigi(d.length >= 1 || pRw.unlocked.length ? "wink" : "happy", passportAcc, 76)}
               <div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
                   <span class="passport-rank-pill">${pRank}</span>
@@ -1723,9 +1744,10 @@ const views = {
           <p style="margin-top:10px"><button class="btn sm sun" onclick="go('learn')">Open Learning Corner</button> <button class="btn sm alt" onclick="go('play')">Play Pond Hop (+Rewards)</button></p>
         </div>
         <div class="card" style="margin-top:16px">
-          <h3>📁 Gigler Portfolio & Bio</h3>
-          <form onsubmit="svPort(event)">
-            <label>Short bio (seen on your CV & profile)</label>
+          <h3>📁 Gigler Portfolio, Bio & Resume Photo</h3>
+          ${photoUploadWidget("passport")}
+          <form onsubmit="svPort(event)" style="margin-top:12px">
+            <label>Short bio / career objective (seen on your CV & Printable Resume)</label>
             <textarea name="bio" maxlength="280" placeholder="Reliable Senior High / College student in South Cotabato ready for events, encoding, or store support.">${esc(port.bio || "")}</textarea>
             <label>Sample work / resume / portfolio links (optional)</label>
             <input name="l1" type="url" placeholder="https://…" value="${esc(port.links?.[0] || "")}" style="margin-bottom:6px">
@@ -1734,9 +1756,10 @@ const views = {
           </form>
         </div>
         <div class="card" style="margin-top:16px">
-          <h3>🔗 Share & Privacy Controls</h3>
+          <h3>🔗 Share & Privacy Controls (RA 10173 Data Privacy)</h3>
           <p class="note">Share a public link on your CV. Toggle what appears alongside your verified gig stamps.</p>
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${S.p?.share_passport ? "checked" : ""} onchange="act(sb.from('profiles').update({share_passport:this.checked}).eq('id','${S.user.id}'))"> Public link on</label>
+          <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hidePhoto ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hidePhoto:this.checked});toast('Privacy updated');render()"> Hide profile photo on public Passport link</label>
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hideSchool ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hideSchool:this.checked});toast('Privacy updated')"> Hide school name on Passport preview</label>
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hideTown ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hideTown:this.checked});toast('Privacy updated')"> Hide home town on Passport preview</label>
           ${S.p?.share_passport ? `<input readonly value="${location.origin}/#passport-${S.user.id}" onclick="this.select()"><p><button class="btn sm sun" onclick="navigator.clipboard?.writeText('${location.origin}/#passport-${S.user.id}');toast('Link copied')">Copy link</button> <button class="btn sm alt" onclick="go('passport-${S.user.id}')">Preview public Passport</button></p>` : ""}
@@ -2427,6 +2450,7 @@ function oauthHelpModal(provider = "google") {
   const pm = OAUTH_META[provider] || { name: provider, console: `${provider} Developer Portal` };
   const cbUrl = `${SB_URL}/auth/v1/callback`;
   const curOrig = location.origin;
+  const redirectList = [...new Set([`${curOrig}/**`, "https://giglet-2.pages.dev/**", "https://*.giglet-2.pages.dev/**", "https://giglet.site/**"])];
   modal(`<h2>🔑 Connect ${esc(pm.name)} Sign-In</h2>
     <p class="note">${esc(pm.name)} Sign-In uses your Supabase project's <b>${esc(pm.name)}</b> OAuth provider, which isn't turned on yet.</p>
     <div style="text-align:left;font-size:0.9rem;line-height:1.55">
@@ -2435,10 +2459,11 @@ function oauthHelpModal(provider = "google") {
       <code style="display:inline-block;padding:4px 8px;background:var(--pale);border-radius:8px;word-break:break-all">${esc(cbUrl)}</code>
       <button type="button" class="btn sm alt" onclick="copyTxt('${esc(cbUrl)}','Callback URL copied!')">Copy</button></p>
       <p><b>2. In Supabase Dashboard → Authentication → Providers → ${esc(pm.name)}:</b><br>
-      Toggle <b>Enable Sign in with ${esc(pm.name)}</b> ON and paste the Client/App ID + Secret.</p>
+      Toggle <b>Enable Sign in with ${esc(pm.name)}</b> ON and paste your Client/App ID + Secret (and for Apple, Service ID + Signing Key).</p>
       <p><b>3. In Supabase → Authentication → URL Configuration → Redirect URLs:</b><br>
-      Add <code>${esc(curOrig)}/**</code> and <code>https://giglet.site/**</code>
-      <button type="button" class="btn sm alt" onclick="copyTxt('${esc(curOrig)}/**','Redirect URL copied!')">Copy</button></p>
+      Add these URLs:<br>
+      ${redirectList.map((u) => `<code style="display:inline-block;padding:3px 7px;margin:2px 4px 2px 0;background:var(--pale);border-radius:8px;word-break:break-all">${esc(u)}</code>`).join("")}<br>
+      <button type="button" class="btn sm alt" style="margin-top:4px" onclick="copyTxt('${esc(redirectList.join("\\n"))}','Redirect URLs copied!')">📋 Copy All Redirect URLs</button></p>
     </div>
     <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
       <button type="button" class="btn sun" onclick="retestOAuth('${esc(provider)}')">Check Connection & Sign In</button>
@@ -3715,12 +3740,15 @@ function say(x, me = false, matchedGigs = [], actions = [], mood = "") {
 }
 
 const KB = [
+  [/log\s?out|sign\s?out|exit\s?account|switch\s?account/, "To log out: tap your name/initial button in the top-right bar (or 'Me' on the bottom bar) to open the Menu drawer, scroll down, and tap the red 'Log out' button! 🐸", []],
+  [/resume|cv\b|print|pdf\b|passport\s?photo|profile\s?photo|picture/, "Open Student Dashboard → Passport tab → tap '🖨️ Print / Save PDF' to generate your Resume/CV sheet! You can add an optional photo in Passport or Menu → My profile (protected under RA 10173).", [{ label: "Open Passport →", route: "student" }]],
+  [/cash\s?out|withdraw|payout|gcash|maya|maribank|pay|bayad|sahod|sweldo/, "Giglet doesn't hold a wallet balance. Save your GCash, Maya, MariBank, or Cash choice in Dashboard → Earnings (or My profile). After work, your employer sends 100% directly (₱0 fees) and you tap 'Confirm receipt' in Earnings!", [{ label: "Open Earnings →", route: "student" }]],
+  [/consent|parental|guardian|upload.*file|attach/, "Ages 15–17: open Dashboard → 🛡️ Minor Safety (or Passport), tap 'Create parent consent link', then tap '✍️ Fill Out & Attach Files Now' (or send the link to your guardian) to upload Guardian Valid ID, Picture & Signature.", [{ label: "Open Minor Safety →", route: "student" }]],
   [/apply|application|paano.*apply|mag.?apply/, "Open any Verified gig, ask the employer a question if needed, choose your availability, accept the work agreement, and tap Apply! 🐸", [{ label: "Find Gigs →", route: "gigs" }]],
   [/accept|status|got the job|natanggap/, "You'll receive a clickable notification when the employer decides. Check Applications in your Gigler dashboard!", [{ label: "Dashboard →", route: "student" }]],
-  [/pay|gcash|maya|bayad|sahod|sweldo/, "Employers pay you directly by cash, GCash, Maya, or bank transfer. You keep 100% of your pay!", []],
   [/post|employer|mag.?post|negosyo/, "Employers: sign up, upload a permit or ID for the ✔ Verified badge, then open Dashboard > Post a gig.", [{ label: "For Employers →", route: "hire" }]],
   [/safe|scam|report|trust|ligtas/, "Look for ✔ Verified, never pay to get a gig, keep chats in Giglet, and tap 🚩 Report if anything feels off.", [{ label: "Safety Center →", route: "safety" }]],
-  [/age|parent|consent|minor|edad|magulang|15|17/, "Ages 15–17 need verified parent/guardian consent and do daytime light work (max 8 hrs). Under 15 cannot register. 18+ follow adult rules.", [{ label: "For Parents →", route: "parents" }]],
+  [/age|minor|edad|magulang|15|17/, "Ages 15–17 need verified parent/guardian consent and do daytime light work (max 8 hrs). Under 15 cannot register. 18+ follow adult rules.", [{ label: "For Parents →", route: "parents" }]],
   [/badge|point|reward|passport|level|cert|learn|quiz/, "Completed gigs and 3-minute Learning Corner quizzes earn XP, micro-certificates, and Passport badges (Tadpole → Tree Frog → Pond Champion)!", [{ label: "Learning Corner →", route: "learn" }]],
   [/fee|service|kaltas|bawas/, `Giglet charges employers ₱${FEE} per completed gig. Giglers pay ₱0!`, []],
 ];
@@ -3794,9 +3822,30 @@ function smartGigi(q) {
       actions: [{ label: "Learning Corner →", route: "learn" }],
     };
   }
-  if (/forgot|reset|password|google|login|account|profile|verify/.test(t)) {
+  if (/log\s?out|sign\s?out|exit\s?account|how.*out/.test(t)) {
     return {
-      text: `For password resets, tap "Forgot password?" on the Sign in card. Signed in with Google? Open Menu → My profile to finish your birthdate and town!`,
+      text: `To log out, tap your name/initial pill in the top-right corner (or "Me" at the bottom on mobile) to open the Menu drawer, then tap the red "Log out" button at the bottom! 🐸`,
+      gigs: [],
+      actions: S.user ? [{ label: "Open Account Menu", route: dash() }] : [],
+    };
+  }
+  if (/resume|cv\b|print|pdf\b|passport\s?photo|profile\s?photo|picture/.test(t)) {
+    return {
+      text: `To export your Resume/CV PDF, go to Dashboard → Passport → "🖨️ Print / Save PDF". You can add or remove an optional Resume Photo anytime under Passport or Menu → My profile (RA 10173 compliant)!`,
+      gigs: [],
+      actions: [S.user ? { label: "Open Dashboard →", route: dash() } : { label: "Sign in →", route: "login" }],
+    };
+  }
+  if (/cash\s?out|withdraw|payout|gcash|maya|maribank/.test(t)) {
+    return {
+      text: `Giglet doesn't hold your money—there's no cash-out lock! Save your GCash, Maya, MariBank, or Cash choice in Dashboard → Earnings. Your employer sends 100% directly (₱0 fees), then you tap "Confirm receipt" in Earnings.`,
+      gigs: [],
+      actions: [role() === "student" ? { label: "Open Earnings →", route: "student" } : { label: "Safety & Pay →", route: "safety" }],
+    };
+  }
+  if (/forgot|reset|password|google|apple|facebook|github|login|account|profile|verify/.test(t)) {
+    return {
+      text: `For password resets, tap "Forgot password?" on Sign in. Signed in with Google/Apple/Facebook? Open the top-right Menu pill → My profile to finish your birthdate, town, and photo!`,
       gigs: [],
       actions: [S.user ? { label: "Go to Dashboard →", route: dash() } : { label: "Sign in →", route: "login" }],
     };
@@ -4647,7 +4696,9 @@ function profile() {
   const h = d.reduce((t, a) => t + (gg(a.gig_id) ? effHrs(gg(a.gig_id)) : 0), 0);
   const trExp = explainTrustScore(S.stu[p.id]);
   const stuAge = ageOf(p.birthdate);
-  modal(`<div style="display:flex;gap:12px;align-items:center"><div class="av" style="width:60px;height:60px;font-size:1.7rem">${esc((p.full_name || "?")[0])}</div><div><h2 style="margin:0">${esc(p.full_name)}</h2><span class="chip v">Gigler</span>${stuAge != null ? `<span class="chip sun">Age ${stuAge}</span>` : `<button type="button" class="btn sm sun" onclick="setupModal()">Add birthdate</button>`}</div></div>
+  const profAva = safeAvatarUrl(getPortfolio().avatar);
+  modal(`<div style="display:flex;gap:12px;align-items:center"><div class="av" style="width:64px;height:64px;font-size:1.7rem">${profAva ? `<img src="${esc(profAva)}" alt="${esc(p.full_name)}">` : esc((p.full_name || "?")[0])}</div><div><h2 style="margin:0">${esc(p.full_name)}</h2><span class="chip v">Gigler</span>${stuAge != null ? `<span class="chip sun">Age ${stuAge}</span>` : `<button type="button" class="btn sm sun" onclick="setupModal()">Add birthdate</button>`}</div></div>
+    ${photoUploadWidget("profile")}
     <div class="g4" style="margin-top:14px"><div class="card stat">Gigs<b>${d.length}</b></div><div class="card stat">Hours<b>${h}</b></div><div class="card stat">Earned<b>₱${d.filter((a) => pst(a) === "confirmed").reduce((x, a) => x + amt(a), 0)}</b></div><div class="card stat">Trust<b>${trExp.score == null ? "New" : trExp.score}</b></div></div>
     <p class="note">${esc(trExp.summary)}</p>
     ${ageVerificationCard(true)}
@@ -5477,18 +5528,108 @@ async function viewS(id) {
   $("#sr").innerHTML = (r.data || []).map((x) => `<div class="row"><span><b>${"⭐".repeat(x.rating || 0)}</b> ${esc(x.employer)} · ${esc(x.title)}<br><span class="note">“${esc(x.feedback || "No comment")}”</span></span></div>`).join("") || '<p class="note">No reviews yet.</p>';
 }
 
+function safeAvatarUrl(u) {
+  const s = String(u || "").trim();
+  if (/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 160000) return s;
+  return safeUrl(s);
+}
+
+function shrinkAvatar(f) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    const u = URL.createObjectURL(f);
+    img.onload = () => {
+      const size = 240;
+      const side = Math.min(img.width, img.height);
+      const sx = Math.max(0, Math.floor((img.width - side) / 2));
+      const sy = Math.max(0, Math.floor((img.height - side) / 2));
+      const c = document.createElement("canvas");
+      c.width = size;
+      c.height = size;
+      c.getContext("2d").drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      URL.revokeObjectURL(u);
+      const dataUrl = c.toDataURL("image/jpeg", 0.8);
+      if (!dataUrl || dataUrl.length < 30) return rej(Error("Could not process photo."));
+      res(dataUrl);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(u);
+      rej(Error("Could not read image file."));
+    };
+    img.src = u;
+  });
+}
+
+function photoUploadWidget(ctx = "profile") {
+  const port = getPortfolio();
+  const ava = safeAvatarUrl(port.avatar);
+  return `<div class="profile-photo-box">
+    <div class="profile-photo-thumb">
+      ${ava ? `<img src="${esc(ava)}" alt="${esc(myName())}">` : `<span style="font-size:1.5rem">📷</span>`}
+    </div>
+    <div style="flex:1;min-width:200px">
+      <b style="display:block;font-size:0.92rem">${ava ? "Student Resume / Profile Photo" : "Add Optional Resume Photo"}</b>
+      <span class="note" style="display:block;margin-bottom:8px">Optional under RA 10173 (Data Privacy Act). Shown on your Printable Resume PDF & profile; never shared publicly if you enable Hide Photo in Privacy Controls.</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <label class="btn sm alt" style="margin:0;cursor:pointer">
+          ${ava ? "🔄 Change Photo" : "📷 Choose Photo"}
+          <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'${esc(ctx)}')">
+        </label>
+        ${ava ? `<button type="button" class="btn sm bad" onclick="removeProfilePhoto('${esc(ctx)}')">🗑️ Remove</button>` : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
+async function uploadProfilePhoto(input, ctx = "profile") {
+  const file = input?.files?.[0];
+  if (!file) return;
+  if (!String(file.type || "").startsWith("image/") && !/\.(jpe?g|png|webp)$/i.test(file.name)) {
+    return toast("Please choose a JPG, PNG, or WebP image.");
+  }
+  if (file.size > 6e6) return toast("Photo must be under 6 MB.");
+  try {
+    const dataUrl = await shrinkAvatar(file);
+    const cur = getPortfolio();
+    savePortfolio({ ...cur, avatar: dataUrl });
+    toast("Resume & profile photo saved! 📸");
+    if (ctx === "profile") profile();
+    else if (ctx === "resume") printPassport();
+    else render();
+    chrome();
+  } catch (er) {
+    toast(er?.message || "Could not process photo.");
+  }
+}
+
+function removeProfilePhoto(ctx = "profile") {
+  const cur = getPortfolio();
+  savePortfolio({ ...cur, avatar: "" });
+  toast("Profile photo removed.");
+  if (ctx === "profile") profile();
+  else if (ctx === "resume") printPassport();
+  else render();
+  chrome();
+}
+
+function toggleResumeContact(show) {
+  const el = $("#res-contact-line");
+  if (el) el.style.display = show ? "flex" : "none";
+}
+
 async function passPub(id) {
   chrome();
   $("#app").innerHTML = '<section class="card"><p>Loading Giglet Passport…</p></section>';
   const r = await sb.from("passport_public").select("*").eq("id", id).maybeSingle();
   const p = r.data;
   const isOwner = S.user?.id === id;
-  const prv = isOwner ? getPrivacy() : { hideSchool: false, hideTown: false };
+  const prv = isOwner ? getPrivacy() : { hideSchool: false, hideTown: false, hidePhoto: true };
   const certs = isOwner ? getCerts() : (Array.isArray(p?.certs) ? p.certs : []);
-  const port = isOwner ? getPortfolio() : { bio: "", links: [] };
+  const port = isOwner ? getPortfolio() : { bio: "", links: [], avatar: "" };
   const pubGame = isOwner ? getGameStats() : { best: p?.game_best || 0, coins: p?.game_coins || 0, xp: p?.game_xp || 0 };
   const metaParts = [prv.hideSchool ? "" : p?.school, prv.hideTown ? "" : p?.municipality].filter(Boolean).map(esc).join(" · ");
   const validLinks = (port.links || []).map(safeUrl).filter(Boolean);
+  const pubAva = isOwner && !prv.hidePhoto ? safeAvatarUrl(port.avatar) : "";
 
   const pubInfo = p ? computePassportRank(p.done || 0, certs.length, pubGame) : null;
   const pubAcc = pubInfo?.rewards?.equippedHat || (p && p.done >= 1 ? "cap" : "");
@@ -5497,7 +5638,7 @@ async function passPub(id) {
         <div class="passport-hero">
           <div class="passport-top">
             <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
-              ${gigi(p.done >= 1 || pubInfo.rewards.unlocked.length ? "wink" : "happy", pubAcc, 72)}
+              ${pubAva ? `<div class="passport-ava-wrap"><img src="${esc(pubAva)}" alt="${esc(p.full_name)}" class="passport-ava-img"><span class="passport-ava-mini">${gigi(p.done >= 1 || pubInfo.rewards.unlocked.length ? "wink" : "happy", pubAcc, 34)}</span></div>` : gigi(p.done >= 1 || pubInfo.rewards.unlocked.length ? "wink" : "happy", pubAcc, 72)}
               <div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
                   <span class="passport-rank-pill">${pubInfo.rank}</span>
@@ -5541,20 +5682,129 @@ async function passPub(id) {
 
 function printPassport() {
   const d = dn();
-  const p = S.p;
+  const p = S.p || {};
+  const certs = getCerts();
   const port = getPortfolio();
+  const pStats = getGameStats();
+  const pInfo = computePassportRank(d.length, certs.length, pStats);
+  const trExp = explainTrustScore(S.stu[S.user?.id]);
+  const ageInfoNow = classifyAccountAge(p);
   const validLinks = (port.links || []).map(safeUrl).filter(Boolean);
+  const ava = safeAvatarUrl(port.avatar);
+  const totalHrs = d.reduce((t, a) => t + (gg(a.gig_id) ? effHrs(gg(a.gig_id)) : 0), 0);
   const r3 = (a) => Math.round(((a.rating_quality || 0) + (a.rating_punctuality || 0) + (a.rating_attitude || 0)) / 3);
-  modal(`<div style="display:flex;gap:12px;align-items:center">${gigi("happy", "cap", 64)}<div><h2 style="margin:0">🛂 Giglet Passport</h2><p class="note">${esc(p.full_name)} · ${esc(p.school || "")} · ${esc(p.municipality || "")}</p></div></div>
-    ${port.bio ? `<p style="margin-top:8px">${esc(port.bio)}</p>` : ""}
-    <p><b>Skills:</b> ${(p.skills || []).join(", ") || "—"}</p>
-    ${validLinks.length ? `<p><b>Portfolio:</b> ${validLinks.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`).join(" · ")}</p>` : ""}
-    <h3>Verified Work History (${d.length} gigs)</h3>
-    ${d.map((a) => {
-      const g = gg(a.gig_id);
-      return g ? `<div class="row"><div><b>✔ ${esc(g.t)}</b> — ${esc(en(g))}<br><span class="note">${fmt(g.d)} · ${effHrs(g)} hrs · ${"⭐".repeat(r3(a))} · “${esc(a.feedback || "")}”</span></div></div>` : "";
-    }).join("") || '<p class="note">No completed gigs yet.</p>'}
-    <p style="margin-top:14px"><button class="btn sun" onclick="window.print()">🖨️ Print / Save PDF</button> <button class="btn alt" onclick="closeM()">Close</button></p>`);
+  const rated = d.filter((a) => r3(a) > 0);
+  const avgStar = rated.length ? (rated.reduce((s, a) => s + r3(a), 0) / rated.length).toFixed(1) : null;
+  const ageBadge = ageInfoNow.kind === "adult"
+    ? "✔ Verified Adult (18+)"
+    : ageInfoNow.kind === "minor"
+      ? (isMinorConsentVerified(p, approvedConsentReq(), true) ? "🛡️ Minor · Parent-Verified" : "🛡️ Minor (15–17)")
+      : "🌱 South Cotabato Gigler";
+  const email = S.user?.email || "";
+  const phone = p.phone || "";
+  const verifyLink = `${location.origin}/#passport-${S.user?.id || ""}`;
+
+  modal(`
+    <div class="resume-toolbar">
+      <div>
+        <h3 style="margin:0">📄 Resume & Verified Giglet Passport</h3>
+        <span class="note">Formatted for clean A4 / Letter PDF export. Toggle optional contact info or add a 2×2 photo before saving PDF.</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        ${(phone || email) ? `<label style="display:flex;gap:6px;align-items:center;margin:0;font-size:0.84rem;font-weight:700"><input type="checkbox" id="res-show-contact" onchange="toggleResumeContact(this.checked)"> Include phone/email</label>` : ""}
+        <label class="btn sm alt" style="margin:0;cursor:pointer">
+          ${ava ? "🔄 Change Photo" : "📷 Add 2×2 Photo"}
+          <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'resume')">
+        </label>
+        <button class="btn sm sun" onclick="window.print()">🖨️ Print / Save PDF</button>
+        <button class="btn sm alt" onclick="closeM()">Close</button>
+      </div>
+    </div>
+
+    <article class="resume-sheet">
+      <header class="resume-header">
+        <div class="resume-photo">
+          ${ava ? `<img src="${esc(ava)}" alt="${esc(p.full_name || "Student")}">` : `<div class="resume-photo-empty"><span>${esc((p.full_name || "G")[0].toUpperCase())}</span><small>2×2 Photo</small></div>`}
+        </div>
+        <div class="resume-id">
+          <div class="resume-kicker">${esc(pInfo.rank)} · ${esc(ageBadge)}</div>
+          <h1>${esc(p.full_name || myName())}</h1>
+          <div class="resume-sub">${[p.school || "Student", p.municipality ? `${p.municipality}, South Cotabato` : "South Cotabato, PH"].filter(Boolean).map(esc).join(" · ")}</div>
+          <div class="resume-contact" id="res-contact-line" style="display:none">
+            ${phone ? `<span>📞 ${esc(phone)}</span>` : ""}
+            ${email ? `<span>✉️ ${esc(email)}</span>` : ""}
+          </div>
+          ${validLinks.length ? `<div class="resume-links">${validLinks.map((u) => `<span>🔗 ${esc(u)}</span>`).join(" · ")}</div>` : ""}
+        </div>
+        <div class="resume-metrics">
+          <div><b>${d.length}</b><span>Verified Gigs</span></div>
+          <div><b>${totalHrs}</b><span>Hours</span></div>
+          <div><b>${avgStar ? `${avgStar}★` : "—"}</b><span>Avg Rating</span></div>
+          <div><b>${trExp.score != null ? `${trExp.score}` : "New"}</b><span>Trust Score</span></div>
+        </div>
+      </header>
+
+      <section class="resume-sec">
+        <h2>Profile Summary</h2>
+        <p>${esc(port.bio || `Dependable South Cotabato student (${p.school || "local scholar"}) building verified real-world work experience through Giglet one-day shifts with strong punctuality and teamwork.`)}</p>
+      </section>
+
+      <div class="resume-cols">
+        <aside class="resume-aside">
+          <section class="resume-sec">
+            <h2>Core Skills</h2>
+            ${(p.skills || []).length
+              ? `<ul class="resume-skills">${p.skills.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>`
+              : `<p class="resume-muted">No skills listed yet — add skills in Menu → My profile.</p>`}
+          </section>
+
+          <section class="resume-sec">
+            <h2>Learning Certificates (${certs.length})</h2>
+            ${certs.length
+              ? `<ul class="resume-list">${certs.map((cid) => {
+                  const c = COURSES.find((x) => x.id === cid);
+                  return c ? `<li><b>${esc(c.badge)}</b><small>${esc(c.title)}</small></li>` : "";
+                }).join("")}</ul>`
+              : `<p class="resume-muted">Complete 3-minute Learning Corner quizzes to earn verified certificates.</p>`}
+          </section>
+
+          <section class="resume-sec">
+            <h2>Education & Readiness</h2>
+            <p style="margin:0"><b>${esc(p.school || "School not specified")}</b></p>
+            <p class="resume-muted" style="margin:2px 0 0">${esc(p.municipality || "South Cotabato")} · Giglet Trust: ${trExp.score != null ? `${trExp.score}/100` : "Building record"}</p>
+          </section>
+        </aside>
+
+        <div class="resume-main">
+          <section class="resume-sec">
+            <h2>Verified Gig Experience (${d.length})</h2>
+            ${d.length
+              ? d.map((a) => {
+                  const g = gg(a.gig_id);
+                  if (!g) return "";
+                  const stars = r3(a);
+                  return `<div class="resume-exp-item">
+                    <div class="resume-exp-top">
+                      <b>✔ ${esc(g.t)}</b>
+                      <span>${fmt(g.d)} · ${effHrs(g)} hrs</span>
+                    </div>
+                    <div class="resume-exp-sub">${esc(en(g))} · ${esc(g.loc ? `${g.loc}, ${g.m}` : g.m)}${stars ? ` · ${"⭐".repeat(stars)}` : ""}</div>
+                    ${a.feedback ? `<p class="resume-exp-quote">“${esc(a.feedback)}”</p>` : ""}
+                  </div>`;
+                }).join("")
+              : `<p class="resume-muted">No completed verified shifts yet. Every finished gig is employer-signed and automatically added here.</p>`}
+          </section>
+        </div>
+      </div>
+
+      <footer class="resume-foot">
+        <span><b>Verified by Giglet</b> · South Cotabato Student Gig Passport</span>
+        <span>${S.p?.share_passport ? `Verify online: ${esc(verifyLink)}` : `Generated ${tdy()}`}</span>
+      </footer>
+    </article>
+  `);
+  document.body.classList.add("printing-resume");
+  $("#mod")?.classList.add("resume-modal");
 }
 
 /* ---------- Calendar & Visual Widgets ---------- */
@@ -5940,8 +6190,10 @@ function svPrefs(e) {
 function svPort(e) {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
-  savePortfolio({ bio: (f.bio || "").trim(), links: [f.l1 || "", f.l2 || ""].filter(Boolean) });
+  const cur = getPortfolio();
+  savePortfolio({ ...cur, bio: (f.bio || "").trim(), links: [f.l1 || "", f.l2 || ""].filter(Boolean) });
   toast("Portfolio saved to your Giglet Passport!");
+  render();
 }
 
 function subQuiz(e, cid) {
@@ -6115,7 +6367,7 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
-  ecard, viewS, printPassport, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
+  ecard, viewS, printPassport, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
   calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, ageInfo, ageMsg,
   syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,
