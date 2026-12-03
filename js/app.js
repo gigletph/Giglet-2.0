@@ -148,7 +148,7 @@ const addCert = (id) => {
     syncCloudBackup();
   }
 };
-const getPortfolio = () => readStore(ukey("port"), { bio: "", links: ["", "", ""], avatar: "" });
+const getPortfolio = () => readStore(ukey("port"), { bio: "", links: ["", "", ""], avatar: "", avatarCustom: null });
 const savePortfolio = (v) => { writeStore(ukey("port"), v); syncCloudBackup(); };
 const getPrivacy = () => readStore(ukey("priv"), { hideSchool: false, hideTown: false, hidePhoto: false });
 const savePrivacy = (v) => { writeStore(ukey("priv"), v); syncCloudBackup(); };
@@ -252,6 +252,7 @@ function hydrateCloudBackup() {
       bio: curPort.bio || cloud.port?.bio || gPort?.bio || "",
       links: curPort.links?.some(Boolean) ? curPort.links : (cloud.port?.links || gPort?.links || ["", "", ""]),
       avatar: curPort.avatar || cloud.port?.avatar || gPort?.avatar || "",
+      avatarCustom: curPort.avatarCustom || cloud.port?.avatarCustom || gPort?.avatarCustom || null,
     });
   }
   if (cloud.priv) writeStore(ukey("priv"), { ...cloud.priv, ...getPrivacy() });
@@ -2040,8 +2041,8 @@ const views = {
           ${[
             ["Your child creates a private link", "They tap “Create parent consent link” in their profile."],
             ["You open it on your phone", "No account needed."],
-            ["You fill in the form", "Name, phone, address, emergency notes, ID photo, and signature."],
-            ["Approval is instant", "Your child can apply to safe, daytime in-person gigs."],
+            ["Your guardian fills in the form", "Name, phone, ID photo, guardian selfie, and signature."],
+            ["Admins verify & approve", "Once checked and approved, your child can join safe daytime gigs."],
           ]
             .map(([a, b], k) => `<div class="card step"><span class="n">${k + 1}</span><h3>${a}</h3><p class="note">${b}</p></div>`)
             .join("")}
@@ -2065,7 +2066,7 @@ const views = {
           .map(([a, b], k) => `<div class="card"><span class="ibox ${ICOL[k]}">${ic(["clock", "users", "shield", "wallet"][k])}</span><h3>${a}</h3><p class="note">${b}</p></div>`)
           .join("")}
       </div>
-      <div class="card" style="margin-top:18px"><h3>How to start</h3><ol><li>Sign up as an employer and upload a permit or valid ID.</li><li>Post a gig and add private meeting details.</li><li>Review Gigler applicants, accept your team, and chat in-app.</li><li>Verify their 4-digit check-in code, confirm completion, and rate them.</li><li>Pay each Gigler directly and record it. Settle the ₱${FEE} fee per completed gig.</li></ol><button class="btn sun" onclick="go('signup')">Sign up as an employer</button></div>`
+      <div class="card" style="margin-top:18px"><h3>How to start</h3><ol><li>Sign up as an employer and upload a permit or valid ID.</li><li>Post a gig and add private meeting details.</li><li>Review Gigler applicants, accept your team, and chat in-app.</li><li>Verify their 4-digit check-in code, confirm completion, and rate them.</li><li>Pay each Gigler directly and record it. Settle the ₱${FEE} fee per completed gig.</li></ol>${S.user ? `<button class="btn sun" onclick="go('${dash()}')">Open My Dashboard →</button>` : `<button class="btn sun" onclick="go('signup')">Sign up as an employer</button>`}</div>`
     );
   },
 
@@ -2279,23 +2280,11 @@ function auth(su) {
           </svg>
           <span>Google</span>
         </button>
-        <button type="button" class="btn auth-oauth" onclick="oauthSignIn('apple',${su})">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/>
-          </svg>
-          <span>Apple</span>
-        </button>
         <button type="button" class="btn auth-oauth" onclick="oauthSignIn('facebook',${su})">
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
             <path fill="#1877F2" d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.41c0-3.025 1.792-4.697 4.533-4.697 1.312 0 2.686.236 2.686.236v2.971H15.83c-1.491 0-1.956.93-1.956 1.886v2.267h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z"/>
           </svg>
           <span>Facebook</span>
-        </button>
-        <button type="button" class="btn auth-oauth" onclick="oauthSignIn('github',${su})">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55 0-.27-.01-1.18-.02-2.14-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18.92-.26 1.91-.39 2.9-.39.98 0 1.97.13 2.9.39 2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.12 3.06.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.42.36.79 1.07.79 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
-          </svg>
-          <span>GitHub</span>
         </button>
       </div>
     </div>
@@ -2441,9 +2430,7 @@ function copyTxt(txt, msg = "Copied!") {
 
 const OAUTH_META = {
   google: { name: "Google", console: "Google Cloud Console → Credentials → Web OAuth Client" },
-  apple: { name: "Apple", console: "Apple Developer → Certificates, Identifiers & Profiles → Services ID (Sign in with Apple)" },
   facebook: { name: "Facebook", console: "Meta for Developers → App → Facebook Login → Settings" },
-  github: { name: "GitHub", console: "GitHub → Settings → Developer settings → OAuth Apps" },
 };
 
 function oauthHelpModal(provider = "google") {
@@ -2459,7 +2446,7 @@ function oauthHelpModal(provider = "google") {
       <code style="display:inline-block;padding:4px 8px;background:var(--pale);border-radius:8px;word-break:break-all">${esc(cbUrl)}</code>
       <button type="button" class="btn sm alt" onclick="copyTxt('${esc(cbUrl)}','Callback URL copied!')">Copy</button></p>
       <p><b>2. In Supabase Dashboard → Authentication → Providers → ${esc(pm.name)}:</b><br>
-      Toggle <b>Enable Sign in with ${esc(pm.name)}</b> ON and paste your Client/App ID + Secret (and for Apple, Service ID + Signing Key).</p>
+      Toggle <b>Enable Sign in with ${esc(pm.name)}</b> ON and paste your Client/App ID + Secret.</p>
       <p><b>3. In Supabase → Authentication → URL Configuration → Redirect URLs:</b><br>
       Add these URLs:<br>
       ${redirectList.map((u) => `<code style="display:inline-block;padding:3px 7px;margin:2px 4px 2px 0;background:var(--pale);border-radius:8px;word-break:break-all">${esc(u)}</code>`).join("")}<br>
@@ -3741,7 +3728,7 @@ function say(x, me = false, matchedGigs = [], actions = [], mood = "") {
 
 const KB = [
   [/log\s?out|sign\s?out|exit\s?account|switch\s?account/, "To log out: tap your name/initial button in the top-right bar (or 'Me' on the bottom bar) to open the Menu drawer, scroll down, and tap the red 'Log out' button! 🐸", []],
-  [/resume|cv\b|print|pdf\b|passport\s?photo|profile\s?photo|picture/, "Open Student Dashboard → Passport tab → tap '🖨️ Print / Save PDF' to generate your Resume/CV sheet! You can add an optional photo in Passport or Menu → My profile (protected under RA 10173).", [{ label: "Open Passport →", route: "student" }]],
+  [/resume|cv\b|print|pdf\b|passport\s?photo|profile\s?photo|avatar|picture/, "Open Student Dashboard → Passport → '🖨️ Print / Save PDF' for your cute frog-themed Resume PDF! You can upload an optional real photo OR customize your built-in Frog Avatar in Passport or Menu → My profile.", [{ label: "Open Passport →", route: "student" }]],
   [/cash\s?out|withdraw|payout|gcash|maya|maribank|pay|bayad|sahod|sweldo/, "Giglet doesn't hold a wallet balance. Save your GCash, Maya, MariBank, or Cash choice in Dashboard → Earnings (or My profile). After work, your employer sends 100% directly (₱0 fees) and you tap 'Confirm receipt' in Earnings!", [{ label: "Open Earnings →", route: "student" }]],
   [/consent|parental|guardian|upload.*file|attach/, "Ages 15–17: open Dashboard → 🛡️ Minor Safety (or Passport), tap 'Create parent consent link', then tap '✍️ Fill Out & Attach Files Now' (or send the link to your guardian) to upload Guardian Valid ID, Picture & Signature.", [{ label: "Open Minor Safety →", route: "student" }]],
   [/apply|application|paano.*apply|mag.?apply/, "Open any Verified gig, ask the employer a question if needed, choose your availability, accept the work agreement, and tap Apply! 🐸", [{ label: "Find Gigs →", route: "gigs" }]],
@@ -3829,9 +3816,9 @@ function smartGigi(q) {
       actions: S.user ? [{ label: "Open Account Menu", route: dash() }] : [],
     };
   }
-  if (/resume|cv\b|print|pdf\b|passport\s?photo|profile\s?photo|picture/.test(t)) {
+  if (/resume|cv\b|print|pdf\b|passport\s?photo|profile\s?photo|avatar|picture/.test(t)) {
     return {
-      text: `To export your Resume/CV PDF, go to Dashboard → Passport → "🖨️ Print / Save PDF". You can add or remove an optional Resume Photo anytime under Passport or Menu → My profile (RA 10173 compliant)!`,
+      text: `To export your cute frog-themed Resume PDF, go to Dashboard → Passport → "🖨️ Print / Save PDF". You can upload a real photo OR design a custom built-in Frog Avatar under Passport or Menu → My profile! 🐸`,
       gigs: [],
       actions: [S.user ? { label: "Open Dashboard →", route: dash() } : { label: "Sign in →", route: "login" }],
     };
@@ -3843,9 +3830,9 @@ function smartGigi(q) {
       actions: [role() === "student" ? { label: "Open Earnings →", route: "student" } : { label: "Safety & Pay →", route: "safety" }],
     };
   }
-  if (/forgot|reset|password|google|apple|facebook|github|login|account|profile|verify/.test(t)) {
+  if (/forgot|reset|password|google|facebook|login|account|profile|verify/.test(t)) {
     return {
-      text: `For password resets, tap "Forgot password?" on Sign in. Signed in with Google/Apple/Facebook? Open the top-right Menu pill → My profile to finish your birthdate, town, and photo!`,
+      text: `For password resets, tap "Forgot password?" on Sign in. Signed in with Google or Facebook? Open the top-right Menu pill → My profile to finish your birthdate, town, and photo or custom frog avatar!`,
       gigs: [],
       actions: [S.user ? { label: "Go to Dashboard →", route: dash() } : { label: "Sign in →", route: "login" }],
     };
@@ -4704,9 +4691,10 @@ function profile() {
     ${ageVerificationCard(true)}
     ${consentCard()}
     <h3 style="margin-top:14px">Skills employers can see</h3><p class="note">Tap to add or remove.</p>
-    <div>${SK.map((s) => `<span class="sk ${(p.skills || []).includes(s) ? "" : "off"}" onclick="tsk('${s}')">${s}</span>`).join("")}</div>
+    <div id="prof-skills">${SK.map((s) => `<span class="sk ${(p.skills || []).includes(s) ? "" : "off"}" onclick="tsk('${s}')">${s}</span>`).join("")}</div>
     <h3 style="margin-top:14px">My information</h3>
     <form onsubmit="svP(event)">
+      <label>Full name (shown on your Resume & Passport)</label><input name="full_name" value="${esc(p.full_name || "")}" required maxlength="100">
       <label>School</label><input name="school" value="${esc(p.school || "")}">
       <label>My mobile number</label><input name="phone" value="${esc(p.phone || "")}" ${PHA}>
       <label>City / Municipality</label><select name="municipality">${muOpts(p.municipality)}</select>
@@ -4733,13 +4721,21 @@ async function tsk(s) {
   const r = await sb.from("profiles").update({ skills: n }).eq("id", S.user.id);
   if (r.error) return toast(r.error.message);
   S.p.skills = n;
-  profile();
+  const host = $("#prof-skills");
+  if (host) {
+    host.innerHTML = SK.map((x) => `<span class="sk ${n.includes(x) ? "" : "off"}" onclick="tsk('${x}')">${x}</span>`).join("");
+  } else {
+    profile();
+  }
 }
 async function svP(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
   const payoutMethod = normalizePayoutMethod(fd.get("payout_method"));
+  const fullName = String(fd.get("full_name") || "").trim();
+  if (!fullName) return toast("Please enter your full name.");
   const f = {
+    full_name: fullName,
     school: String(fd.get("school") || "").trim() || null,
     phone: String(fd.get("phone") || "").trim() || null,
     municipality: String(fd.get("municipality") || "").trim(),
@@ -5530,8 +5526,291 @@ async function viewS(id) {
 
 function safeAvatarUrl(u) {
   const s = String(u || "").trim();
-  if (/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 160000) return s;
+  if (/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 220000) return s;
+  if (/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 60000) return s;
   return safeUrl(s);
+}
+
+const AVATAR_OPTS = {
+  bg: [
+    ["pond", "Mint Pond", "#D6F5D6", "#A6E3B4"],
+    ["sun", "Sunburst", "#FFF0B8", "#F6C453"],
+    ["sky", "Sky Breeze", "#D8F0FF", "#8FD3F4"],
+    ["berry", "Lavender", "#EDE4FF", "#C4B5FD"],
+    ["peach", "Sunset", "#FFE3D6", "#FCA5A5"],
+    ["night", "Starry", "#1E3A2F", "#10231B"],
+  ],
+  skin: [
+    ["sprout", "Sprout", "#76C945", "#51A328", "#C8F29B"],
+    ["mint", "Minty", "#4CD4A9", "#28A880", "#BAFAEA"],
+    ["gold", "Honey", "#F6C453", "#D99B1E", "#FFF2B2"],
+    ["sakura", "Sakura", "#F48FB1", "#D85C88", "#FFD6E7"],
+    ["lavender", "Tarot", "#A78BFA", "#7C3AED", "#E4D9FF"],
+    ["mocha", "Boba", "#C89D7C", "#9C6B49", "#F2DEC9"],
+  ],
+  eyes: [
+    ["happy", "😊 Happy"],
+    ["wink", "😉 Wink"],
+    ["star", "🤩 Starry"],
+    ["glasses", "🤓 Glasses"],
+    ["spark", "🔥 Determined"],
+    ["chill", "😌 Cozy"],
+  ],
+  cheeks: [
+    ["blush", "🌸 Rosy Blush"],
+    ["freckles", "✨ Cute Freckles"],
+    ["star", "⭐ Star Sticker"],
+    ["none", "Plain"],
+  ],
+  hat: [
+    ["leaf", "🌱 Sprout Leaf"],
+    ["cap", "🎓 Grad Cap"],
+    ["hat", "👒 Sun Hat"],
+    ["crown", "👑 Lily Crown"],
+    ["headphones", "🎧 Headphones"],
+    ["beret", "🎨 Artist Beret"],
+    ["bow", "🎀 Coral Bow"],
+    ["none", "None"],
+  ],
+  outfit: [
+    ["collar", "👔 Polo & Tie"],
+    ["hoodie", "🧥 Cozy Hoodie"],
+    ["overalls", "👖 Overalls"],
+    ["scarf", "🧣 Study Scarf"],
+    ["boba", "🧋 Holding Boba"],
+    ["none", "Classic"],
+  ],
+};
+
+let AVA_DRAFT = null;
+let AVA_CTX = "profile";
+
+function defaultAvatarCfg() {
+  const saved = getPortfolio().avatarCustom;
+  return saved && typeof saved === "object"
+    ? { bg: "pond", skin: "sprout", eyes: "happy", cheeks: "blush", hat: "leaf", outfit: "collar", ...saved }
+    : { bg: "pond", skin: "sprout", eyes: "happy", cheeks: "blush", hat: "leaf", outfit: "collar" };
+}
+
+function buildCustomAvatarSvg(cfg = defaultAvatarCfg()) {
+  const c = { bg: "pond", skin: "sprout", eyes: "happy", cheeks: "blush", hat: "leaf", outfit: "collar", ...cfg };
+  const bgMeta = AVATAR_OPTS.bg.find((x) => x[0] === c.bg) || AVATAR_OPTS.bg[0];
+  const skMeta = AVATAR_OPTS.skin.find((x) => x[0] === c.skin) || AVATAR_OPTS.skin[0];
+  const [, , bg1, bg2] = bgMeta;
+  const [, , sMain, sDark, sBelly] = skMeta;
+  const isDarkBg = c.bg === "night";
+
+  const sparkles = isDarkBg
+    ? '<circle cx="42" cy="48" r="3" fill="#FDE68A"/><circle cx="196" cy="54" r="2.5" fill="#FDE68A"/><path d="M188 175l3 7 7 3-7 3-3 7-3-7-7-3 7-3z" fill="#FDE68A" opacity="0.8"/>'
+    : '<circle cx="38" cy="46" r="8" fill="#FFFFFF" opacity="0.45"/><circle cx="200" cy="52" r="6" fill="#FFFFFF" opacity="0.4"/><path d="M40 185q14-10 28 0" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" fill="none" opacity="0.45"/>';
+
+  let outfitSvg = "";
+  if (c.outfit === "collar") {
+    outfitSvg = '<path d="M58 174q62-16 124 0v66H58z" fill="#FFFFFF" stroke="#182C18" stroke-width="4"/><path d="M98 168l22 24 22-24" fill="none" stroke="#182C18" stroke-width="4" stroke-linejoin="round"/><path d="M114 188h12l6 44h-24z" fill="#2F5D3A" stroke="#182C18" stroke-width="3.5"/>';
+  } else if (c.outfit === "hoodie") {
+    outfitSvg = '<path d="M54 176q66-18 132 0v64H54z" fill="#3B6E4C" stroke="#182C18" stroke-width="4"/><path d="M92 168q28 20 56 0" fill="none" stroke="#182C18" stroke-width="4"/><line x1="104" y1="176" x2="104" y2="212" stroke="#F6C453" stroke-width="4" stroke-linecap="round"/><line x1="136" y1="176" x2="136" y2="212" stroke="#F6C453" stroke-width="4" stroke-linecap="round"/>';
+  } else if (c.outfit === "overalls") {
+    outfitSvg = `<path d="M56 178q64-16 128 0v62H56z" fill="#F8FAFC" stroke="#182C18" stroke-width="4"/><rect x="74" y="176" width="92" height="64" rx="10" fill="#3B82F6" stroke="#182C18" stroke-width="4"/><circle cx="88" cy="190" r="4" fill="#F6C453" stroke="#182C18" stroke-width="2"/><circle cx="152" cy="190" r="4" fill="#F6C453" stroke="#182C18" stroke-width="2"/><rect x="102" y="198" width="36" height="22" rx="6" fill="#2563EB" stroke="#182C18" stroke-width="3"/>`;
+  } else if (c.outfit === "scarf") {
+    outfitSvg = '<path d="M68 170q52-14 104 0q10 34 6 70H62q-4-36 6-70z" fill="#FFFDF7" stroke="#182C18" stroke-width="4"/><path d="M72 166q48 22 96 0q8 14-4 24q-44 18-88 0q-12-10-4-24z" fill="#F59E0B" stroke="#182C18" stroke-width="4"/><rect x="134" y="182" width="20" height="44" rx="8" fill="#F59E0B" stroke="#182C18" stroke-width="3.5"/>';
+  } else if (c.outfit === "boba") {
+    outfitSvg = '<g transform="translate(158,154)"><rect x="4" y="16" width="34" height="48" rx="8" fill="#FDE68A" stroke="#182C18" stroke-width="3.5"/><path d="M2 16h38l-3-8H5z" fill="#FFFFFF" stroke="#182C18" stroke-width="3.5"/><line x1="25" y1="0" x2="21" y2="34" stroke="#2F5D3A" stroke-width="4.5" stroke-linecap="round"/><circle cx="14" cy="54" r="3.5" fill="#451A03"/><circle cx="24" cy="56" r="3.5" fill="#451A03"/><circle cx="30" cy="48" r="3.5" fill="#451A03"/></g>';
+  }
+
+  let eyesSvg = "";
+  if (c.eyes === "wink") {
+    eyesSvg = `
+      <ellipse cx="86" cy="108" rx="13" ry="15" fill="#182C18"/>
+      <circle cx="82" cy="102" r="5" fill="#FFFFFF"/><circle cx="90" cy="113" r="2.2" fill="#FFFFFF"/>
+      <path d="M140 110q14-15 28 0" fill="none" stroke="#182C18" stroke-width="5.5" stroke-linecap="round"/>`;
+  } else if (c.eyes === "star") {
+    eyesSvg = `
+      <ellipse cx="86" cy="108" rx="14" ry="16" fill="#182C18"/><path d="M86 96l3 7 8 1-6 5 2 8-7-4-7 4 2-8-6-5 8-1z" fill="#F6C453"/>
+      <ellipse cx="154" cy="108" rx="14" ry="16" fill="#182C18"/><path d="M154 96l3 7 8 1-6 5 2 8-7-4-7 4 2-8-6-5 8-1z" fill="#F6C453"/>`;
+  } else if (c.eyes === "glasses") {
+    eyesSvg = `
+      <ellipse cx="86" cy="109" rx="11" ry="13" fill="#182C18"/><circle cx="82" cy="104" r="4" fill="#FFFFFF"/>
+      <ellipse cx="154" cy="109" rx="11" ry="13" fill="#182C18"/><circle cx="150" cy="104" r="4" fill="#FFFFFF"/>
+      <circle cx="86" cy="110" r="21" fill="rgba(255,255,255,0.2)" stroke="#182C18" stroke-width="4.5"/>
+      <circle cx="154" cy="110" r="21" fill="rgba(255,255,255,0.2)" stroke="#182C18" stroke-width="4.5"/>
+      <path d="M107 110q13-6 26 0" fill="none" stroke="#182C18" stroke-width="4.5"/>`;
+  } else if (c.eyes === "spark") {
+    eyesSvg = `
+      <ellipse cx="86" cy="110" rx="12" ry="14" fill="#182C18"/><circle cx="83" cy="104" r="4.8" fill="#FFFFFF"/>
+      <ellipse cx="154" cy="110" rx="12" ry="14" fill="#182C18"/><circle cx="151" cy="104" r="4.8" fill="#FFFFFF"/>
+      <path d="M72 90l22 7" stroke="#182C18" stroke-width="4.5" stroke-linecap="round"/>
+      <path d="M168 90l-22 7" stroke="#182C18" stroke-width="4.5" stroke-linecap="round"/>`;
+  } else if (c.eyes === "chill") {
+    eyesSvg = `
+      <path d="M72 110q14 10 28 0" fill="none" stroke="#182C18" stroke-width="5" stroke-linecap="round"/>
+      <path d="M140 110q14 10 28 0" fill="none" stroke="#182C18" stroke-width="5" stroke-linecap="round"/>`;
+  } else {
+    eyesSvg = `
+      <ellipse cx="86" cy="108" rx="13" ry="15" fill="#182C18"/><circle cx="81" cy="102" r="5" fill="#FFFFFF"/><circle cx="91" cy="113" r="2.2" fill="#FFFFFF"/>
+      <ellipse cx="154" cy="108" rx="13" ry="15" fill="#182C18"/><circle cx="149" cy="102" r="5" fill="#FFFFFF"/><circle cx="159" cy="113" r="2.2" fill="#FFFFFF"/>`;
+  }
+
+  let cheeksSvg = "";
+  if (c.cheeks === "blush") {
+    cheeksSvg = '<ellipse cx="64" cy="130" rx="12" ry="7" fill="#FF7B9C" opacity="0.6"/><ellipse cx="176" cy="130" rx="12" ry="7" fill="#FF7B9C" opacity="0.6"/>';
+  } else if (c.cheeks === "freckles") {
+    cheeksSvg = '<g fill="#8B5E3C" opacity="0.65"><circle cx="62" cy="128" r="2"/><circle cx="70" cy="132" r="2"/><circle cx="66" cy="124" r="1.8"/><circle cx="178" cy="128" r="2"/><circle cx="170" cy="132" r="2"/><circle cx="174" cy="124" r="1.8"/></g>';
+  } else if (c.cheeks === "star") {
+    cheeksSvg = '<path d="M64 121l2.5 5 5.5.8-4 3.8 1 5.4-5-2.6-5 2.6 1-5.4-4-3.8 5.5-.8z" fill="#F6C453" stroke="#182C18" stroke-width="1.5"/><ellipse cx="176" cy="130" rx="11" ry="6.5" fill="#FF7B9C" opacity="0.55"/>';
+  }
+
+  let hatSvg = "";
+  if (c.hat === "leaf") {
+    hatSvg = '<path d="M120 74q-2-22 20-32q6 22-20 32z" fill="#8CD843" stroke="#182C18" stroke-width="4" stroke-linejoin="round"/><path d="M120 74q8-12 16-24" stroke="#2F5D3A" stroke-width="2.5" fill="none"/>';
+  } else if (c.hat === "cap") {
+    hatSvg = '<polygon points="120,28 176,48 120,68 64,48" fill="#1F2937" stroke="#111827" stroke-width="4" stroke-linejoin="round"/><path d="M84 56v18q36 14 72 0V56" fill="#374151" stroke="#111827" stroke-width="3.5"/><line x1="168" y1="51" x2="174" y2="82" stroke="#F6C453" stroke-width="4" stroke-linecap="round"/><circle cx="174" cy="84" r="5" fill="#F6C453"/>';
+  } else if (c.hat === "hat") {
+    hatSvg = '<ellipse cx="120" cy="68" rx="68" ry="16" fill="#F6C453" stroke="#182C18" stroke-width="4"/><path d="M84 66q4-34 36-34q32 0 36 34z" fill="#FDE68A" stroke="#182C18" stroke-width="4"/><path d="M85 60q35 9 70 0" stroke="#E0533D" stroke-width="6" fill="none"/>';
+  } else if (c.hat === "crown") {
+    hatSvg = '<path d="M82 68l8-28 20 16 10-24 10 24 20-16 8 28z" fill="#F6C453" stroke="#182C18" stroke-width="4" stroke-linejoin="round"/><circle cx="120" cy="56" r="4" fill="#E0533D"/>';
+  } else if (c.hat === "headphones") {
+    hatSvg = '<path d="M50 112q0-68 70-68q70 0 70 68" fill="none" stroke="#1F2937" stroke-width="10" stroke-linecap="round"/><rect x="36" y="96" width="22" height="40" rx="11" fill="#F6C453" stroke="#182C18" stroke-width="4"/><rect x="182" y="96" width="22" height="40" rx="11" fill="#F6C453" stroke="#182C18" stroke-width="4"/>';
+  } else if (c.hat === "beret") {
+    hatSvg = '<path d="M74 68q-8-26 42-32q54-4 58 24q-48 16-100 8z" fill="#FCA5A5" stroke="#182C18" stroke-width="4"/><line x1="122" y1="32" x2="124" y2="24" stroke="#182C18" stroke-width="4" stroke-linecap="round"/>';
+  } else if (c.hat === "bow") {
+    hatSvg = '<path d="M148 56l-24-12v24zm0 0l24-12v24z" fill="#FB7185" stroke="#182C18" stroke-width="3.5" stroke-linejoin="round"/><circle cx="148" cy="56" r="7" fill="#F43F5E" stroke="#182C18" stroke-width="3"/>';
+  }
+
+  const gid = `avbg_${c.bg}_${c.skin}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+    <defs>
+      <linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="${bg1}"/>
+        <stop offset="100%" stop-color="${bg2}"/>
+      </linearGradient>
+    </defs>
+    <rect width="240" height="240" fill="url(#${gid})"/>
+    ${sparkles}
+    <path d="M62 240q-4-56 18-76h80q22 20 18 76z" fill="${sMain}" stroke="#182C18" stroke-width="4.5"/>
+    <ellipse cx="120" cy="204" rx="34" ry="32" fill="${sBelly}"/>
+    <circle cx="84" cy="90" r="24" fill="${sMain}" stroke="#182C18" stroke-width="4.5"/>
+    <circle cx="156" cy="90" r="24" fill="${sMain}" stroke="#182C18" stroke-width="4.5"/>
+    <ellipse cx="120" cy="128" rx="68" ry="52" fill="${sMain}" stroke="#182C18" stroke-width="4.5"/>
+    <ellipse cx="120" cy="144" rx="44" ry="26" fill="${sBelly}" opacity="0.65"/>
+    ${eyesSvg}
+    ${cheeksSvg}
+    <path d="M104 134q8 10 16 0q8 10 16 0" fill="none" stroke="#182C18" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    ${outfitSvg}
+    ${hatSvg}
+  </svg>`;
+}
+
+function renderAvatarToPng(cfg) {
+  const svg = buildCustomAvatarSvg(cfg);
+  const svgData = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+  return new Promise((res) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const c = document.createElement("canvas");
+        c.width = 240;
+        c.height = 240;
+        c.getContext("2d").drawImage(img, 0, 0, 240, 240);
+        res(c.toDataURL("image/png"));
+      } catch {
+        res(svgData);
+      }
+    };
+    img.onerror = () => res(svgData);
+    img.src = svgData;
+  });
+}
+
+function openAvatarStudio(ctx = "profile") {
+  AVA_CTX = ctx;
+  AVA_DRAFT = defaultAvatarCfg();
+  const renderSwatches = (key, list, isColor) =>
+    list
+      .map((item) => {
+        const id = item[0];
+        const label = item[1];
+        const active = AVA_DRAFT[key] === id;
+        if (isColor) {
+          return `<button type="button" class="ava-swatch ${active ? "on" : ""}" data-k="${key}" data-v="${id}" onclick="selAvaOpt('${key}','${id}')" title="${esc(label)}"><i style="background:${item[2]}"></i><span>${esc(label)}</span></button>`;
+        }
+        return `<button type="button" class="ava-pill ${active ? "on" : ""}" data-k="${key}" data-v="${id}" onclick="selAvaOpt('${key}','${id}')">${esc(label)}</button>`;
+      })
+      .join("");
+
+  modal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div>
+        <h2 style="margin:0">🎨 Frog Avatar Studio</h2>
+        <span class="note">Design your own cute student avatar (or upload a real photo anytime).</span>
+      </div>
+      <button type="button" class="btn sm alt" onclick="randAvatarCfg()">🎲 Randomize</button>
+    </div>
+    <div class="ava-studio">
+      <div class="ava-stage">
+        <div id="ava-preview" class="ava-preview-box">${buildCustomAvatarSvg(AVA_DRAFT)}</div>
+        <p class="note" style="margin:8px 0 0;text-align:center">Shown on your Profile, Passport & Cute Resume PDF</p>
+      </div>
+      <div class="ava-controls">
+        <label>Pond Background</label>
+        <div class="ava-grid">${renderSwatches("bg", AVATAR_OPTS.bg, true)}</div>
+        <label>Frog Hue</label>
+        <div class="ava-grid">${renderSwatches("skin", AVATAR_OPTS.skin, true)}</div>
+        <label>Expression</label>
+        <div class="ava-grid">${renderSwatches("eyes", AVATAR_OPTS.eyes, false)}</div>
+        <label>Headwear</label>
+        <div class="ava-grid">${renderSwatches("hat", AVATAR_OPTS.hat, false)}</div>
+        <label>Outfit & Prop</label>
+        <div class="ava-grid">${renderSwatches("outfit", AVATAR_OPTS.outfit, false)}</div>
+        <label>Cheeks</label>
+        <div class="ava-grid">${renderSwatches("cheeks", AVATAR_OPTS.cheeks, false)}</div>
+      </div>
+    </div>
+    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;justify-content:flex-end">
+      <label class="btn alt" style="margin:0;cursor:pointer">
+        📷 Upload Real Photo Instead
+        <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'${esc(ctx)}')">
+      </label>
+      <button type="button" class="btn alt" onclick="${ctx === "profile" ? "profile()" : ctx === "resume" ? "printPassport()" : "closeM()"}">Cancel</button>
+      <button type="button" class="btn sun" onclick="applyCustomAvatar('${esc(ctx)}')">✨ Save Frog Avatar</button>
+    </p>
+  `);
+}
+
+function selAvaOpt(key, val) {
+  if (!AVA_DRAFT) AVA_DRAFT = defaultAvatarCfg();
+  AVA_DRAFT[key] = val;
+  document.querySelectorAll(`[data-k="${key}"]`).forEach((b) => {
+    b.classList.toggle("on", b.dataset.v === val);
+  });
+  const box = $("#ava-preview");
+  if (box) box.innerHTML = buildCustomAvatarSvg(AVA_DRAFT);
+}
+
+function randAvatarCfg() {
+  if (!AVA_DRAFT) AVA_DRAFT = defaultAvatarCfg();
+  for (const [key, list] of Object.entries(AVATAR_OPTS)) {
+    AVA_DRAFT[key] = list[Math.floor(Math.random() * list.length)][0];
+    document.querySelectorAll(`[data-k="${key}"]`).forEach((b) => {
+      b.classList.toggle("on", b.dataset.v === AVA_DRAFT[key]);
+    });
+  }
+  const box = $("#ava-preview");
+  if (box) box.innerHTML = buildCustomAvatarSvg(AVA_DRAFT);
+}
+
+async function applyCustomAvatar(ctx = "profile") {
+  const cfg = AVA_DRAFT || defaultAvatarCfg();
+  const dataUrl = await renderAvatarToPng(cfg);
+  const cur = getPortfolio();
+  savePortfolio({ ...cur, avatar: dataUrl, avatarCustom: cfg });
+  toast("Custom Frog Avatar saved! 🐸✨");
+  if (ctx === "profile") profile();
+  else if (ctx === "resume") printPassport();
+  else {
+    closeM();
+    render();
+  }
+  chrome();
 }
 
 function shrinkAvatar(f) {
@@ -5565,14 +5844,15 @@ function photoUploadWidget(ctx = "profile") {
   const ava = safeAvatarUrl(port.avatar);
   return `<div class="profile-photo-box">
     <div class="profile-photo-thumb">
-      ${ava ? `<img src="${esc(ava)}" alt="${esc(myName())}">` : `<span style="font-size:1.5rem">📷</span>`}
+      ${ava ? `<img src="${esc(ava)}" alt="${esc(myName())}">` : `<span style="font-size:1.5rem">🐸</span>`}
     </div>
-    <div style="flex:1;min-width:200px">
-      <b style="display:block;font-size:0.92rem">${ava ? "Student Resume / Profile Photo" : "Add Optional Resume Photo"}</b>
-      <span class="note" style="display:block;margin-bottom:8px">Optional under RA 10173 (Data Privacy Act). Shown on your Printable Resume PDF & profile; never shared publicly if you enable Hide Photo in Privacy Controls.</span>
+    <div style="flex:1;min-width:210px">
+      <b style="display:block;font-size:0.92rem">${ava ? "Student Avatar / Resume Photo" : "Choose a Custom Frog Avatar or Real Photo"}</b>
+      <span class="note" style="display:block;margin-bottom:8px">Optional under RA 10173: customize a cute Knowunity-style frog avatar (100% private) or upload a real photo for your Resume PDF.</span>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="btn sm sun" onclick="openAvatarStudio('${esc(ctx)}')">🎨 Customize Frog Avatar</button>
         <label class="btn sm alt" style="margin:0;cursor:pointer">
-          ${ava ? "🔄 Change Photo" : "📷 Choose Photo"}
+          ${ava ? "📷 Change Real Photo" : "📷 Upload Real Photo"}
           <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'${esc(ctx)}')">
         </label>
         ${ava ? `<button type="button" class="btn sm bad" onclick="removeProfilePhoto('${esc(ctx)}')">🗑️ Remove</button>` : ""}
@@ -5698,22 +5978,24 @@ function printPassport() {
   const ageBadge = ageInfoNow.kind === "adult"
     ? "✔ Verified Adult (18+)"
     : ageInfoNow.kind === "minor"
-      ? (isMinorConsentVerified(p, approvedConsentReq(), true) ? "🛡️ Minor · Parent-Verified" : "🛡️ Minor (15–17)")
+      ? (isMinorConsentVerified(p, approvedConsentReq(), true) ? "🛡️ Parent-Verified Minor" : "🛡️ Minor (15–17)")
       : "🌱 South Cotabato Gigler";
   const email = S.user?.email || "";
   const phone = p.phone || "";
   const verifyLink = `${location.origin}/#passport-${S.user?.id || ""}`;
+  const frogSvgFallback = buildCustomAvatarSvg(defaultAvatarCfg());
 
   modal(`
     <div class="resume-toolbar">
       <div>
-        <h3 style="margin:0">📄 Resume & Verified Giglet Passport</h3>
-        <span class="note">Formatted for clean A4 / Letter PDF export. Toggle optional contact info or add a 2×2 photo before saving PDF.</span>
+        <h3 style="margin:0">🐸 Giglet Resume & Verified Passport PDF</h3>
+        <span class="note">Clean & cute frog-themed A4/Letter resume. Customize your frog avatar or upload a real 2×2 photo before saving PDF.</span>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         ${(phone || email) ? `<label style="display:flex;gap:6px;align-items:center;margin:0;font-size:0.84rem;font-weight:700"><input type="checkbox" id="res-show-contact" onchange="toggleResumeContact(this.checked)"> Include phone/email</label>` : ""}
+        <button type="button" class="btn sm alt" onclick="openAvatarStudio('resume')">🎨 Frog Avatar</button>
         <label class="btn sm alt" style="margin:0;cursor:pointer">
-          ${ava ? "🔄 Change Photo" : "📷 Add 2×2 Photo"}
+          ${ava ? "📷 Change Photo" : "📷 Upload Photo"}
           <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'resume')">
         </label>
         <button class="btn sm sun" onclick="window.print()">🖨️ Print / Save PDF</button>
@@ -5722,14 +6004,18 @@ function printPassport() {
     </div>
 
     <article class="resume-sheet">
+      <div class="resume-pond-ribbon" aria-hidden="true"></div>
       <header class="resume-header">
-        <div class="resume-photo">
-          ${ava ? `<img src="${esc(ava)}" alt="${esc(p.full_name || "Student")}">` : `<div class="resume-photo-empty"><span>${esc((p.full_name || "G")[0].toUpperCase())}</span><small>2×2 Photo</small></div>`}
+        <div class="resume-photo-wrap">
+          <div class="resume-photo">
+            ${ava ? `<img src="${esc(ava)}" alt="${esc(p.full_name || "Student")}">` : frogSvgFallback}
+          </div>
+          <span class="resume-frog-badge" title="Giglet Verified">🐸</span>
         </div>
         <div class="resume-id">
-          <div class="resume-kicker">${esc(pInfo.rank)} · ${esc(ageBadge)}</div>
+          <div class="resume-kicker">🌱 ${esc(pInfo.rank)} · ${esc(ageBadge)}</div>
           <h1>${esc(p.full_name || myName())}</h1>
-          <div class="resume-sub">${[p.school || "Student", p.municipality ? `${p.municipality}, South Cotabato` : "South Cotabato, PH"].filter(Boolean).map(esc).join(" · ")}</div>
+          <div class="resume-sub">${[p.school || "South Cotabato Student", p.municipality ? `${p.municipality}, South Cotabato` : "South Cotabato, PH"].filter(Boolean).map(esc).join(" · ")}</div>
           <div class="resume-contact" id="res-contact-line" style="display:none">
             ${phone ? `<span>📞 ${esc(phone)}</span>` : ""}
             ${email ? `<span>✉️ ${esc(email)}</span>` : ""}
@@ -5744,40 +6030,41 @@ function printPassport() {
         </div>
       </header>
 
-      <section class="resume-sec">
-        <h2>Profile Summary</h2>
-        <p>${esc(port.bio || `Dependable South Cotabato student (${p.school || "local scholar"}) building verified real-world work experience through Giglet one-day shifts with strong punctuality and teamwork.`)}</p>
+      <section class="resume-sec resume-summary-box">
+        <h2>🪷 Profile Summary</h2>
+        <p>${esc(port.bio || `Dependable South Cotabato student (${p.school || "local scholar"}) building verified real-world work experience through Giglet one-day shifts with strong punctuality, teamwork, and enthusiasm.`)}</p>
       </section>
 
       <div class="resume-cols">
         <aside class="resume-aside">
           <section class="resume-sec">
-            <h2>Core Skills</h2>
+            <h2>🧰 Core Skills</h2>
             ${(p.skills || []).length
               ? `<ul class="resume-skills">${p.skills.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>`
               : `<p class="resume-muted">No skills listed yet — add skills in Menu → My profile.</p>`}
           </section>
 
           <section class="resume-sec">
-            <h2>Learning Certificates (${certs.length})</h2>
+            <h2>🎓 Certificates (${certs.length})</h2>
             ${certs.length
               ? `<ul class="resume-list">${certs.map((cid) => {
                   const c = COURSES.find((x) => x.id === cid);
-                  return c ? `<li><b>${esc(c.badge)}</b><small>${esc(c.title)}</small></li>` : "";
+                  return c ? `<li><b>✔ ${esc(c.badge)}</b><small>${esc(c.title)}</small></li>` : "";
                 }).join("")}</ul>`
-              : `<p class="resume-muted">Complete 3-minute Learning Corner quizzes to earn verified certificates.</p>`}
+              : `<p class="resume-muted">Complete 3-minute Learning Corner quizzes to earn verified micro-certificates.</p>`}
           </section>
 
           <section class="resume-sec">
-            <h2>Education & Readiness</h2>
-            <p style="margin:0"><b>${esc(p.school || "School not specified")}</b></p>
-            <p class="resume-muted" style="margin:2px 0 0">${esc(p.municipality || "South Cotabato")} · Giglet Trust: ${trExp.score != null ? `${trExp.score}/100` : "Building record"}</p>
+            <h2>🏫 Education & Badges</h2>
+            <p style="margin:0;font-size:0.84rem"><b>${esc(p.school || "School not specified")}</b></p>
+            <p class="resume-muted" style="margin:2px 0 6px">${esc(p.municipality || "South Cotabato")} · Trust ${trExp.score != null ? `${trExp.score}/100` : "Building"}</p>
+            ${pInfo.rewards.scamSpotterReady ? `<span class="resume-mini-seal">🛡️ Scam-Spotter Ready</span>` : ""}
           </section>
         </aside>
 
         <div class="resume-main">
           <section class="resume-sec">
-            <h2>Verified Gig Experience (${d.length})</h2>
+            <h2>🛂 Verified Gig Experience (${d.length})</h2>
             ${d.length
               ? d.map((a) => {
                   const g = gg(a.gig_id);
@@ -5788,17 +6075,17 @@ function printPassport() {
                       <b>✔ ${esc(g.t)}</b>
                       <span>${fmt(g.d)} · ${effHrs(g)} hrs</span>
                     </div>
-                    <div class="resume-exp-sub">${esc(en(g))} · ${esc(g.loc ? `${g.loc}, ${g.m}` : g.m)}${stars ? ` · ${"⭐".repeat(stars)}` : ""}</div>
+                    <div class="resume-exp-sub">${esc(en(g))} · 📍 ${esc(g.loc ? `${g.loc}, ${g.m}` : g.m)}${stars ? ` · ${"⭐".repeat(stars)}` : ""}</div>
                     ${a.feedback ? `<p class="resume-exp-quote">“${esc(a.feedback)}”</p>` : ""}
                   </div>`;
                 }).join("")
-              : `<p class="resume-muted">No completed verified shifts yet. Every finished gig is employer-signed and automatically added here.</p>`}
+              : `<p class="resume-muted">No completed verified shifts yet. Every finished gig is employer-signed and automatically stamped here.</p>`}
           </section>
         </div>
       </div>
 
       <footer class="resume-foot">
-        <span><b>Verified by Giglet</b> · South Cotabato Student Gig Passport</span>
+        <span style="display:inline-flex;align-items:center;gap:6px"><span style="font-size:1rem">🐸</span> <b>Giglet Verified Passport</b> · South Cotabato Student Work Record</span>
         <span>${S.p?.share_passport ? `Verify online: ${esc(verifyLink)}` : `Generated ${tdy()}`}</span>
       </footer>
     </article>
@@ -6367,7 +6654,7 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
-  ecard, viewS, printPassport, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
+  ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
   calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, ageInfo, ageMsg,
   syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,

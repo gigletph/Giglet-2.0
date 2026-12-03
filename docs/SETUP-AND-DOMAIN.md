@@ -96,17 +96,15 @@ Go to **Supabase Dashboard → Authentication → Emails (Templates)** and repla
 
 ---
 
-## 4. Multi-Provider OAuth Sign-In (Google · Apple · Facebook · GitHub) & AI Safety Monitor
+## 4. OAuth Sign-In (Google · Facebook) & AI Safety Monitor
 
-Giglet supports **Google**, **Apple**, **Facebook**, and **GitHub** login/signup via Supabase OAuth. All providers share the same Supabase callback URL:
+Giglet supports **Google** and **Facebook** login/signup via Supabase OAuth. Both providers share the same Supabase callback URL:
 
 ```text
 https://hqyasaqcvmziooegipap.supabase.co/auth/v1/callback
 ```
 
 1. **Google**: In **Google Cloud Console → Credentials**, create an OAuth 2.0 Web Client with the callback URI above, then enable **Google** in **Supabase → Authentication → Providers**.
-2. **Apple**: In **Apple Developer → Certificates, Identifiers & Profiles → Services IDs**, register a Sign In with Apple Service ID using domain `hqyasaqcvmziooegipap.supabase.co` and the Return URL above, then enable **Apple** in Supabase.
-3. **Facebook**: In **Meta for Developers → Facebook Login → Settings**, add the callback URI above under **Valid OAuth Redirect URIs**, switch the app to Live mode, and paste the App ID & Secret into **Supabase → Authentication → Providers → Facebook**.
-4. **GitHub**: In **GitHub → Settings → Developer settings → OAuth Apps**, set **Authorization callback URL** to the callback URI above, and paste the Client ID & Client Secret into **Supabase → Authentication → Providers → GitHub**.
-5. **Workers AI Minor Safety Monitor (`/api/safety-monitor`)**: Ensure the Cloudflare Pages **Workers AI** binding named `AI` is attached (see Section 1 step 5). When `AI` is unavailable locally, Giglet automatically runs strict deterministic rules (`analyzeMinorSafetyText`) so minor safety screening never silently fails open.
+2. **Facebook**: In **Meta for Developers → Facebook Login → Settings**, add the callback URI above under **Valid OAuth Redirect URIs**, switch the app to Live mode, and paste the App ID & Secret into **Supabase → Authentication → Providers → Facebook**.
+3. **Workers AI Minor Safety Monitor (`/api/safety-monitor`)**: Ensure the Cloudflare Pages **Workers AI** binding named `AI` is attached (see Section 1 step 5). When `AI` is unavailable locally, Giglet automatically runs strict deterministic rules (`analyzeMinorSafetyText`) so minor safety screening never silently fails open.
 
