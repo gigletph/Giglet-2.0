@@ -2693,79 +2693,208 @@ button.age-status-chip {
   color: #475569;
 }
 
-/* Knowunity-style Frog Avatar Studio */
+/* Botanical Frog Avatar Studio */
+.modal.ava-modal > .card {
+  max-width: 920px;
+  background: radial-gradient(circle at 16% 12%, rgba(74, 152, 92, 0.22), transparent 44%),
+              linear-gradient(168deg, #173426 0%, #0F231A 64%, #0B1912 100%);
+  color: #EFF8EA;
+  border: 2.5px solid #A7CE66;
+  border-radius: 26px;
+  padding: 22px 24px;
+  box-shadow: 0 24px 64px rgba(4, 15, 9, 0.65), inset 0 0 0 1.5px rgba(246, 196, 83, 0.28);
+}
+.modal.ava-modal > .card::-webkit-scrollbar { width: 10px; }
+.modal.ava-modal > .card::-webkit-scrollbar-track { background: rgba(11, 25, 18, 0.6); border-radius: 99px; }
+.modal.ava-modal > .card::-webkit-scrollbar-thumb { background: #3E7353; border-radius: 99px; border: 2px solid #0F231A; }
+.ava-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ava-head h2 { color: #F5FBEA; font-size: 1.35rem; }
+.ava-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.84rem;
+  color: #B4D3B0;
+}
+.ava-rand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1.5px solid #6E9E63;
+  background: #204432;
+  color: #F2FAE9;
+  font: 700 0.86rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+.ava-rand-btn:hover {
+  background: #29563F;
+  border-color: #C7EE6E;
+  transform: translateY(-1px);
+}
 .ava-studio {
   display: grid;
-  grid-template-columns: 200px 1fr;
-  gap: 18px;
-  margin-top: 14px;
+  grid-template-columns: 272px 1fr;
+  gap: 22px;
+  margin-top: 16px;
   align-items: start;
 }
 .ava-stage {
   position: sticky;
   top: 0;
-  background: var(--pale);
-  border: 2px solid var(--bd);
-  border-radius: 20px;
-  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.ava-portrait-card {
+  width: 100%;
+  background: linear-gradient(180deg, rgba(28, 60, 44, 0.92), rgba(16, 37, 27, 0.96));
+  border: 2px solid #75A760;
+  border-radius: 26px;
+  padding: 12px 12px 16px;
+  box-shadow: 0 12px 28px rgba(4, 15, 9, 0.45), inset 0 0 0 1px rgba(246, 196, 83, 0.2);
 }
 .ava-preview-box {
-  width: 170px;
-  height: 170px;
+  width: 100%;
+  aspect-ratio: 1 / 1;
   margin: 0 auto;
-  border-radius: 28px;
+  border-radius: 20px;
   overflow: hidden;
-  border: 3px solid var(--forest);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.1);
+  border: 2px solid #A8CF69;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
+  background: #0B1D15;
 }
 .ava-preview-box svg { width: 100%; height: 100%; display: block; }
+.ava-stage-note {
+  margin: 12px 4px 4px;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #DDF0D2;
+}
+.ava-species-bio {
+  margin: 6px 4px 0;
+  text-align: center;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: #A6CC9F;
+}
+.ava-pond-flourish {
+  margin-top: 10px;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  opacity: 0.9;
+}
 .ava-controls label {
-  display: block;
-  margin: 10px 0 5px;
-  font-size: 0.8rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 13px 0 7px;
+  font-size: 0.79rem;
   font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--mute);
+  letter-spacing: 0.06em;
+  color: #CFE9C0;
 }
 .ava-controls label:first-child { margin-top: 0; }
+.ava-sec-leaf { font-size: 0.9rem; line-height: 1; }
 .ava-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 7px;
 }
 .ava-swatch, .ava-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 12px;
-  border: 1.5px solid var(--bd);
-  background: var(--card);
-  color: var(--ink);
-  font: 700 0.78rem "Plus Jakarta Sans", sans-serif;
+  gap: 7px;
+  min-height: 38px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1.5px solid #3C6A4D;
+  background: #1B3B2B;
+  color: #EDF7E8;
+  font: 700 0.8rem "Plus Jakarta Sans", sans-serif;
   cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.ava-swatch:hover, .ava-pill:hover {
+  border-color: #8FC46A;
+  background: #234936;
+  transform: translateY(-1px);
 }
 .ava-swatch i {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
-  border: 1.5px solid rgba(0, 0, 0, 0.25);
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
   display: inline-block;
+  flex: none;
 }
 .ava-swatch.on, .ava-pill.on {
-  border-color: var(--forest);
-  background: var(--pale);
-  box-shadow: 0 0 0 2px rgba(69, 107, 80, 0.22);
+  border-color: #C7EE6E;
+  background: #29573E;
+  color: #FFFFFF;
+  box-shadow: 0 0 0 2px rgba(199, 238, 110, 0.24), 0 0 14px rgba(199, 238, 110, 0.22);
+}
+.ava-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1.5px solid rgba(138, 191, 120, 0.25);
+}
+.ava-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ava-sec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1.5px solid #5B8C5E;
+  background: #1B3B2B;
+  color: #EDF7E8;
+  font: 700 0.88rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ava-sec-btn:hover {
+  border-color: #A7CE66;
+  background: #244D38;
 }
 
+@media (max-width: 720px) {
+  .modal.ava-modal > .card { padding: 16px; border-radius: 22px; }
+  .ava-studio { grid-template-columns: 1fr; }
+  .ava-stage { position: static; max-width: 260px; margin: 0 auto; }
+  .ava-pond-flourish { display: none; }
+  .ava-footer { justify-content: center; }
+}
 @media (max-width: 680px) {
   .resume-header { grid-template-columns: 82px 1fr; }
   .resume-photo-wrap, .resume-photo { width: 82px; height: 82px; }
   .resume-metrics { grid-column: 1 / -1; grid-template-columns: repeat(4, 1fr); }
   .resume-cols { grid-template-columns: 1fr; }
-  .ava-studio { grid-template-columns: 1fr; }
-  .ava-stage { position: static; }
 }
 
 

@@ -4660,11 +4660,18 @@ async function editPD(id) {
 }
 async function svPD(e, id) {
   e.preventDefault();
+  const b = e.target.querySelector('button[type="submit"], button.sun');
+  const orig = b ? b.textContent : "Save";
   const f = Object.fromEntries(new FormData(e.target));
-  const r = await sb.from("gig_private").upsert({ gig_id: id, ...f }, { onConflict: "gig_id" });
-  if (r.error) return toast(r.error.message);
-  closeM();
-  toast("Meeting details saved");
+  if (b) { b.disabled = true; b.textContent = "Saving…"; }
+  try {
+    const r = await sb.from("gig_private").upsert({ gig_id: id, ...f }, { onConflict: "gig_id" });
+    if (r.error) return toast(r.error.message);
+    closeM();
+    toast("✔ Meeting details saved!");
+  } finally {
+    if (b && b.isConnected) { b.disabled = false; b.textContent = orig; }
+  }
 }
 
 function profile() {
@@ -4711,7 +4718,7 @@ function profile() {
       <h3 style="margin-top:14px">Notifications</h3>
       <label style="font-weight:600;display:flex;gap:8px;align-items:center"><input type="checkbox" name="email_notifs" ${p.email_notifs === false ? "" : "checked"}> Email me about messages and application updates</label>
       <label style="font-weight:600;display:flex;gap:8px;align-items:center"><input type="checkbox" name="gig_alerts" ${p.gig_alerts ? "checked" : ""}> Email me when new gigs are posted in my town</label>
-      <p><button class="btn sun">Save</button> <button type="button" class="btn" onclick="closeM();go('student')">Dashboard</button></p>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button type="submit" class="btn sun">Save</button> <button type="button" class="btn alt" onclick="closeM()">Close</button> <button type="button" class="btn" onclick="closeM();go('student')">Dashboard</button></p>
     </form>`);
 }
 
@@ -4750,11 +4757,20 @@ async function svP(e) {
   if (f.phone && !isPH(f.phone)) return toast("Your mobile number must be 11 digits starting with 09.");
   if (!isPH(f.emergency_phone)) return toast("Emergency contact number must be 11 digits starting with 09.");
   if (!f.municipality) return toast("Choose your city or municipality.");
-  const r = await sb.from("profiles").update(f).eq("id", S.user.id);
-  if (r.error) return toast(r.error.message);
-  Object.assign(S.p, f);
-  toast("Profile saved");
-  render();
+  const b = e.target.querySelector('button[type="submit"], button.sun');
+  const orig = b ? b.textContent : "Save";
+  if (b) { b.disabled = true; b.textContent = "Saving…"; }
+  try {
+    const r = await sb.from("profiles").update(f).eq("id", S.user.id);
+    if (r.error) return toast(r.error.message);
+    Object.assign(S.p, f);
+    closeM();
+    render();
+    chrome();
+    toast("✔ Profile saved & updated!");
+  } finally {
+    if (b && b.isConnected) { b.disabled = false; b.textContent = orig; }
+  }
 }
 function setupModal() {
   const p = S.p || {};
@@ -4890,12 +4906,20 @@ async function svE(e) {
     email_notifs: fd.has("email_notifs"),
   };
   if (f.phone && !isPH(f.phone)) return toast("Mobile number must be 11 digits starting with 09.");
-  const r = await sb.from("profiles").update(f).eq("id", S.user.id);
-  if (r.error) return toast(r.error.message);
-  Object.assign(S.p, f);
-  closeM();
-  toast("Profile saved");
-  render();
+  const b = e.target.querySelector('button[type="submit"], button.sun');
+  const orig = b ? b.textContent : "Save";
+  if (b) { b.disabled = true; b.textContent = "Saving…"; }
+  try {
+    const r = await sb.from("profiles").update(f).eq("id", S.user.id);
+    if (r.error) return toast(r.error.message);
+    Object.assign(S.p, f);
+    closeM();
+    render();
+    chrome();
+    toast("✔ Profile saved & updated!");
+  } finally {
+    if (b && b.isConnected) { b.disabled = false; b.textContent = orig; }
+  }
 }
 async function togEmail() {
   const v = S.p.email_notifs === false;
@@ -5531,30 +5555,124 @@ function safeAvatarUrl(u) {
   return safeUrl(s);
 }
 
+const FROG_SPECIES = {
+  tree_frog: {
+    label: "Tree Frog",
+    bio: "Green Tree Frog · Emerald skin, amber eyes & climbing toe pads",
+    bodyTop: "#9BE855", bodyMid: "#5FB832", bodyShadow: "#2E701C",
+    belly: "#ECF9C8", flank: "#6FCE42", toePad: "#B4F06E",
+    iris: "#D97706", spot: "#265C16", outline: "#1B3B17",
+  },
+  red_eyed: {
+    label: "Red-Eyed Tree",
+    bio: "Red-Eyed Tree Frog · Vivid ruby eyes, cobalt flanks & tangerine toes",
+    bodyTop: "#7AE042", bodyMid: "#47A828", bodyShadow: "#226616",
+    belly: "#E6F7C8", flank: "#2563EB", toePad: "#FB923C",
+    iris: "#EF4444", spot: "#1D4ED8", outline: "#173616",
+  },
+  blue_dart: {
+    label: "Blue Dart",
+    bio: "Blue Poison Dart Frog (Azureus) · Electric sapphire with ink spots",
+    bodyTop: "#60A5FA", bodyMid: "#2563EB", bodyShadow: "#1E3A8A",
+    belly: "#BAE6FD", flank: "#1E40AF", toePad: "#93C5FD",
+    iris: "#F59E0B", spot: "#0F172A", outline: "#0F1E4A",
+  },
+  strawberry_dart: {
+    label: "Strawberry Dart",
+    bio: "Strawberry Dart Frog (Blue Jeans) · Coral-red body & denim-blue legs",
+    bodyTop: "#FB7185", bodyMid: "#E11D48", bodyShadow: "#9F1239",
+    belly: "#FFE4E6", flank: "#2563EB", toePad: "#60A5FA",
+    iris: "#92400E", spot: "#4C0519", outline: "#4C0519",
+  },
+  bumblebee: {
+    label: "Bumblebee Dart",
+    bio: "Bumblebee Poison Frog · Sunny golden-yellow with glossy black bands",
+    bodyTop: "#FEF08A", bodyMid: "#EAB308", bodyShadow: "#A16207",
+    belly: "#FEF9C3", flank: "#FACC15", toePad: "#FDE047",
+    iris: "#78350F", spot: "#18181B", outline: "#1C1917",
+  },
+  dumpy: {
+    label: "Dumpy Tree",
+    bio: "White's Dumpy Tree Frog · Chubby sage-jade green with sleepy charm",
+    bodyTop: "#92E8C4", bodyMid: "#4EB58C", bodyShadow: "#287559",
+    belly: "#E4FDF3", flank: "#62CAA0", toePad: "#A7F3D0",
+    iris: "#C27803", spot: "#1F5E47", outline: "#173A2D",
+  },
+  golden_frog: {
+    label: "Golden Poison",
+    bio: "Golden Poison Frog · Luminous honey-amber sheen & cream throat",
+    bodyTop: "#FDE68A", bodyMid: "#F59E0B", bodyShadow: "#B45309",
+    belly: "#FFFBEB", flank: "#FBBF24", toePad: "#FDE68A",
+    iris: "#78350F", spot: "#92400E", outline: "#451A03",
+  },
+  rain_frog: {
+    label: "Rain Frog",
+    bio: "Desert Rain Frog · Round caramel-mocha friend with sandy speckles",
+    bodyTop: "#E2BA91", bodyMid: "#B57F52", bodyShadow: "#784C2B",
+    belly: "#F7EBDD", flank: "#9E6A41", toePad: "#EAC8A6",
+    iris: "#451A03", spot: "#5C361A", outline: "#3E2310",
+  },
+  sakura_glass: {
+    label: "Sakura Morph",
+    bio: "Sakura Pastel Frog · Blossom-rose tint with pearlescent sheen",
+    bodyTop: "#FBCFE8", bodyMid: "#F472B6", bodyShadow: "#BE185D",
+    belly: "#FFF1F7", flank: "#EC4899", toePad: "#FCE7F3",
+    iris: "#9D174D", spot: "#831843", outline: "#500724",
+  },
+  tarot_moss: {
+    label: "Violet Moss",
+    bio: "Amethyst Moss Frog · Twilight lavender tones with golden eyes",
+    bodyTop: "#DDD6FE", bodyMid: "#8B5CF6", bodyShadow: "#5B21B6",
+    belly: "#F5F3FF", flank: "#A78BFA", toePad: "#EDE9FE",
+    iris: "#F59E0B", spot: "#4C1D95", outline: "#2E1065",
+  },
+};
+
 const AVATAR_OPTS = {
-  bg: [
-    ["pond", "Mint Pond", "#D6F5D6", "#A6E3B4"],
-    ["sun", "Sunburst", "#FFF0B8", "#F6C453"],
-    ["sky", "Sky Breeze", "#D8F0FF", "#8FD3F4"],
-    ["berry", "Lavender", "#EDE4FF", "#C4B5FD"],
-    ["peach", "Sunset", "#FFE3D6", "#FCA5A5"],
-    ["night", "Starry", "#1E3A2F", "#10231B"],
+  species: Object.entries(FROG_SPECIES).map(([id, m]) => [id, m.label, m.bodyMid, m.flank, m.spot]),
+  pattern: [
+    ["natural", "🌿 Species Natural"],
+    ["spots", "🫧 Dart Spots"],
+    ["marbled", "🪨 Moss Marbled"],
+    ["stripe", "⚡ Pond Stripe"],
+    ["smooth", "✨ Velvet Smooth"],
   ],
-  skin: [
-    ["sprout", "Sprout", "#76C945", "#51A328", "#C8F29B"],
-    ["mint", "Minty", "#4CD4A9", "#28A880", "#BAFAEA"],
-    ["gold", "Honey", "#F6C453", "#D99B1E", "#FFF2B2"],
-    ["sakura", "Sakura", "#F48FB1", "#D85C88", "#FFD6E7"],
-    ["lavender", "Tarot", "#A78BFA", "#7C3AED", "#E4D9FF"],
-    ["mocha", "Boba", "#C89D7C", "#9C6B49", "#F2DEC9"],
+  bg: [
+    ["night", "Starry Pond", "#1A3D2F", "#0B1D15"],
+    ["pond", "Mint Lagoon", "#BDE9CA", "#58B37F"],
+    ["canopy", "Rainforest Mist", "#2C634A", "#153627"],
+    ["sun", "Golden Dawn", "#FEF08A", "#F59E0B"],
+    ["sky", "Sky Stream", "#DBEAFE", "#60A5FA"],
+    ["peach", "Lotus Sunset", "#FED7AA", "#FB7185"],
   ],
   eyes: [
-    ["happy", "😊 Happy"],
-    ["wink", "😉 Wink"],
-    ["star", "🤩 Starry"],
-    ["glasses", "🤓 Glasses"],
+    ["happy", "🐸 Bright Glossy"],
+    ["wink", "😉 Playful Wink"],
+    ["star", "🤩 Starry-Eyed"],
+    ["glasses", "🤓 Round Glasses"],
     ["spark", "🔥 Determined"],
-    ["chill", "😌 Cozy"],
+    ["chill", "😌 Cozy Sleepy"],
+  ],
+  hat: [
+    ["crown", "👑 Lily Crown"],
+    ["leaf", "🌱 Sprout Leaf"],
+    ["lotus", "🪷 Lotus Bloom"],
+    ["cap", "🎓 Grad Cap"],
+    ["hat", "👒 Sun Hat"],
+    ["headphones", "🎧 Headphones"],
+    ["beret", "🎨 Artist Beret"],
+    ["bow", "🎀 Coral Bow"],
+    ["none", "🚫 None"],
+  ],
+  outfit: [
+    ["cape", "🍃 Leaf Cloak"],
+    ["collar", "👔 Polo & Tie"],
+    ["hoodie", "🧥 Cozy Hoodie"],
+    ["overalls", "👖 Overalls"],
+    ["scarf", "🧣 Study Scarf"],
+    ["boba", "🧋 Holding Boba"],
+    ["bag", "🎒 Satchel Bag"],
+    ["none", "🌿 Classic"],
   ],
   cheeks: [
     ["blush", "🌸 Rosy Blush"],
@@ -5562,141 +5680,352 @@ const AVATAR_OPTS = {
     ["star", "⭐ Star Sticker"],
     ["none", "Plain"],
   ],
-  hat: [
-    ["leaf", "🌱 Sprout Leaf"],
-    ["cap", "🎓 Grad Cap"],
-    ["hat", "👒 Sun Hat"],
-    ["crown", "👑 Lily Crown"],
-    ["headphones", "🎧 Headphones"],
-    ["beret", "🎨 Artist Beret"],
-    ["bow", "🎀 Coral Bow"],
-    ["none", "None"],
-  ],
-  outfit: [
-    ["collar", "👔 Polo & Tie"],
-    ["hoodie", "🧥 Cozy Hoodie"],
-    ["overalls", "👖 Overalls"],
-    ["scarf", "🧣 Study Scarf"],
-    ["boba", "🧋 Holding Boba"],
-    ["none", "Classic"],
-  ],
+};
+
+const LEGACY_SKIN_TO_SPECIES = {
+  sprout: "tree_frog",
+  mint: "dumpy",
+  gold: "golden_frog",
+  sakura: "sakura_glass",
+  lavender: "tarot_moss",
+  mocha: "rain_frog",
 };
 
 let AVA_DRAFT = null;
 let AVA_CTX = "profile";
+let AVA_UID = 0;
+
+function normalizeAvatarCfg(raw) {
+  const base = { bg: "night", species: "tree_frog", pattern: "natural", eyes: "happy", cheeks: "blush", hat: "crown", outfit: "cape" };
+  if (!raw || typeof raw !== "object") return base;
+  const merged = { ...base, ...raw };
+  if (!raw.species && raw.skin && LEGACY_SKIN_TO_SPECIES[raw.skin]) {
+    merged.species = LEGACY_SKIN_TO_SPECIES[raw.skin];
+  }
+  if (!FROG_SPECIES[merged.species]) merged.species = "tree_frog";
+  return merged;
+}
 
 function defaultAvatarCfg() {
-  const saved = getPortfolio().avatarCustom;
-  return saved && typeof saved === "object"
-    ? { bg: "pond", skin: "sprout", eyes: "happy", cheeks: "blush", hat: "leaf", outfit: "collar", ...saved }
-    : { bg: "pond", skin: "sprout", eyes: "happy", cheeks: "blush", hat: "leaf", outfit: "collar" };
+  return normalizeAvatarCfg(getPortfolio().avatarCustom);
 }
 
 function buildCustomAvatarSvg(cfg = defaultAvatarCfg()) {
-  const c = { bg: "pond", skin: "sprout", eyes: "happy", cheeks: "blush", hat: "leaf", outfit: "collar", ...cfg };
+  const c = normalizeAvatarCfg(cfg);
   const bgMeta = AVATAR_OPTS.bg.find((x) => x[0] === c.bg) || AVATAR_OPTS.bg[0];
-  const skMeta = AVATAR_OPTS.skin.find((x) => x[0] === c.skin) || AVATAR_OPTS.skin[0];
+  const sp = FROG_SPECIES[c.species] || FROG_SPECIES.tree_frog;
   const [, , bg1, bg2] = bgMeta;
-  const [, , sMain, sDark, sBelly] = skMeta;
-  const isDarkBg = c.bg === "night";
+  const uid = `f${++AVA_UID}`;
+  const isDarkBg = c.bg === "night" || c.bg === "canopy";
+  const ol = sp.outline;
 
-  const sparkles = isDarkBg
-    ? '<circle cx="42" cy="48" r="3" fill="#FDE68A"/><circle cx="196" cy="54" r="2.5" fill="#FDE68A"/><path d="M188 175l3 7 7 3-7 3-3 7-3-7-7-3 7-3z" fill="#FDE68A" opacity="0.8"/>'
-    : '<circle cx="38" cy="46" r="8" fill="#FFFFFF" opacity="0.45"/><circle cx="200" cy="52" r="6" fill="#FFFFFF" opacity="0.4"/><path d="M40 185q14-10 28 0" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" fill="none" opacity="0.45"/>';
+  const ambientSvg = isDarkBg
+    ? `<ellipse cx="120" cy="40" rx="95" ry="56" fill="#A7F3D0" opacity="0.08"/>
+       <circle cx="34" cy="44" r="2.2" fill="#FDE68A" opacity="0.9"/><circle cx="204" cy="46" r="2.8" fill="#FDE68A" opacity="0.85"/>
+       <circle cx="52" cy="86" r="1.8" fill="#FEF3C7" opacity="0.75"/><circle cx="192" cy="108" r="2.1" fill="#FDE68A" opacity="0.8"/>
+       <path d="M188 42l2.4 5.6 5.6 2.4-5.6 2.4-2.4 5.6-2.4-5.6-5.6-2.4 5.6-2.4z" fill="#FEF08A" opacity="0.92"/>
+       <path d="M40 120l1.8 4.2 4.2 1.8-4.2 1.8-1.8 4.2-1.8-4.2-4.2-1.8 4.2-1.8z" fill="#FDE68A" opacity="0.78"/>
+       <circle cx="212" cy="142" r="5" fill="#FDE68A" opacity="0.18"/><circle cx="212" cy="142" r="2.2" fill="#FEF08A" opacity="0.85"/>`
+    : `<ellipse cx="120" cy="36" rx="96" ry="54" fill="#FFFFFF" opacity="0.32"/>
+       <circle cx="36" cy="40" r="10" fill="#FFFFFF" opacity="0.28"/><circle cx="204" cy="48" r="7" fill="#FFFFFF" opacity="0.26"/>
+       <path d="M186 44l2 4.5 4.5 2-4.5 2-2 4.5-2-4.5-4.5-2 4.5-2z" fill="#FFFFFF" opacity="0.75"/>`;
+
+  const pondSideSvg = `
+    <g opacity="0.95">
+      <ellipse cx="26" cy="176" rx="22" ry="8" fill="#4E9641" stroke="${ol}" stroke-width="1.6"/>
+      <path d="M16 172q4-10 10-12q6 2 10 12z" fill="#F9A8D4" stroke="${ol}" stroke-width="1.3"/>
+      <path d="M21 172q5-13 5-15q0 2 5 15z" fill="#FCE7F3" opacity="0.85"/>
+      <ellipse cx="214" cy="171" rx="22" ry="8" fill="#468D3A" stroke="${ol}" stroke-width="1.6"/>
+      <path d="M198 168q5-12 16-14q11 2 16 14z" fill="#F472B6" stroke="${ol}" stroke-width="1.4"/>
+      <path d="M204 169q4-15 10-18q6 3 10 18z" fill="#FBCFE8" stroke="${ol}" stroke-width="1.2"/>
+      <path d="M210 169q4-13 4-16q0 3 4 16z" fill="#FFF1F7"/>
+      <path d="M6 126q18-16 14-42q-16 14-14 42z" fill="#2D6A4F" opacity="0.65"/>
+      <path d="M234 118q-16-18-10-44q14 14 10 44z" fill="#2D6A4F" opacity="0.6"/>
+    </g>
+    <path d="M18 214q24 6 48 0M176 218q24 5 46-1M84 228q36 5 72 0" fill="none" stroke="${isDarkBg ? "#6EE7B7" : "#FFFFFF"}" stroke-width="1.8" stroke-linecap="round" opacity="0.35"/>`;
+
+  const lilyPadSvg = `
+    <g>
+      <ellipse cx="120" cy="202" rx="94" ry="26" fill="#0B1F14" opacity="0.26"/>
+      <path d="M120 171 C166 171 208 182 210 198 C210 214 170 226 120 226 C70 226 30 214 30 198 C30 183 68 172 110 171 L120 188 L131 171 Z" fill="url(#${uid}_pad)" stroke="${ol}" stroke-width="2.4" stroke-linejoin="round"/>
+      <path d="M120 189 L64 184 M120 189 L52 200 M120 189 L76 214 M120 189 L120 220 M120 189 L166 214 M120 189 L188 198 M120 189 L174 182" stroke="#B7F07A" stroke-width="1.6" stroke-linecap="round" opacity="0.45"/>
+      <ellipse cx="120" cy="193" rx="48" ry="11" fill="#0D2912" opacity="0.22"/>
+      <g>
+        <ellipse cx="64" cy="204" rx="8.5" ry="5.5" fill="url(#${uid}_dew)" stroke="#D9F99D" stroke-width="1" opacity="0.92"/>
+        <circle cx="61.5" cy="202.2" r="2" fill="#FFFFFF" opacity="0.95"/>
+        <ellipse cx="179" cy="197" rx="6" ry="4" fill="url(#${uid}_dew)" stroke="#D9F99D" stroke-width="0.9" opacity="0.88"/>
+        <circle cx="177.2" cy="195.8" r="1.4" fill="#FFFFFF" opacity="0.95"/>
+      </g>
+    </g>`;
+
+  const showRedEyedBars = c.pattern === "natural" && c.species === "red_eyed";
+  const showBlueJeans = c.pattern === "natural" && c.species === "strawberry_dart";
+  const showBeeBands = c.pattern === "natural" && c.species === "bumblebee";
+  const showAzureus = (c.pattern === "natural" && (c.species === "blue_dart" || c.species === "strawberry_dart" || c.species === "rain_frog")) || c.pattern === "spots";
+  const showMarbled = c.pattern === "marbled";
+  const showStripe = c.pattern === "stripe";
+
+  let patternSvg = "";
+  if (showRedEyedBars) {
+    patternSvg = `
+      <g opacity="0.82">
+        <path d="M74 146q8-6 14 2q-6 10-14 4zM72 162q10-4 14 4q-6 8-14 2z" fill="#FEF08A"/>
+        <path d="M166 146q-8-6-14 2q6 10 14 4zM168 162q-10-4-14 4q6 8 14 2z" fill="#FEF08A"/>
+        <path d="M78 134q14 4 12 22" fill="none" stroke="#1D4ED8" stroke-width="5" stroke-linecap="round" opacity="0.75"/>
+        <path d="M162 134q-14 4-12 22" fill="none" stroke="#1D4ED8" stroke-width="5" stroke-linecap="round" opacity="0.75"/>
+      </g>`;
+  } else if (showBeeBands) {
+    patternSvg = `
+      <g fill="${sp.spot}" opacity="0.88">
+        <path d="M98 76q22 8 44 0q-2 11-22 13q-20-2-22-13z"/>
+        <path d="M68 106q12-2 18 8q-10 8-20 2zM172 106q-12-2-18 8q10 8 20 2z"/>
+        <path d="M70 150q14-6 20 12q-12 10-22 2zM170 150q-14-6-20 12q12 10 22 2z"/>
+      </g>`;
+  } else if (showAzureus) {
+    const rScale = c.species === "rain_frog" ? 0.65 : 1;
+    patternSvg = `
+      <g fill="${sp.spot}" opacity="${c.species === "rain_frog" ? "0.42" : "0.74"}">
+        <circle cx="106" cy="76" r="${3.8 * rScale}"/><circle cx="132" cy="78" r="${3.4 * rScale}"/><circle cx="120" cy="70" r="${2.8 * rScale}"/>
+        <circle cx="75" cy="108" r="${3.5 * rScale}"/><circle cx="165" cy="108" r="${3.5 * rScale}"/>
+        <circle cx="78" cy="154" r="${4.2 * rScale}"/><circle cx="84" cy="168" r="${3.1 * rScale}"/>
+        <circle cx="162" cy="154" r="${4.2 * rScale}"/><circle cx="156" cy="168" r="${3.1 * rScale}"/>
+        <circle cx="94" cy="134" r="${3.2 * rScale}"/><circle cx="146" cy="134" r="${3.2 * rScale}"/>
+      </g>`;
+  } else if (showMarbled) {
+    patternSvg = `
+      <g fill="${sp.spot}" opacity="0.45">
+        <path d="M102 72q18-6 36 2q-6 10-18 8q-12 2-18-10z"/>
+        <path d="M72 146q12-8 18 6q-6 12-16 8zM168 146q-12-8-18 6q6 12 16 8z"/>
+        <ellipse cx="92" cy="130" rx="7" ry="4" transform="rotate(-18 92 130)"/>
+        <ellipse cx="148" cy="130" rx="7" ry="4" transform="rotate(18 148 130)"/>
+      </g>`;
+  } else if (showStripe) {
+    patternSvg = `
+      <g opacity="0.72">
+        <path d="M120 68q-5 12-4 20q4 2 8 0q1-8-4-20z" fill="${sp.belly}"/>
+        <path d="M74 148q12 6 16 20" fill="none" stroke="${sp.belly}" stroke-width="3.5" stroke-linecap="round"/>
+        <path d="M166 148q-12 6-16 20" fill="none" stroke="${sp.belly}" stroke-width="3.5" stroke-linecap="round"/>
+      </g>`;
+  }
 
   let outfitSvg = "";
-  if (c.outfit === "collar") {
-    outfitSvg = '<path d="M58 174q62-16 124 0v66H58z" fill="#FFFFFF" stroke="#182C18" stroke-width="4"/><path d="M98 168l22 24 22-24" fill="none" stroke="#182C18" stroke-width="4" stroke-linejoin="round"/><path d="M114 188h12l6 44h-24z" fill="#2F5D3A" stroke="#182C18" stroke-width="3.5"/>';
+  if (c.outfit === "cape") {
+    outfitSvg = `
+      <g>
+        <path d="M84 126 Q120 137 156 126 Q173 148 168 178 Q144 164 120 170 Q96 164 72 178 Q67 148 84 126 Z" fill="url(#${uid}_cape)" stroke="${ol}" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M88 134 Q102 152 84 170 M152 134 Q138 152 156 170 M120 138 L120 168" fill="none" stroke="#1E4620" stroke-width="1.4" opacity="0.45" stroke-linecap="round"/>
+        <path d="M106 130 Q120 139 134 130" fill="none" stroke="#FDE68A" stroke-width="3.2" stroke-linecap="round"/>
+        <circle cx="120" cy="136" r="6.5" fill="#FFF7ED" stroke="${ol}" stroke-width="1.5"/>
+        <circle cx="120" cy="136" r="2.7" fill="#F59E0B"/>
+      </g>`;
+  } else if (c.outfit === "collar") {
+    outfitSvg = `
+      <g>
+        <path d="M86 128 Q120 140 154 128 Q160 156 154 179 Q120 185 86 179 Q80 156 86 128 Z" fill="#FFFFFF" stroke="${ol}" stroke-width="2.1"/>
+        <path d="M100 128 L120 144 L140 128" fill="none" stroke="${ol}" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M115 142 H125 L129 178 L120 183 L111 178 Z" fill="#2F5D3A" stroke="${ol}" stroke-width="1.8"/>
+      </g>`;
   } else if (c.outfit === "hoodie") {
-    outfitSvg = '<path d="M54 176q66-18 132 0v64H54z" fill="#3B6E4C" stroke="#182C18" stroke-width="4"/><path d="M92 168q28 20 56 0" fill="none" stroke="#182C18" stroke-width="4"/><line x1="104" y1="176" x2="104" y2="212" stroke="#F6C453" stroke-width="4" stroke-linecap="round"/><line x1="136" y1="176" x2="136" y2="212" stroke="#F6C453" stroke-width="4" stroke-linecap="round"/>';
+    outfitSvg = `
+      <g>
+        <path d="M82 126 Q120 138 158 126 Q166 156 156 181 Q120 187 84 181 Q74 156 82 126 Z" fill="#3B6E4C" stroke="${ol}" stroke-width="2.2"/>
+        <path d="M96 126 Q120 142 144 126" fill="none" stroke="#22452D" stroke-width="3" stroke-linecap="round"/>
+        <line x1="111" y1="136" x2="110" y2="162" stroke="#F6C453" stroke-width="2.6" stroke-linecap="round"/>
+        <line x1="129" y1="136" x2="130" y2="162" stroke="#F6C453" stroke-width="2.6" stroke-linecap="round"/>
+      </g>`;
   } else if (c.outfit === "overalls") {
-    outfitSvg = `<path d="M56 178q64-16 128 0v62H56z" fill="#F8FAFC" stroke="#182C18" stroke-width="4"/><rect x="74" y="176" width="92" height="64" rx="10" fill="#3B82F6" stroke="#182C18" stroke-width="4"/><circle cx="88" cy="190" r="4" fill="#F6C453" stroke="#182C18" stroke-width="2"/><circle cx="152" cy="190" r="4" fill="#F6C453" stroke="#182C18" stroke-width="2"/><rect x="102" y="198" width="36" height="22" rx="6" fill="#2563EB" stroke="#182C18" stroke-width="3"/>`;
+    outfitSvg = `
+      <g>
+        <path d="M86 129 Q120 139 154 129 Q160 154 154 179 Q120 184 86 179 Q80 154 86 129 Z" fill="#F8FAFC" stroke="${ol}" stroke-width="2"/>
+        <path d="M95 130 L103 130 L103 146 L137 146 L137 130 L145 130 L147 180 Q120 186 93 180 Z" fill="#2563EB" stroke="${ol}" stroke-width="2"/>
+        <rect x="108" y="153" width="24" height="16" rx="4" fill="#1D4ED8" stroke="${ol}" stroke-width="1.4"/>
+        <circle cx="101" cy="147" r="2.6" fill="#FBBF24" stroke="${ol}" stroke-width="1"/>
+        <circle cx="139" cy="147" r="2.6" fill="#FBBF24" stroke="${ol}" stroke-width="1"/>
+      </g>`;
   } else if (c.outfit === "scarf") {
-    outfitSvg = '<path d="M68 170q52-14 104 0q10 34 6 70H62q-4-36 6-70z" fill="#FFFDF7" stroke="#182C18" stroke-width="4"/><path d="M72 166q48 22 96 0q8 14-4 24q-44 18-88 0q-12-10-4-24z" fill="#F59E0B" stroke="#182C18" stroke-width="4"/><rect x="134" y="182" width="20" height="44" rx="8" fill="#F59E0B" stroke="#182C18" stroke-width="3.5"/>';
-  } else if (c.outfit === "boba") {
-    outfitSvg = '<g transform="translate(158,154)"><rect x="4" y="16" width="34" height="48" rx="8" fill="#FDE68A" stroke="#182C18" stroke-width="3.5"/><path d="M2 16h38l-3-8H5z" fill="#FFFFFF" stroke="#182C18" stroke-width="3.5"/><line x1="25" y1="0" x2="21" y2="34" stroke="#2F5D3A" stroke-width="4.5" stroke-linecap="round"/><circle cx="14" cy="54" r="3.5" fill="#451A03"/><circle cx="24" cy="56" r="3.5" fill="#451A03"/><circle cx="30" cy="48" r="3.5" fill="#451A03"/></g>';
+    outfitSvg = `
+      <g>
+        <path d="M84 124 Q120 138 156 124 Q161 136 149 144 Q120 154 91 144 Q79 136 84 124 Z" fill="#F59E0B" stroke="${ol}" stroke-width="2"/>
+        <rect x="131" y="138" width="15" height="33" rx="6" fill="#F59E0B" stroke="${ol}" stroke-width="2"/>
+        <line x1="134" y1="147" x2="143" y2="147" stroke="#FEF3C7" stroke-width="2" stroke-linecap="round"/>
+        <line x1="134" y1="158" x2="143" y2="158" stroke="#FEF3C7" stroke-width="2" stroke-linecap="round"/>
+      </g>`;
+  } else if (c.outfit === "bag") {
+    outfitSvg = `
+      <g>
+        <path d="M90 126 Q120 155 153 166" fill="none" stroke="#92400E" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M90 126 Q120 155 153 166" fill="none" stroke="#D97706" stroke-width="3.5" stroke-linecap="round"/>
+        <rect x="142" y="158" width="26" height="22" rx="5" fill="#B45309" stroke="${ol}" stroke-width="2"/>
+        <path d="M142 164 Q155 170 168 164" fill="none" stroke="#FDE68A" stroke-width="2"/>
+      </g>`;
   }
+
+  const forelimbsSvg = c.outfit === "boba"
+    ? `<g>
+        <path d="M90 134 Q82 160 92 184 Q101 186 106 182 Q101 158 103 136 Z" fill="${sp.bodyMid}" stroke="${ol}" stroke-width="2.1" stroke-linejoin="round"/>
+        <circle cx="91" cy="186" r="4" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+        <circle cx="98" cy="189" r="4.2" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+        <circle cx="105" cy="186" r="3.8" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+        <g transform="translate(154,132)">
+          <rect x="0" y="12" width="26" height="36" rx="6" fill="#FDE68A" stroke="${ol}" stroke-width="2"/>
+          <path d="M-2 12 H28 L25 6 H1 Z" fill="#FFFFFF" stroke="${ol}" stroke-width="1.8"/>
+          <line x1="17" y1="-2" x2="14" y2="26" stroke="#2F5D3A" stroke-width="3.2" stroke-linecap="round"/>
+          <circle cx="8" cy="40" r="2.6" fill="#451A03"/><circle cx="15" cy="42" r="2.6" fill="#451A03"/><circle cx="20" cy="36" r="2.5" fill="#451A03"/>
+        </g>
+        <path d="M147 136 Q155 152 158 162 Q151 168 143 160 Q141 146 138 136 Z" fill="${sp.bodyMid}" stroke="${ol}" stroke-width="2.1" stroke-linejoin="round"/>
+      </g>`
+    : `<g>
+        <path d="M90 134 Q82 160 92 184 Q101 187 107 182 Q101 158 103 136 Z" fill="${sp.bodyMid}" stroke="${ol}" stroke-width="2.1" stroke-linejoin="round"/>
+        <circle cx="90" cy="186" r="4" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+        <circle cx="98" cy="189" r="4.3" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+        <circle cx="105" cy="186" r="3.8" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+        <path d="M150 134 Q158 160 148 184 Q139 187 133 182 Q139 158 137 136 Z" fill="${sp.bodyMid}" stroke="${ol}" stroke-width="2.1" stroke-linejoin="round"/>
+        <circle cx="135" cy="186" r="3.8" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+        <circle cx="142" cy="189" r="4.3" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+        <circle cx="150" cy="186" r="4" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.5"/>
+      </g>`;
+
+  const renderGlossyEye = (cx, cy) => `
+    <circle cx="${cx}" cy="${cy}" r="14.5" fill="${sp.iris}" stroke="${ol}" stroke-width="2"/>
+    <circle cx="${cx}" cy="${cy}" r="11" fill="#131F15"/>
+    <circle cx="${cx - 4}" cy="${cy - 4.5}" r="4.4" fill="#FFFFFF"/>
+    <circle cx="${cx + 4.2}" cy="${cy + 4}" r="1.9" fill="#FFFFFF" opacity="0.9"/>
+    <path d="M${cx - 9} ${cy + 9} Q${cx} ${cy + 13.5} ${cx + 9} ${cy + 9}" fill="none" stroke="#FDE68A" stroke-width="1.2" opacity="0.45"/>`;
 
   let eyesSvg = "";
   if (c.eyes === "wink") {
-    eyesSvg = `
-      <ellipse cx="86" cy="108" rx="13" ry="15" fill="#182C18"/>
-      <circle cx="82" cy="102" r="5" fill="#FFFFFF"/><circle cx="90" cy="113" r="2.2" fill="#FFFFFF"/>
-      <path d="M140 110q14-15 28 0" fill="none" stroke="#182C18" stroke-width="5.5" stroke-linecap="round"/>`;
+    eyesSvg = `${renderGlossyEye(87, 77)}
+      <path d="M141 79 Q153 67 165 79" fill="none" stroke="${ol}" stroke-width="4.2" stroke-linecap="round"/>`;
   } else if (c.eyes === "star") {
     eyesSvg = `
-      <ellipse cx="86" cy="108" rx="14" ry="16" fill="#182C18"/><path d="M86 96l3 7 8 1-6 5 2 8-7-4-7 4 2-8-6-5 8-1z" fill="#F6C453"/>
-      <ellipse cx="154" cy="108" rx="14" ry="16" fill="#182C18"/><path d="M154 96l3 7 8 1-6 5 2 8-7-4-7 4 2-8-6-5 8-1z" fill="#F6C453"/>`;
+      <circle cx="87" cy="77" r="14.5" fill="${sp.iris}" stroke="${ol}" stroke-width="2"/>
+      <circle cx="87" cy="77" r="11.5" fill="#131F15"/>
+      <path d="M87 67l2.6 5.5 6 .8-4.4 4.2 1.1 6-5.3-2.9-5.3 2.9 1.1-6-4.4-4.2 6-.8z" fill="#FDE047"/>
+      <circle cx="153" cy="77" r="14.5" fill="${sp.iris}" stroke="${ol}" stroke-width="2"/>
+      <circle cx="153" cy="77" r="11.5" fill="#131F15"/>
+      <path d="M153 67l2.6 5.5 6 .8-4.4 4.2 1.1 6-5.3-2.9-5.3 2.9 1.1-6-4.4-4.2 6-.8z" fill="#FDE047"/>`;
   } else if (c.eyes === "glasses") {
-    eyesSvg = `
-      <ellipse cx="86" cy="109" rx="11" ry="13" fill="#182C18"/><circle cx="82" cy="104" r="4" fill="#FFFFFF"/>
-      <ellipse cx="154" cy="109" rx="11" ry="13" fill="#182C18"/><circle cx="150" cy="104" r="4" fill="#FFFFFF"/>
-      <circle cx="86" cy="110" r="21" fill="rgba(255,255,255,0.2)" stroke="#182C18" stroke-width="4.5"/>
-      <circle cx="154" cy="110" r="21" fill="rgba(255,255,255,0.2)" stroke="#182C18" stroke-width="4.5"/>
-      <path d="M107 110q13-6 26 0" fill="none" stroke="#182C18" stroke-width="4.5"/>`;
+    eyesSvg = `${renderGlossyEye(87, 77)}${renderGlossyEye(153, 77)}
+      <circle cx="87" cy="77" r="18.5" fill="#FFFFFF" fill-opacity="0.16" stroke="#1E293B" stroke-width="3.2"/>
+      <circle cx="153" cy="77" r="18.5" fill="#FFFFFF" fill-opacity="0.16" stroke="#1E293B" stroke-width="3.2"/>
+      <path d="M105.5 76 Q120 71 134.5 76" fill="none" stroke="#1E293B" stroke-width="3.2"/>`;
   } else if (c.eyes === "spark") {
-    eyesSvg = `
-      <ellipse cx="86" cy="110" rx="12" ry="14" fill="#182C18"/><circle cx="83" cy="104" r="4.8" fill="#FFFFFF"/>
-      <ellipse cx="154" cy="110" rx="12" ry="14" fill="#182C18"/><circle cx="151" cy="104" r="4.8" fill="#FFFFFF"/>
-      <path d="M72 90l22 7" stroke="#182C18" stroke-width="4.5" stroke-linecap="round"/>
-      <path d="M168 90l-22 7" stroke="#182C18" stroke-width="4.5" stroke-linecap="round"/>`;
+    eyesSvg = `${renderGlossyEye(87, 78)}${renderGlossyEye(153, 78)}
+      <path d="M72 62 L98 69" stroke="${ol}" stroke-width="3.6" stroke-linecap="round"/>
+      <path d="M168 62 L142 69" stroke="${ol}" stroke-width="3.6" stroke-linecap="round"/>`;
   } else if (c.eyes === "chill") {
     eyesSvg = `
-      <path d="M72 110q14 10 28 0" fill="none" stroke="#182C18" stroke-width="5" stroke-linecap="round"/>
-      <path d="M140 110q14 10 28 0" fill="none" stroke="#182C18" stroke-width="5" stroke-linecap="round"/>`;
+      <path d="M74 78 Q87 87 100 78" fill="none" stroke="${ol}" stroke-width="4" stroke-linecap="round"/>
+      <path d="M140 78 Q153 87 166 78" fill="none" stroke="${ol}" stroke-width="4" stroke-linecap="round"/>`;
   } else {
-    eyesSvg = `
-      <ellipse cx="86" cy="108" rx="13" ry="15" fill="#182C18"/><circle cx="81" cy="102" r="5" fill="#FFFFFF"/><circle cx="91" cy="113" r="2.2" fill="#FFFFFF"/>
-      <ellipse cx="154" cy="108" rx="13" ry="15" fill="#182C18"/><circle cx="149" cy="102" r="5" fill="#FFFFFF"/><circle cx="159" cy="113" r="2.2" fill="#FFFFFF"/>`;
+    eyesSvg = `${renderGlossyEye(87, 77)}${renderGlossyEye(153, 77)}`;
   }
 
   let cheeksSvg = "";
   if (c.cheeks === "blush") {
-    cheeksSvg = '<ellipse cx="64" cy="130" rx="12" ry="7" fill="#FF7B9C" opacity="0.6"/><ellipse cx="176" cy="130" rx="12" ry="7" fill="#FF7B9C" opacity="0.6"/>';
+    cheeksSvg = `<ellipse cx="75" cy="107" rx="11" ry="6.2" fill="#FB7185" opacity="0.58"/><ellipse cx="165" cy="107" rx="11" ry="6.2" fill="#FB7185" opacity="0.58"/>`;
   } else if (c.cheeks === "freckles") {
-    cheeksSvg = '<g fill="#8B5E3C" opacity="0.65"><circle cx="62" cy="128" r="2"/><circle cx="70" cy="132" r="2"/><circle cx="66" cy="124" r="1.8"/><circle cx="178" cy="128" r="2"/><circle cx="170" cy="132" r="2"/><circle cx="174" cy="124" r="1.8"/></g>';
+    cheeksSvg = `<g fill="#7C4A27" opacity="0.68"><circle cx="72" cy="105" r="1.7"/><circle cx="79" cy="109" r="1.7"/><circle cx="76" cy="102" r="1.5"/><circle cx="168" cy="105" r="1.7"/><circle cx="161" cy="109" r="1.7"/><circle cx="164" cy="102" r="1.5"/></g>`;
   } else if (c.cheeks === "star") {
-    cheeksSvg = '<path d="M64 121l2.5 5 5.5.8-4 3.8 1 5.4-5-2.6-5 2.6 1-5.4-4-3.8 5.5-.8z" fill="#F6C453" stroke="#182C18" stroke-width="1.5"/><ellipse cx="176" cy="130" rx="11" ry="6.5" fill="#FF7B9C" opacity="0.55"/>';
+    cheeksSvg = `<path d="M74 99l2.1 4.2 4.7.7-3.4 3.3.8 4.6-4.2-2.2-4.2 2.2.8-4.6-3.4-3.3 4.7-.7z" fill="#FACC15" stroke="${ol}" stroke-width="1.2"/><ellipse cx="165" cy="107" rx="10" ry="5.8" fill="#FB7185" opacity="0.55"/>`;
   }
 
   let hatSvg = "";
-  if (c.hat === "leaf") {
-    hatSvg = '<path d="M120 74q-2-22 20-32q6 22-20 32z" fill="#8CD843" stroke="#182C18" stroke-width="4" stroke-linejoin="round"/><path d="M120 74q8-12 16-24" stroke="#2F5D3A" stroke-width="2.5" fill="none"/>';
+  if (c.hat === "crown") {
+    hatSvg = `<g>
+      <path d="M97 58 L102 36 L113 48 L120 31 L127 48 L138 36 L143 58 Z" fill="url(#${uid}_gold)" stroke="${ol}" stroke-width="2.1" stroke-linejoin="round"/>
+      <circle cx="120" cy="49" r="3" fill="#EF4444" stroke="${ol}" stroke-width="1"/>
+      <circle cx="102" cy="35" r="2.2" fill="#FEF08A"/><circle cx="120" cy="30" r="2.5" fill="#FEF08A"/><circle cx="138" cy="35" r="2.2" fill="#FEF08A"/>
+    </g>`;
+  } else if (c.hat === "leaf") {
+    hatSvg = `<path d="M120 59 Q118 39 140 31 Q145 50 120 59 Z" fill="#8CD843" stroke="${ol}" stroke-width="2.2" stroke-linejoin="round"/><path d="M120 58 Q128 47 137 37" stroke="#2F5D3A" stroke-width="1.8" fill="none" stroke-linecap="round"/>`;
+  } else if (c.hat === "lotus") {
+    hatSvg = `<g>
+      <path d="M98 58 Q106 38 120 54 Q134 38 142 58 Z" fill="#F472B6" stroke="${ol}" stroke-width="1.8"/>
+      <path d="M107 58 Q120 33 133 58 Z" fill="#FBCFE8" stroke="${ol}" stroke-width="1.8"/>
+      <ellipse cx="120" cy="58" rx="20" ry="4.5" fill="#4ADE80" stroke="${ol}" stroke-width="1.5"/>
+    </g>`;
   } else if (c.hat === "cap") {
-    hatSvg = '<polygon points="120,28 176,48 120,68 64,48" fill="#1F2937" stroke="#111827" stroke-width="4" stroke-linejoin="round"/><path d="M84 56v18q36 14 72 0V56" fill="#374151" stroke="#111827" stroke-width="3.5"/><line x1="168" y1="51" x2="174" y2="82" stroke="#F6C453" stroke-width="4" stroke-linecap="round"/><circle cx="174" cy="84" r="5" fill="#F6C453"/>';
+    hatSvg = `<g><polygon points="120,23 162,38 120,53 78,38" fill="#1E293B" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/><path d="M94 45 v12 q26 10 52 0 v-12" fill="#334155" stroke="#0F172A" stroke-width="2"/><line x1="154" y1="40" x2="160" y2="64" stroke="#FACC15" stroke-width="2.8" stroke-linecap="round"/><circle cx="160" cy="66" r="3.6" fill="#FACC15"/></g>`;
   } else if (c.hat === "hat") {
-    hatSvg = '<ellipse cx="120" cy="68" rx="68" ry="16" fill="#F6C453" stroke="#182C18" stroke-width="4"/><path d="M84 66q4-34 36-34q32 0 36 34z" fill="#FDE68A" stroke="#182C18" stroke-width="4"/><path d="M85 60q35 9 70 0" stroke="#E0533D" stroke-width="6" fill="none"/>';
-  } else if (c.hat === "crown") {
-    hatSvg = '<path d="M82 68l8-28 20 16 10-24 10 24 20-16 8 28z" fill="#F6C453" stroke="#182C18" stroke-width="4" stroke-linejoin="round"/><circle cx="120" cy="56" r="4" fill="#E0533D"/>';
+    hatSvg = `<g><ellipse cx="120" cy="54" rx="54" ry="12" fill="#FBBF24" stroke="${ol}" stroke-width="2.2"/><path d="M92 52 q4-25 28-25 q24 0 28 25 z" fill="#FDE68A" stroke="${ol}" stroke-width="2.2"/><path d="M93 48 q27 7 54 0" stroke="#EF4444" stroke-width="4.5" fill="none"/></g>`;
   } else if (c.hat === "headphones") {
-    hatSvg = '<path d="M50 112q0-68 70-68q70 0 70 68" fill="none" stroke="#1F2937" stroke-width="10" stroke-linecap="round"/><rect x="36" y="96" width="22" height="40" rx="11" fill="#F6C453" stroke="#182C18" stroke-width="4"/><rect x="182" y="96" width="22" height="40" rx="11" fill="#F6C453" stroke="#182C18" stroke-width="4"/>';
+    hatSvg = `<g><path d="M58 92 Q58 34 120 34 Q182 34 182 92" fill="none" stroke="#1F2937" stroke-width="7.5" stroke-linecap="round"/><rect x="46" y="79" width="17" height="30" rx="8.5" fill="#FBBF24" stroke="${ol}" stroke-width="2.2"/><rect x="177" y="79" width="17" height="30" rx="8.5" fill="#FBBF24" stroke="${ol}" stroke-width="2.2"/></g>`;
   } else if (c.hat === "beret") {
-    hatSvg = '<path d="M74 68q-8-26 42-32q54-4 58 24q-48 16-100 8z" fill="#FCA5A5" stroke="#182C18" stroke-width="4"/><line x1="122" y1="32" x2="124" y2="24" stroke="#182C18" stroke-width="4" stroke-linecap="round"/>';
+    hatSvg = `<g><path d="M84 56 Q78 34 118 30 Q158 26 160 49 Q124 62 84 56 Z" fill="#FB7185" stroke="${ol}" stroke-width="2.2"/><line x1="120" y1="30" x2="122" y2="23" stroke="${ol}" stroke-width="2.8" stroke-linecap="round"/></g>`;
   } else if (c.hat === "bow") {
-    hatSvg = '<path d="M148 56l-24-12v24zm0 0l24-12v24z" fill="#FB7185" stroke="#182C18" stroke-width="3.5" stroke-linejoin="round"/><circle cx="148" cy="56" r="7" fill="#F43F5E" stroke="#182C18" stroke-width="3"/>';
+    hatSvg = `<g><path d="M148 48 L130 39 V57 Z M148 48 L166 39 V57 Z" fill="#FB7185" stroke="${ol}" stroke-width="2" stroke-linejoin="round"/><circle cx="148" cy="48" r="5" fill="#E11D48" stroke="${ol}" stroke-width="1.8"/></g>`;
   }
 
-  const gid = `avbg_${c.bg}_${c.skin}`;
+  const legFill = showBlueJeans ? sp.flank : sp.bodyMid;
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
     <defs>
-      <linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="1">
+      <linearGradient id="${uid}_bg" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="${bg1}"/>
         <stop offset="100%" stop-color="${bg2}"/>
       </linearGradient>
+      <radialGradient id="${uid}_head" cx="46%" cy="34%" r="68%">
+        <stop offset="0%" stop-color="${sp.bodyTop}"/>
+        <stop offset="58%" stop-color="${sp.bodyMid}"/>
+        <stop offset="100%" stop-color="${sp.bodyShadow}"/>
+      </radialGradient>
+      <radialGradient id="${uid}_belly" cx="50%" cy="38%" r="62%">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+        <stop offset="45%" stop-color="${sp.belly}"/>
+        <stop offset="100%" stop-color="${sp.bodyMid}"/>
+      </radialGradient>
+      <radialGradient id="${uid}_pad" cx="48%" cy="42%" r="65%">
+        <stop offset="0%" stop-color="#9BE35B"/>
+        <stop offset="68%" stop-color="#58A836"/>
+        <stop offset="100%" stop-color="#2E6B22"/>
+      </radialGradient>
+      <radialGradient id="${uid}_dew" cx="32%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+        <stop offset="55%" stop-color="#D9F99D" stop-opacity="0.45"/>
+        <stop offset="100%" stop-color="#3F8F29" stop-opacity="0.72"/>
+      </radialGradient>
+      <linearGradient id="${uid}_cape" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#6ECB4E"/>
+        <stop offset="65%" stop-color="#3E9134"/>
+        <stop offset="100%" stop-color="#256224"/>
+      </linearGradient>
+      <linearGradient id="${uid}_gold" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#FEF08A"/>
+        <stop offset="55%" stop-color="#F59E0B"/>
+        <stop offset="100%" stop-color="#B45309"/>
+      </linearGradient>
     </defs>
-    <rect width="240" height="240" fill="url(#${gid})"/>
-    ${sparkles}
-    <path d="M62 240q-4-56 18-76h80q22 20 18 76z" fill="${sMain}" stroke="#182C18" stroke-width="4.5"/>
-    <ellipse cx="120" cy="204" rx="34" ry="32" fill="${sBelly}"/>
-    <circle cx="84" cy="90" r="24" fill="${sMain}" stroke="#182C18" stroke-width="4.5"/>
-    <circle cx="156" cy="90" r="24" fill="${sMain}" stroke="#182C18" stroke-width="4.5"/>
-    <ellipse cx="120" cy="128" rx="68" ry="52" fill="${sMain}" stroke="#182C18" stroke-width="4.5"/>
-    <ellipse cx="120" cy="144" rx="44" ry="26" fill="${sBelly}" opacity="0.65"/>
-    ${eyesSvg}
-    ${cheeksSvg}
-    <path d="M104 134q8 10 16 0q8 10 16 0" fill="none" stroke="#182C18" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-    ${outfitSvg}
-    ${hatSvg}
+    <rect width="240" height="240" fill="url(#${uid}_bg)"/>
+    ${ambientSvg}
+    ${pondSideSvg}
+    ${lilyPadSvg}
+
+    <g>
+      <path d="M88 142 C66 144 62 172 78 184 C88 190 96 183 96 172 Z" fill="${legFill}" stroke="${ol}" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M152 142 C174 144 178 172 162 184 C152 190 144 183 144 172 Z" fill="${legFill}" stroke="${ol}" stroke-width="2.2" stroke-linejoin="round"/>
+      <circle cx="71" cy="186" r="3.4" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.4"/>
+      <circle cx="79" cy="189" r="3.6" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.4"/>
+      <circle cx="169" cy="186" r="3.4" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.4"/>
+      <circle cx="161" cy="189" r="3.6" fill="${sp.toePad}" stroke="${ol}" stroke-width="1.4"/>
+
+      <path d="M82 128 C74 152 80 182 120 184 C160 182 166 152 158 128 Z" fill="url(#${uid}_head)" stroke="${ol}" stroke-width="2.3" stroke-linejoin="round"/>
+      <ellipse cx="120" cy="158" rx="28" ry="24" fill="url(#${uid}_belly)" opacity="0.96"/>
+
+      <path d="M62 104 C62 82 72 60 87 60 C98 60 105 66 108 70 Q120 67 132 70 C135 66 142 60 153 60 C168 60 178 82 178 104 C178 126 152 138 120 138 C88 138 62 126 62 104 Z" fill="url(#${uid}_head)" stroke="${ol}" stroke-width="2.4" stroke-linejoin="round"/>
+      <ellipse cx="120" cy="126" rx="34" ry="12" fill="${sp.belly}" opacity="0.62"/>
+      ${patternSvg}
+
+      <ellipse cx="120" cy="79" rx="18" ry="6" fill="#FFFFFF" opacity="0.16"/>
+      ${eyesSvg}
+      ${cheeksSvg}
+      <circle cx="111" cy="99" r="1.7" fill="${ol}" opacity="0.72"/>
+      <circle cx="129" cy="99" r="1.7" fill="${ol}" opacity="0.72"/>
+      <path d="M97 112 Q120 123 143 112" fill="none" stroke="${ol}" stroke-width="2.5" stroke-linecap="round"/>
+      ${outfitSvg}
+      ${forelimbsSvg}
+      ${hatSvg}
+    </g>
   </svg>`;
 }
 
@@ -5724,56 +6053,78 @@ function renderAvatarToPng(cfg) {
 function openAvatarStudio(ctx = "profile") {
   AVA_CTX = ctx;
   AVA_DRAFT = defaultAvatarCfg();
-  const renderSwatches = (key, list, isColor) =>
+  const curSp = FROG_SPECIES[AVA_DRAFT.species] || FROG_SPECIES.tree_frog;
+
+  const renderSwatches = (key, list, mode) =>
     list
       .map((item) => {
-        const id = item[0];
-        const label = item[1];
+        const [id, label, c1, c2] = item;
         const active = AVA_DRAFT[key] === id;
-        if (isColor) {
-          return `<button type="button" class="ava-swatch ${active ? "on" : ""}" data-k="${key}" data-v="${id}" onclick="selAvaOpt('${key}','${id}')" title="${esc(label)}"><i style="background:${item[2]}"></i><span>${esc(label)}</span></button>`;
+        if (mode === "species") {
+          return `<button type="button" class="ava-swatch ${active ? "on" : ""}" data-k="${key}" data-v="${id}" onclick="selAvaOpt('${key}','${id}')" title="${esc(label)}"><i style="background:linear-gradient(135deg,${c1} 55%,${c2 || c1} 55%)"></i><span>${esc(label)}</span></button>`;
+        }
+        if (mode === "bg") {
+          return `<button type="button" class="ava-swatch ${active ? "on" : ""}" data-k="${key}" data-v="${id}" onclick="selAvaOpt('${key}','${id}')" title="${esc(label)}"><i style="background:linear-gradient(135deg,${c1},${c2 || c1})"></i><span>${esc(label)}</span></button>`;
         }
         return `<button type="button" class="ava-pill ${active ? "on" : ""}" data-k="${key}" data-v="${id}" onclick="selAvaOpt('${key}','${id}')">${esc(label)}</button>`;
       })
       .join("");
 
   modal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <div class="ava-head">
       <div>
-        <h2 style="margin:0">🎨 Frog Avatar Studio</h2>
-        <span class="note">Design your own cute student avatar (or upload a real photo anytime).</span>
+        <h2 style="margin:0">🐸 Botanical Frog Avatar Studio</h2>
+        <span class="ava-sub">Inspired by real tree frogs &amp; dart frogs — 100% private student avatar</span>
       </div>
-      <button type="button" class="btn sm alt" onclick="randAvatarCfg()">🎲 Randomize</button>
+      <button type="button" class="ava-rand-btn" onclick="randAvatarCfg()">🎲 Randomize</button>
     </div>
     <div class="ava-studio">
       <div class="ava-stage">
-        <div id="ava-preview" class="ava-preview-box">${buildCustomAvatarSvg(AVA_DRAFT)}</div>
-        <p class="note" style="margin:8px 0 0;text-align:center">Shown on your Profile, Passport & Cute Resume PDF</p>
+        <div class="ava-portrait-card">
+          <div id="ava-preview" class="ava-preview-box">${buildCustomAvatarSvg(AVA_DRAFT)}</div>
+          <p class="ava-stage-note">Shown on your Profile, Passport &amp; Cute Resume PDF</p>
+          <p class="ava-species-bio" id="ava-species-bio">${esc(curSp.bio)}</p>
+        </div>
+        <div class="ava-pond-flourish" aria-hidden="true">
+          <svg viewBox="0 0 220 56" width="220" height="56">
+            <ellipse cx="64" cy="40" rx="44" ry="11" fill="#3B7D34" opacity="0.85"/>
+            <path d="M40 36q8-18 22-22q14 4 22 22z" fill="#F472B6" stroke="#173822" stroke-width="1.5"/>
+            <path d="M50 36q6-20 12-24q6 4 12 24z" fill="#FCE7F3" stroke="#173822" stroke-width="1.2"/>
+            <ellipse cx="144" cy="43" rx="26" ry="7" fill="#357230" opacity="0.78"/>
+            <circle cx="176" cy="24" r="3" fill="#FDE68A" opacity="0.8"/>
+            <circle cx="22" cy="18" r="2.2" fill="#FDE68A" opacity="0.75"/>
+          </svg>
+        </div>
       </div>
       <div class="ava-controls">
-        <label>Pond Background</label>
-        <div class="ava-grid">${renderSwatches("bg", AVATAR_OPTS.bg, true)}</div>
-        <label>Frog Hue</label>
-        <div class="ava-grid">${renderSwatches("skin", AVATAR_OPTS.skin, true)}</div>
-        <label>Expression</label>
-        <div class="ava-grid">${renderSwatches("eyes", AVATAR_OPTS.eyes, false)}</div>
-        <label>Headwear</label>
-        <div class="ava-grid">${renderSwatches("hat", AVATAR_OPTS.hat, false)}</div>
-        <label>Outfit & Prop</label>
-        <div class="ava-grid">${renderSwatches("outfit", AVATAR_OPTS.outfit, false)}</div>
-        <label>Cheeks</label>
-        <div class="ava-grid">${renderSwatches("cheeks", AVATAR_OPTS.cheeks, false)}</div>
+        <label><span class="ava-sec-leaf">🌱</span> Frog Species &amp; Morph</label>
+        <div class="ava-grid">${renderSwatches("species", AVATAR_OPTS.species, "species")}</div>
+        <label><span class="ava-sec-leaf">💧</span> Markings &amp; Pattern</label>
+        <div class="ava-grid">${renderSwatches("pattern", AVATAR_OPTS.pattern, "pill")}</div>
+        <label><span class="ava-sec-leaf">🌿</span> Pond Background</label>
+        <div class="ava-grid">${renderSwatches("bg", AVATAR_OPTS.bg, "bg")}</div>
+        <label><span class="ava-sec-leaf">👀</span> Expression</label>
+        <div class="ava-grid">${renderSwatches("eyes", AVATAR_OPTS.eyes, "pill")}</div>
+        <label><span class="ava-sec-leaf">👑</span> Headwear</label>
+        <div class="ava-grid">${renderSwatches("hat", AVATAR_OPTS.hat, "pill")}</div>
+        <label><span class="ava-sec-leaf">🎒</span> Outfit &amp; Prop</label>
+        <div class="ava-grid">${renderSwatches("outfit", AVATAR_OPTS.outfit, "pill")}</div>
+        <label><span class="ava-sec-leaf">🌸</span> Cheeks</label>
+        <div class="ava-grid">${renderSwatches("cheeks", AVATAR_OPTS.cheeks, "pill")}</div>
       </div>
     </div>
-    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;justify-content:flex-end">
-      <label class="btn alt" style="margin:0;cursor:pointer">
+    <div class="ava-footer">
+      <label class="ava-sec-btn" style="margin:0;cursor:pointer">
         📷 Upload Real Photo Instead
         <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'${esc(ctx)}')">
       </label>
-      <button type="button" class="btn alt" onclick="${ctx === "profile" ? "profile()" : ctx === "resume" ? "printPassport()" : "closeM()"}">Cancel</button>
-      <button type="button" class="btn sun" onclick="applyCustomAvatar('${esc(ctx)}')">✨ Save Frog Avatar</button>
-    </p>
+      <div class="ava-footer-actions">
+        <button type="button" class="ava-sec-btn" onclick="${ctx === "profile" ? "profile()" : ctx === "resume" ? "printPassport()" : "closeM()"}">Cancel</button>
+        <button type="button" class="btn sun" onclick="applyCustomAvatar('${esc(ctx)}')">🐸 Save Frog Avatar</button>
+      </div>
+    </div>
   `);
+  $("#mod")?.classList.add("ava-modal");
 }
 
 function selAvaOpt(key, val) {
@@ -5782,6 +6133,8 @@ function selAvaOpt(key, val) {
   document.querySelectorAll(`[data-k="${key}"]`).forEach((b) => {
     b.classList.toggle("on", b.dataset.v === val);
   });
+  const bio = $("#ava-species-bio");
+  if (bio) bio.textContent = (FROG_SPECIES[AVA_DRAFT.species] || FROG_SPECIES.tree_frog).bio;
   const box = $("#ava-preview");
   if (box) box.innerHTML = buildCustomAvatarSvg(AVA_DRAFT);
 }
@@ -5794,23 +6147,31 @@ function randAvatarCfg() {
       b.classList.toggle("on", b.dataset.v === AVA_DRAFT[key]);
     });
   }
+  const bio = $("#ava-species-bio");
+  if (bio) bio.textContent = (FROG_SPECIES[AVA_DRAFT.species] || FROG_SPECIES.tree_frog).bio;
   const box = $("#ava-preview");
   if (box) box.innerHTML = buildCustomAvatarSvg(AVA_DRAFT);
 }
 
 async function applyCustomAvatar(ctx = "profile") {
-  const cfg = AVA_DRAFT || defaultAvatarCfg();
-  const dataUrl = await renderAvatarToPng(cfg);
-  const cur = getPortfolio();
-  savePortfolio({ ...cur, avatar: dataUrl, avatarCustom: cfg });
-  toast("Custom Frog Avatar saved! 🐸✨");
-  if (ctx === "profile") profile();
-  else if (ctx === "resume") printPassport();
-  else {
-    closeM();
-    render();
+  const btn = document.querySelector(".ava-footer .btn.sun");
+  if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
+  try {
+    const cfg = AVA_DRAFT || defaultAvatarCfg();
+    const dataUrl = await renderAvatarToPng(cfg);
+    const cur = getPortfolio();
+    savePortfolio({ ...cur, avatar: dataUrl, avatarCustom: cfg });
+    toast("✔ Custom Frog Avatar saved!");
+    if (ctx === "profile") profile();
+    else if (ctx === "resume") printPassport();
+    else {
+      closeM();
+      render();
+    }
+    chrome();
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "🐸 Save Frog Avatar"; }
   }
-  chrome();
 }
 
 function shrinkAvatar(f) {
