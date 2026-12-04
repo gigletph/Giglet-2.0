@@ -91,12 +91,23 @@ const S = {
   anns: [],
   ann: null,
   safetyAlerts: [],
+  adminDbSyncNeeded: false,
   lang: ls("lang", "en"),
   saved: JSON.parse(ls("saved", "[]") || "[]"),
   recent: JSON.parse(ls("recent", "[]") || "[]"),
   band: ls("band", ""),
   verifyDismissed: false,
 };
+
+const ADMIN_EMAILS = new Set(["usegiglet.ph+admin@gmail.com", "admin@giglet.site"]);
+const isAdminEmail = (u = S.user) => ADMIN_EMAILS.has(String(u?.email || "").trim().toLowerCase());
+const ADM_SQL_SYNC = `insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)
+select id, 'admin', 'Giglet Admin', true, 'admin', 'none', null
+from auth.users
+where lower(email) in ('usegiglet.ph+admin@gmail.com', 'admin@giglet.site')
+on conflict (id) do update
+  set role = 'admin', verified = true, verify_level = 'admin', consent_status = 'none', birthdate = null,
+      full_name = case when lower(coalesce(trim(public.profiles.full_name), '')) in ('', 'usegiglet.ph+admin', 'admin', 'gigler') then 'Giglet Admin' else public.profiles.full_name end;`;
 
 let F = {};
 let MS = "";
@@ -105,6 +116,9 @@ let USER_GEO = null;
 let SHOW_EMPTY_PINS = true;
 let SHOW_PAST_PREVIEW = false;
 let TB = { s: "o", e: "o", a: "q" };
+let ADM_F = { eStatus: "all", eQuery: "", cStatus: "all", cQuery: "", gStatus: "all", gQuery: "", sStatus: "all", sQuery: "" };
+let EMP_APP_F = "all";
+let PREFILL_EMAIL = "";
 let MODE = "s";
 let LM = null;
 let MAP_TILE_GRP = null;
@@ -352,9 +366,19 @@ const live = () =>
     .filter((g) => g.st === "open" && !S.emp[g.eid]?.suspended && g.d >= tdy())
     .sort((a, b) => (b.f ? 1 : 0) - (a.f ? 1 : 0));
 
-const role = () => S.p?.role || S.user?.user_metadata?.role || null;
+const role = () => {
+  if (S.p?.role === "admin" || isAdminEmail(S.user)) return "admin";
+  return S.p?.role || S.user?.user_metadata?.role || null;
+};
 const dash = () => role() || "login";
-const myName = () => S.p?.business_name || S.p?.full_name || S.user?.user_metadata?.business_name || S.user?.user_metadata?.full_name || "Gigler";
+const myName = () => {
+  if (role() === "admin") {
+    const nm = String(S.p?.full_name || "").trim();
+    if (!nm || /^(usegiglet\.ph\+admin|admin|gigler)$/i.test(nm)) return "Giglet Admin";
+    return nm;
+  }
+  return S.p?.business_name || S.p?.full_name || S.user?.user_metadata?.business_name || S.user?.user_metadata?.full_name || "Gigler";
+};
 const mine = () => S.apps.filter((a) => a.student_id === S.user?.id);
 const dn = () => mine().filter((a) => a.status === "Completed");
 const pst = (a) => a.pay_status || "unpaid";
@@ -380,7 +404,7 @@ const safeUrl = (u) => {
 const needsSetup = () => {
   if (!S.user || !S.p) return false;
   const r = role();
-  if (r === "admin") return false;
+  if (r === "admin" || isAdminEmail(S.user)) return false;
   if (!S.p.municipality) return true;
   if (r === "student" && !S.p.birthdate) return true;
   return false;
@@ -482,7 +506,7 @@ async function loadExtra() {
         if (sa.data) S.safetyAlerts = sa.data;
       } catch {}
     }
-    if (role() === "admin" && S.user) {
+    if (role() === "admin" && S.user && !S.adminDbSyncNeeded) {
       const [a, b, c, d] = await Promise.all([
         sb.from("consent_requests").select("*").order("id", { ascending: false }),
         sb.from("feedback").select("*").order("id", { ascending: false }).limit(60),
@@ -541,10 +565,13 @@ async function load() {
 
     if (!S.user) {
       S.p = null;
+      S.adminDbSyncNeeded = false;
       S.apps = [];
       S.msgs = [];
       S.notes = [];
       S.stu = {};
+      S.profs = [];
+      S.reps = [];
       return;
     }
 
@@ -556,7 +583,8 @@ async function load() {
       sb.from("student_public").select("*"),
     ]);
     S.p = pr.data;
-    if (!S.p) {
+    const shouldPromoteAdmin = isAdminEmail(S.user) && S.p?.role !== "admin";
+    if (!S.p || shouldPromoteAdmin) {
       try {
         await sb.rpc("ensure_profile");
         const pr2 = await sb.from("profiles").select("*").eq("id", S.user.id).maybeSingle();
@@ -565,17 +593,20 @@ async function load() {
     }
     if (!S.p) {
       const md = S.user.user_metadata || {};
+      const adm = isAdminEmail(S.user);
       S.p = {
         id: S.user.id,
-        role: md.role || "student",
-        full_name: md.full_name || md.name || (S.user.email || "Gigler").split("@")[0],
-        business_name: md.business_name || null,
-        birthdate: md.birthdate || null,
+        role: adm ? "admin" : (md.role || "student"),
+        full_name: adm ? "Giglet Admin" : (md.full_name || md.name || (S.user.email || "Gigler").split("@")[0]),
+        business_name: adm ? null : (md.business_name || null),
+        birthdate: adm ? null : (md.birthdate || null),
         municipality: md.municipality || null,
         consent_status: "none",
+        verified: adm,
         skills: [],
       };
     }
+    S.adminDbSyncNeeded = isAdminEmail(S.user) && S.p?.role !== "admin";
     S.apps = ap.data || [];
     S.msgs = ms.data || [];
     S.notes = nt.data || [];
@@ -584,13 +615,16 @@ async function load() {
 
     hydrateCloudBackup();
 
-    if (S.p?.role === "admin") {
+    if (role() === "admin" && !S.adminDbSyncNeeded) {
       const [a, b] = await Promise.all([
         sb.from("profiles").select("*"),
         sb.from("reports").select("*").order("id", { ascending: false }),
       ]);
       S.profs = a.data || [];
       S.reps = b.data || [];
+    } else if (role() === "admin") {
+      S.profs = S.p ? [S.p] : [];
+      S.reps = [];
     }
     await loadExtra();
   } catch (e) {
@@ -837,12 +871,13 @@ function menu() {
   const tx = T();
 
   const menuAva = u && userRole === "student" ? safeAvatarUrl(getPortfolio().avatar) : "";
+  const roleBadgeLabel = userRole === "student" ? "Gigler (Student)" : userRole === "employer" ? "Verified Employer Hub" : userRole === "admin" ? "🛡️ Platform Admin" : "Member";
   modal(`
     <div style="display:flex;gap:12px;align-items:center;margin-bottom:6px">
-      <div class="av">${menuAva ? `<img src="${esc(menuAva)}" alt="${esc(myName())}">` : u ? esc((myName() || "?")[0].toUpperCase()) : ic("leaf")}</div>
+      <div class="av">${menuAva ? `<img src="${esc(menuAva)}" alt="${esc(myName())}">` : userRole === "admin" ? "🛡️" : u ? esc((myName() || "?")[0].toUpperCase()) : ic("leaf")}</div>
       <div>
         <h3 style="margin:0">${u ? esc(myName()) : "Welcome to Giglet"}</h3>
-        ${u ? `<span class="chip v">${userRole === "student" ? "Gigler (Student)" : esc(userRole || "Member")}</span>` : `<span class="note">${esc(tx.brand.tagline)}</span>`}
+        ${u ? `<span class="chip ${userRole === "admin" ? "sun" : "v"}">${esc(roleBadgeLabel)}</span>` : `<span class="note">${esc(tx.brand.tagline)}</span>`}
       </div>
       <button class="btn sm alt" style="margin-left:auto" onclick="closeM()" aria-label="Close menu">${ic("x")}</button>
     </div>
@@ -1296,10 +1331,11 @@ const views = {
       </div>
       <h2 style="margin-top:22px">Safety and the law</h2>
       <div class="card">
+        <p class="note" style="margin:0 0 8px">Tap any Republic Act below to read how Giglet enforces it and open the official government reference:</p>
         <ul>
-          <li><b>RA 10173 (Data Privacy Act):</b> minimal collection, private guardian records, and deletion on request.</li>
-          <li><b>RA 9231 (Child Labor Protections):</b> under 15 cannot work; ages 15–17 are restricted to light, daytime, non-hazardous work (max 8 hours/day).</li>
-          <li><b>RA 11930 (Anti-OSAEC):</b> in-app chat, hidden personal contact details, and one-tap reporting.</li>
+          <li><b>${lawLink("10173", "RA 10173 (Data Privacy Act of 2012)")}:</b> minimal collection, private guardian records, and deletion on request.</li>
+          <li><b>${lawLink("9231", "RA 9231 (Child Labor Protections)")}:</b> under 15 cannot work; ages 15–17 are restricted to light, daytime, non-hazardous work (max 8 hours/day).</li>
+          <li><b>${lawLink("11930", "RA 11930 (Anti-OSAEC &amp; Anti-CSAEM)")}:</b> in-app chat, hidden personal contact details, and one-tap reporting.</li>
         </ul>
       </div>
       <h2 style="margin-top:22px">How Giglet earns & Labor compliance</h2>
@@ -1400,6 +1436,10 @@ const views = {
   },
 
   student() {
+    if (role() === "admin") {
+      setTimeout(() => { if (route() === "student" && role() === "admin") history.replaceState(null, "", "#admin"); }, 0);
+      return views.admin();
+    }
     if (role() !== "student") return nl("Gigler");
     const t = TB.s;
     const ms = mine();
@@ -1757,7 +1797,7 @@ const views = {
           </form>
         </div>
         <div class="card" style="margin-top:16px">
-          <h3>🔗 Share & Privacy Controls (RA 10173 Data Privacy)</h3>
+          <h3>🔗 Share & Privacy Controls (${lawLink("10173", "RA 10173 Data Privacy")})</h3>
           <p class="note">Share a public link on your CV. Toggle what appears alongside your verified gig stamps.</p>
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${S.p?.share_passport ? "checked" : ""} onchange="act(sb.from('profiles').update({share_passport:this.checked}).eq('id','${S.user.id}'))"> Public link on</label>
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hidePhoto ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hidePhoto:this.checked});toast('Privacy updated');render()"> Hide profile photo on public Passport link</label>
@@ -1787,35 +1827,63 @@ const views = {
   },
 
   employer() {
+    if (role() === "admin") {
+      setTimeout(() => { if (route() === "employer" && role() === "admin") history.replaceState(null, "", "#admin"); }, 0);
+      return views.admin();
+    }
     if (role() !== "employer") return nl("employer");
     const t = TB.e;
     const mg = S.gigs.filter((g) => g.eid === S.user.id);
+    const openGigs = mg.filter((g) => g.st === "open" && g.d >= tdy());
+    const penApps = S.apps.filter((a) => a.status === "Pending");
     const cd = S.apps.filter((a) => a.status === "Completed");
+    const unpaidCnt = cd.filter((a) => pst(a) === "unpaid").length;
     const due = cd.filter((a) => !a.fee_paid).length;
     const pd = cd.length - due;
     const vf = S.p?.verified;
+    const rt = formatRating(S.emp[S.user.id]?.rating);
     const v = (k) => esc(DUP?.[k] ?? "");
-    const tabs = `<div class="tabs">${[["o", "Overview"], ["a", "Applicants"], ["l", "My listings"], ["p", "Post a gig"], ["y", "Payments"], ["c", "Calendar"], ["f", "Fees"], ["r", "Reviews"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.e='${k}';render()">${n}</button>`).join("")}</div>`;
+
+    const tabItems = [
+      ["o", "Overview", 0],
+      ["a", "Applicants", penApps.length],
+      ["l", "My listings", openGigs.length],
+      ["p", "➕ Post a gig", 0],
+      ["y", "Payments", unpaidCnt],
+      ["c", "Calendar", 0],
+      ["f", "Fees", due],
+      ["r", "Reviews", 0],
+    ];
+    const tabs = `<div class="tabs">${tabItems
+      .map(([k, n, cnt]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.e='${k}';render()">${n}${cnt ? ` <span class="cnt">${cnt}</span>` : ""}</button>`)
+      .join("")}</div>`;
     let b = "";
 
     if (t === "o") b = empOv();
     if (t === "a") {
       const gs = mg.filter((g) => S.apps.some((a) => a.gig_id === g.id));
-      b =
-        gs
-          .map(
-            (g) => {
-              const gapps = S.apps.filter((a) => a.gig_id === g.id);
-              return `<div class="card" style="margin-bottom:16px">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h3 style="margin:0">${esc(g.t)} <span class="chip ${filled(g) >= g.n ? "v" : ""}">${filled(g)}/${g.n} filled</span> <span class="chip">${fmt(g.d)}</span></h3>
-                  ${gapps.length >= 2 ? `<button class="btn sm sun" onclick="compareApps(${g.id})">⚖️ Compare (${gapps.length})</button>` : ""}
-                </div>
-                ${gapps.map((a) => arow(a, g)).join("")}
-              </div>`;
-            }
-          )
-          .join("") || '<div class="card"><p class="note">No applicants yet.</p></div>';
+      const appFilterBar = `<div class="card" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          ${[["all", "All"], ["Pending", `Pending (${penApps.length})`], ["Accepted", "Confirmed"], ["Completed", "Completed"]].map(([fk, fl]) => `<button type="button" class="btn sm ${EMP_APP_F === fk ? "sun" : "alt"}" onclick="setEmpAppFilter('${fk}')">${fl}</button>`).join("")}
+        </div>
+        <span class="note">🛡️ Confirmed minors (15–17) work 6 AM – 8 PM only under ${lawLink("9231", "RA 9231")}.</span>
+      </div>`;
+      const filteredBlocks = gs
+        .map((g) => {
+          const gappsAll = S.apps.filter((a) => a.gig_id === g.id);
+          const gapps = EMP_APP_F === "all" ? gappsAll : gappsAll.filter((a) => a.status === EMP_APP_F);
+          if (!gapps.length) return "";
+          return `<div class="card" style="margin-bottom:16px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <h3 style="margin:0">${esc(g.t)} <span class="chip ${filled(g) >= g.n ? "v" : ""}">${filled(g)}/${g.n} filled</span> <span class="chip">${fmt(g.d)}</span></h3>
+              ${gappsAll.length >= 2 ? `<button class="btn sm sun" onclick="compareApps(${g.id})">⚖️ Compare (${gappsAll.length})</button>` : ""}
+            </div>
+            ${gapps.map((a) => arow(a, g)).join("")}
+          </div>`;
+        })
+        .filter(Boolean)
+        .join("");
+      b = appFilterBar + (filteredBlocks || `<div class="card" style="text-align:center">${gigi("happy", "hat", 72)}<p class="note">${gs.length ? `No ${EMP_APP_F.toLowerCase()} applicants right now.` : "No applicants yet. Share your open gigs or adjust the pay rate to attract Giglers!"}</p></div>`);
     }
     if (t === "l") {
       b = `<div class="grid">${
@@ -1830,7 +1898,7 @@ const views = {
               <button class="btn sm bad" onclick="rm(${g.id})">Remove</button>
             </p></div>`
           )
-          .join("") || '<p class="note">No listings yet.</p>'
+          .join("") || `<div class="card" style="grid-column:1/-1;text-align:center">${gigi("happy", "hat", 72)}<p class="note">No listings yet. Start from a template in Post a gig!</p><button class="btn sm sun" onclick="TB.e='p';render()">➕ Post Your First Gig</button></div>`
       }</div>`;
     }
     if (t === "p") {
@@ -1873,7 +1941,7 @@ const views = {
           <label>Contact number</label><input name="cn" ${PHA}>
           <label>Instructions (dress code, what to bring)</label><textarea name="ins"></textarea>
           <div id="est" class="card" style="box-shadow:none;background:var(--pale);margin:12px 0">Pick start and end time, rate, and slots to see your estimated cost.</div>
-          <p class="note">Minimum ₱${MIN_RATE}/hr aligns with Region XII minimum wage. No hazardous work.</p>
+          <p class="note">Minimum ₱${MIN_RATE}/hr aligns with Region XII minimum wage. Light, non-hazardous shifts comply with ${lawLink("9231", "RA 9231")} &amp; ${lawLink("11930", "RA 11930")}.</p>
           <button class="btn sun">Publish gig</button>
         </form>
       </div>`;
@@ -1919,11 +1987,41 @@ const views = {
     }
     if (t === "r") b = revTab();
 
-    const vbox = vf
-      ? '<p><span class="chip v">✔ Verified employer</span></p>'
-      : `<div class="card" style="box-shadow:none;margin-bottom:14px"><b>⏳ Verification needed</b><p class="note">Upload a photo or PDF of your business permit or a valid ID. An admin reviews it. You can post gigs now; they go live as Verified once approved.</p>${S.p?.verification_path ? '<p><span class="chip sun">Submitted, waiting for review</span></p>' : ""}<input type="file" class="vfile" accept="image/*,.pdf"><p><button class="btn sm sun" onclick="upV()">Upload document</button></p></div>`;
+    const headerCard = `<div class="cmd-hero">
+      <div class="cmd-hero-id">
+        <span class="av" style="width:52px;height:52px;font-size:1.3rem">${esc((myName()[0] || "E").toUpperCase())}</span>
+        <div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+            <span class="chip ${vf ? "v" : "sun"}" style="margin:0">${vf ? "✔ Verified Employer" : "⏳ Pending Verification"}</span>
+            ${S.p?.municipality ? `<span class="chip" style="margin:0">📍 ${esc(S.p.municipality)}</span>` : ""}
+            ${rt ? `<span class="chip sun" style="margin:0">⭐ ${rt}</span>` : ""}
+          </div>
+          <h2 style="margin:0">${esc(myName())}</h2>
+        </div>
+      </div>
+      <div class="cmd-hero-actions">
+        <button type="button" class="btn sm sun" onclick="TB.e='p';render()">➕ Post &amp; Pin Gig</button>
+        <button type="button" class="btn sm alt" onclick="profile()">✏️ Business Profile</button>
+      </div>
+    </div>`;
 
-    return `<section><h2>${esc(myName())}</h2>${setupBanner()}${vbox}${tabs}${b}</section>`;
+    const vbox = vf
+      ? ""
+      : `<div class="card" style="box-shadow:none;margin-bottom:14px;border-color:var(--sun-deep)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <b>⏳ Verification needed for the ✔ Verified badge</b>
+              <p class="note" style="margin:4px 0 0">Upload a clear photo or PDF of your business permit or valid ID. You can post gigs now; they automatically upgrade to Verified once an admin approves.</p>
+            </div>
+            ${S.p?.verification_path ? '<span class="chip sun">✔ Doc submitted · awaiting admin review</span>' : ""}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
+            <input type="file" class="vfile" accept="image/*,.pdf" style="max-width:300px">
+            <button type="button" class="btn sm sun" onclick="upV()">Upload document</button>
+          </div>
+        </div>`;
+
+    return `<section>${headerCard}${setupBanner()}${vbox}${tabs}${b}</section>`;
   },
 
   admin() {
@@ -1939,7 +2037,69 @@ const views = {
     const coll = cd.length - allDue;
     const bar = (l, v, m) => `<div style="margin:6px 0"><div class="note">${esc(l)} · ${v}</div><div class="bar"><i style="width:${m ? Math.round((v / m) * 100) : 0}%"></i></div></div>`;
 
-    const tabs = `<div class="tabs">${[["q", "Review queue"], ["mprot", "🛡️ Minors Protection"], ["o", "Overview"], ["e", "Employers"], ["c", "Consents"], ["g", "Gigs"], ["r", "Reports"], ["s", "Giglers"], ["v", "Revenue"], ["x", "Sheets & Docs"], ["m", "Messages"], ["n", "Announce"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.a='${k}';render()">${n}</button>`).join("")}</div>`;
+    const queueCnt =
+      S.gigs.filter((g) => g.rs === "flagged").length +
+      P2.filter((p) => p.role === "employer" && !p.verified && p.verification_path && !p.suspended).length +
+      P2.filter((p) => p.role === "employer" && p.verified && (p.verify_level === "auto" || !p.verification_path)).length +
+      P2.filter((p) => p.role === "student" && ageOf(p.birthdate) != null && ageOf(p.birthdate) < 18 && p.consent_status === "verified" && !(S.crs || []).some((c) => c.student_id === p.id && c.status === "approved" && hasAllConsentDocs(c))).length +
+      (S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status) && !c.reviewed && !c.revoked).length +
+      (S.safetyAlerts || []).filter((x) => x.status === "Open").length +
+      S.reps.filter((r) => r.status === "Open").length;
+    const openSafetyCnt = (S.safetyAlerts || []).filter((x) => x.status === "Open").length;
+    const pendingConsentsCnt = (S.crs || []).filter((c) => c.status === "submitted" && !c.revoked).length;
+    const openRepsCnt = S.reps.filter((r) => r.status === "Open").length;
+    const newMsgsCnt = (S.fbs || []).filter((m) => m.status === "New").length;
+
+    const dbSyncCard = S.adminDbSyncNeeded
+      ? `<div class="card admin-sync-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+            <div>
+              <span class="chip sun" style="margin:0 0 6px">⚠️ One-Time Supabase 2.0 Admin Sync Needed</span>
+              <h3 style="margin:0 0 4px">Promote ${esc(S.user?.email || "admin account")} inside your Supabase 2.0 database</h3>
+              <p class="note" style="margin:0">You are recognized as Admin here (no Gigler verification or DOB required), but your Supabase database row still says <code>role = 'student'</code>, so RLS hides other users' queues until you run this SQL once in <b>Supabase → SQL Editor</b>:</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn sm sun" onclick="copyAdminSqlSync()">📋 Copy Admin SQL</button>
+              <button type="button" class="btn sm alt" onclick="recheckAdminSync()">🔄 Re-check Role</button>
+            </div>
+          </div>
+          <pre class="sql-snippet">${esc(ADM_SQL_SYNC)}</pre>
+        </div>`
+      : "";
+
+    const adminHero = `<div class="cmd-hero admin">
+      <div class="cmd-hero-id">
+        ${gigi(openSafetyCnt || queueCnt ? "wow" : "happy", "shield", 68)}
+        <div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+            <span class="chip sun" style="margin:0">🛡️ Platform Moderator</span>
+            <span class="chip" style="margin:0">${esc(S.user?.email || "")}</span>
+          </div>
+          <h2 style="margin:0">${esc(myName())} · Command Console</h2>
+          <p class="note" style="margin:2px 0 0">${queueCnt ? `${queueCnt} moderation item(s) waiting · ${openSafetyCnt} open safety alert(s)` : "All moderation queues clear · Minor protection & compliance active"}</p>
+        </div>
+      </div>
+      <div class="cmd-hero-actions">
+        <button type="button" class="btn sm sun" onclick="TB.a='mprot';render()">🛡️ Minors Hub${openSafetyCnt ? ` (${openSafetyCnt})` : ""}</button>
+        <button type="button" class="btn sm alt" onclick="profile()">⚙️ Admin Profile</button>
+      </div>
+    </div>`;
+
+    const tabList = [
+      ["q", "Review queue", queueCnt],
+      ["mprot", "🛡️ Minors Protection", openSafetyCnt],
+      ["o", "Overview", 0],
+      ["e", "Employers", emps.length],
+      ["c", "Consents", pendingConsentsCnt],
+      ["g", "Gigs", S.gigs.length],
+      ["r", "Reports", openRepsCnt],
+      ["s", "Giglers", stus.length],
+      ["v", "Revenue", allDue],
+      ["x", "Sheets & Docs", 0],
+      ["m", "Messages", newMsgsCnt],
+      ["n", "Announce", 0],
+    ];
+    const tabs = `<div class="tabs">${tabList.map(([k, n, cnt]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.a='${k}';render()">${n}${cnt ? ` <span class="cnt">${cnt}</span>` : ""}</button>`).join("")}</div>`;
     let b = "";
     if (t === "mprot") b = admMinorsProtection();
 
@@ -1949,52 +2109,80 @@ const views = {
       const fin2 = S.apps.filter((a) => ["Accepted", "Completed", "Cancelled"].includes(a.status)).length;
       const verifiedMinorIds = new Set((S.crs || []).filter((c) => c.status === "approved" && hasAllConsentDocs(c)).map((c) => c.student_id));
       const minorsList = stus.filter((s) => ageOf(s.birthdate) != null && ageOf(s.birthdate) < 18);
+      const vMinorsCnt = minorsList.filter((s) => s.consent_status === "verified" && verifiedMinorIds.has(s.id)).length;
       b = `<div class="g4">
-        <div class="card stat">Giglers<b>${stus.length}</b></div>
-        <div class="card stat">Employers<b>${emps.length}</b></div>
-        <div class="card stat">Gigs<b>${S.gigs.length}</b></div>
-        <div class="card stat">Applications<b>${S.apps.length}</b></div>
-        <div class="card stat">Completed<b>${cd.length}</b></div>
+        <div class="card stat">Giglers<b>${stus.length}</b><span class="note">${minorsList.length} minors (15–17)</span></div>
+        <div class="card stat">Employers<b>${emps.length}</b><span class="note">${emps.filter((e) => e.verified).length} verified</span></div>
+        <div class="card stat">Gigs<b>${S.gigs.length}</b><span class="note">${S.gigs.filter((g) => g.st === "open").length} open</span></div>
+        <div class="card stat">Applications<b>${S.apps.length}</b><span class="note">${cd.length} completed</span></div>
         <div class="card stat">Fees collected<b>₱${coll * FEE}</b></div>
-        <div class="card stat">Fees pending<b>₱${allDue * FEE}</b></div>
-        <div class="card stat">Open reports<b>${S.reps.filter((r) => r.status === "Open").length}</b></div>
+        <div class="card stat ${allDue ? "warn" : ""}">Fees pending<b>₱${allDue * FEE}</b></div>
+        <div class="card stat ${openSafetyCnt ? "warn" : ""}">Open AI alerts<b>${openSafetyCnt}</b></div>
+        <div class="card stat ${openRepsCnt ? "warn" : ""}">Open reports<b>${openRepsCnt}</b></div>
       </div>
       <div class="grid">
         <div class="card"><h3>Gigs by town</h3>${tw.map((x) => bar(x[0], x[1], tw[0][1])).join("") || '<p class="note">No data yet.</p>'}</div>
         <div class="card"><h3>Gigs by category</h3>${ct.map((x) => bar(x[0], x[1], ct[0][1])).join("") || '<p class="note">No data yet.</p>'}</div>
-        <div class="card"><h3>Quality</h3><p>Completion rate: <b>${fin2 ? Math.round((cd.length / fin2) * 100) : 0}%</b></p><p>Verified employers: <b>${emps.filter((e) => e.verified).length}/${emps.length}</b></p><p>Minors with verified consent: <b>${minorsList.filter((s) => s.consent_status === "verified" && verifiedMinorIds.has(s.id)).length}/${minorsList.length}</b></p></div>
+        <div class="card">
+          <h3>Platform Health &amp; Safety</h3>
+          ${bar("Completion rate (%)", fin2 ? Math.round((cd.length / fin2) * 100) : 0, 100)}
+          ${bar("Verified employers", emps.filter((e) => e.verified).length, Math.max(emps.length, 1))}
+          ${bar("Minors w/ 3-doc consent", vMinorsCnt, Math.max(minorsList.length, 1))}
+          ${bar("Platform fee settlement", coll, Math.max(cd.length, 1))}
+        </div>
       </div>`;
     }
     if (t === "e") {
-      b = `<div class="card">${emps.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")} ${p.verified ? '<span class="chip v">Verified</span>' : '<span class="chip">Pending</span>'}${p.suspended ? '<span class="chip">Suspended</span>' : ""}${p.verification_path ? '<span class="chip sun">Doc uploaded</span>' : '<span class="chip">No doc</span>'}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View document</button> ` : ""}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify" : "Verify"}</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button></span></div>`).join("") || '<p class="note">No employers yet.</p>'}</div>`;
+      b = `<div class="card">
+        <div class="adm-filter-bar">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${[["all", "All"], ["pending_doc", "Doc Pending Review"], ["verified", "Verified"], ["no_doc", "No Doc"], ["suspended", "Suspended"]].map(([k, lbl]) => `<button type="button" class="btn sm ${ADM_F.eStatus === k ? "sun" : "alt"}" onclick="setAdmFilter('eStatus','${k}')">${lbl}</button>`).join("")}
+          </div>
+          <input class="adm-search" placeholder="Search employer or town…" value="${esc(ADM_F.eQuery)}" oninput="setAdmSearch('eQuery',this.value,'e')">
+        </div>
+        <div id="adm-list-body">${admEmployersList()}</div>
+      </div>`;
     }
     if (t === "c") {
-      b = `<div class="card"><h3>👪 Guardian Consents</h3>${(S.crs || []).filter((c) => ["submitted", "approved"].includes(c.status)).map((c) => {
-        const p = S.profs.find((x) => x.id === c.student_id) || {};
-        const completeDocs = hasAllConsentDocs(c);
-        const verifiedNow = c.status === "approved" && completeDocs && p.consent_status === "verified";
-        const docSummary = `${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Photo" : "✖ Photo"} · ${c.signature_path ? "✔ Sig" : "✖ Sig"}`;
-        return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate) ?? "—"} <span class="chip ${verifiedNow ? "v" : "sun"}">${verifiedNow ? "Approved" : c.revoked ? "Revoked" : !completeDocs ? "Incomplete docs" : "Pending review"}</span><br><span class="note">Guardian: ${esc(c.guardian_name || "—")} (${esc(c.relationship || "")}) ${esc(c.guardian_phone || "")} · ${docSummary} · ${c.submitted_at ? new Date(c.submitted_at).toLocaleDateString("en-PH") : ""}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${!c.revoked && !verifiedNow && completeDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : ""}${c.revoked ? "" : `<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button>`}</span></div>`;
-      }).join("") || '<p class="note">No consents yet.</p>'}</div>`;
+      b = `<div class="card">
+        <h3>👪 Guardian Consents</h3>
+        <div class="adm-filter-bar">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${[["all", "All"], ["submitted", "Pending Review"], ["incomplete", "Incomplete Docs"], ["approved", "Approved"], ["revoked", "Revoked"]].map(([k, lbl]) => `<button type="button" class="btn sm ${ADM_F.cStatus === k ? "sun" : "alt"}" onclick="setAdmFilter('cStatus','${k}')">${lbl}</button>`).join("")}
+          </div>
+          <input class="adm-search" placeholder="Search Gigler or guardian…" value="${esc(ADM_F.cQuery)}" oninput="setAdmSearch('cQuery',this.value,'c')">
+        </div>
+        <div id="adm-list-body">${admConsentsList()}</div>
+      </div>`;
     }
     if (t === "g") {
-      b = `<div class="card">${S.gigs.map((g) => `<div class="row"><span>${g.f ? "⭐ " : ""}<b>${esc(g.t)}</b> · ${esc(en(g))} · ${esc(g.m)} · ${g.st}</span><span><button class="btn sm alt" onclick="rpc('admin_feature',{g:${g.id},f:${!g.f}})">${g.f ? "Unfeature" : "⭐ Feature"}</button> <button class="btn sm bad" onclick="rm(${g.id})">Remove</button></span></div>`).join("") || '<p class="note">No gigs.</p>'}</div>`;
+      b = `<div class="card">
+        <div class="adm-filter-bar">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${[["all", "All"], ["open", "Open"], ["flagged", "Flagged"], ["featured", "Featured"], ["closed", "Closed"]].map(([k, lbl]) => `<button type="button" class="btn sm ${ADM_F.gStatus === k ? "sun" : "alt"}" onclick="setAdmFilter('gStatus','${k}')">${lbl}</button>`).join("")}
+          </div>
+          <input class="adm-search" placeholder="Search gig title, town, employer…" value="${esc(ADM_F.gQuery)}" oninput="setAdmSearch('gQuery',this.value,'g')">
+        </div>
+        <div id="adm-list-body">${admGigsList()}</div>
+      </div>`;
     }
     if (t === "r") {
-      b = `<div class="card">${S.reps.map((r) => `<div class="row"><span>🚩 <b>${esc(gg(r.gig_id)?.t || "Removed gig")}</b>: ${esc(r.reason)}</span><span><span class="st">${r.status}</span> ${r.status === "Open" ? `<button class="btn sm" onclick="act(sb.from('reports').update({status:'Resolved'}).eq('id',${r.id}))">Resolve</button>` : ""}</span></div>`).join("") || '<p class="note">No reports.</p>'}</div>`;
+      b = `<div class="card"><h3>📣 Gig &amp; Chat Reports</h3>${S.reps.map((r) => `<div class="row"><span>🚩 <b>${esc(gg(r.gig_id)?.t || "Removed gig")}</b>: ${esc(r.reason)}</span><span><span class="st">${esc(r.status)}</span> ${r.status === "Open" ? `<button class="btn sm" onclick="act(sb.from('reports').update({status:'Resolved'}).eq('id',${r.id}))">Resolve</button>` : ""}</span></div>`).join("") || '<p class="note">No reports.</p>'}</div>`;
     }
     if (t === "s") {
-      const verifiedIds = new Set((S.crs || []).filter((c) => c.status === "approved" && hasAllConsentDocs(c)).map((c) => c.student_id));
-      b = `<div class="card">${stus.map((p) => {
-        const a = ageOf(p.birthdate);
-        const isMinor = a != null && a < 18;
-        const docMismatch = isMinor && p.consent_status === "verified" && !verifiedIds.has(p.id);
-        return `<div class="row"><span><b>${esc(p.full_name)}</b> · ${esc(p.municipality || "")} · age ${a ?? "—"} ${isMinor ? `<span class="chip ${docMismatch ? "sun" : p.consent_status === "verified" ? "v" : "sun"}">${docMismatch ? "⚠ Unverified docs" : `consent ${p.consent_status}`}</span>` : ""}${p.suspended ? '<span class="chip">Suspended</span>' : ""}</span><span>${docMismatch ? `<button class="btn sm alt" onclick="admRevoke('${p.id}')">Revoke consent</button> ` : ""}<button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button></span></div>`;
-      }).join("") || '<p class="note">No Giglers yet.</p>'}</div>`;
+      b = `<div class="card">
+        <div class="adm-filter-bar">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${[["all", "All"], ["minor", "Minors (15–17)"], ["missing_consent", "Missing / Mismatch Consent"], ["adult", "Adults (18+)"], ["suspended", "Suspended"]].map(([k, lbl]) => `<button type="button" class="btn sm ${ADM_F.sStatus === k ? "sun" : "alt"}" onclick="setAdmFilter('sStatus','${k}')">${lbl}</button>`).join("")}
+          </div>
+          <input class="adm-search" placeholder="Search Gigler or town…" value="${esc(ADM_F.sQuery)}" oninput="setAdmSearch('sQuery',this.value,'s')">
+        </div>
+        <div id="adm-list-body">${admStudentsList()}</div>
+      </div>`;
     }
     if (t === "v") {
-      b = `<div class="g4"><div class="card stat">Fees pending<b>₱${allDue * FEE}</b></div><div class="card stat">Fees collected<b>₱${coll * FEE}</b></div></div>
-      <div class="card"><h3>Service fees by employer (₱${FEE} per completed gig)</h3>${emps.map((p) => {
+      b = `<div class="g4"><div class="card stat ${allDue ? "warn" : ""}">Fees pending<b>₱${allDue * FEE}</b></div><div class="card stat">Fees collected<b>₱${coll * FEE}</b></div></div>
+      <div class="card" style="margin-top:14px"><h3>Service fees by employer (₱${FEE} per completed gig)</h3>${emps.map((p) => {
         const dd = due(p.id);
         return `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b><br><span class="note">${dd} unpaid completed gig(s)</span></span><span><b>₱${dd * FEE}</b> ${dd ? `<button class="btn sm sun" onclick="admMarkPaid('${p.id}',${dd})">Mark paid</button>` : '<span class="chip v">Settled</span>'}</span></div>`;
       }).join("") || '<p class="note">No employers yet.</p>'}</div>`;
@@ -2004,7 +2192,7 @@ const views = {
     if (t === "m") b = admMsgs();
     if (t === "n") b = admAnn();
 
-    return `<section><h2>🛡️ Admin console</h2>${tabs}${b}</section>`;
+    return `<section>${dbSyncCard}${adminHero}${tabs}${b}</section>`;
   },
 
   faq() {
@@ -2028,7 +2216,7 @@ const views = {
           .map(([h, l], k) => `<div class="card"><span class="ibox ${ICOL[k + 1]}">${ic(["user", "users", "store"][k])}</span><h3>${h}</h3><ul>${l.map((x) => `<li>${x}</li>`).join("")}</ul></div>`)
           .join("")}
       </div>
-      <div class="card" style="margin-top:18px"><h3>How we protect the community</h3><ul><li><b>Verification:</b> admins review employer permits or IDs.</li><li><b>Guardian consent:</b> required for ages 15–17.</li><li><b>Reports:</b> every gig and chat has a report button.</li><li><b>Records:</b> 4-digit check-in codes, timestamps, payments, and reviews are recorded.</li><li><b>Laws we follow:</b> RA 10173 (Data Privacy), RA 9231 (Child Labor), and RA 11930 (Online Child Protection).</li></ul><p><b>In an emergency, call 911.</b> Then let us know through Contact.</p><button class="btn sun" onclick="go('contact')">Report a concern</button></div>`
+      <div class="card" style="margin-top:18px"><h3>How we protect the community</h3><ul><li><b>Verification:</b> admins review employer permits or IDs.</li><li><b>Guardian consent:</b> required for ages 15–17.</li><li><b>Reports:</b> every gig and chat has a report button.</li><li><b>Records:</b> 4-digit check-in codes, timestamps, payments, and reviews are recorded.</li><li><b>Laws we follow:</b> ${lawLink("10173", "RA 10173 (Data Privacy)")}, ${lawLink("9231", "RA 9231 (Child Labor)")}, and ${lawLink("11930", "RA 11930 (Online Child Protection)")}.</li></ul><p><b>In an emergency, call 911.</b> Then let us know through Contact.</p><button class="btn sun" onclick="go('contact')">Report a concern</button></div>`
     );
   },
 
@@ -2207,7 +2395,7 @@ function auth(su) {
       </div>
       <p class="auth-sub">${su ? "Sign up with your email" : "Sign in with your email"}</p>
       <form onsubmit="doAuth(event,${su})">
-        <input class="auth-pill" type="email" name="em" placeholder="${esc(tx.email)}" aria-label="${esc(tx.email)}" required autocomplete="email">
+        <input class="auth-pill" type="email" name="em" placeholder="${esc(tx.email)}" aria-label="${esc(tx.email)}" required autocomplete="email" value="${esc(PREFILL_EMAIL || "")}">
         <div class="auth-pw-wrap">
           <input class="auth-pill" type="password" name="pw" id="pw" placeholder="${esc(tx.password)}" aria-label="${esc(tx.password)}" required minlength="8" autocomplete="${su ? "new-password" : "current-password"}">
           <button type="button" class="auth-pw-tog" aria-label="${esc(tx.showPw)}" onclick="const i=document.getElementById('pw');const s=i.type==='password';i.type=s?'text':'password';this.textContent=s?'Hide':'Show'">Show</button>
@@ -2262,12 +2450,13 @@ function auth(su) {
                 </div>
                 <label style="font-weight:600;display:flex;align-items:flex-start;gap:6px;margin-top:12px">
                   <input type="checkbox" required style="margin-top:4px">
-                  <span>I agree to the <a href="#" onclick="priv();return false">Privacy Notice (RA 10173)</a> and the <a href="#" onclick="terms();return false">Terms of Use</a>.</span>
+                  <span>I agree to the <a href="#" onclick="event.preventDefault();event.stopPropagation();priv();return false">Privacy Notice (RA 10173)</a> and the <a href="#" onclick="event.preventDefault();event.stopPropagation();terms();return false">Terms of Use</a>.</span>
                 </label>
               </div>`
             : `<p style="text-align:right;margin:10px 4px 0"><a href="#reset" onclick="go('reset');return false" style="font-size:.86rem;font-weight:700">${esc(tx.forgot)}</a></p>`
         }
         <button type="submit" class="btn sun auth-submit">${esc(su ? tx.signUpBtn : "Sign in")}</button>
+        ${!su ? '<div id="auth-err-box"></div>' : ""}
       </form>
       <div class="auth-or"><span>${su ? "Or sign up with" : "Or continue with"}</span></div>
       <div class="auth-oauth-grid">
@@ -2289,6 +2478,11 @@ function auth(su) {
       </div>
     </div>
   </section>`;
+}
+
+function goSignupWithEmail(em = "") {
+  PREFILL_EMAIL = String(em || "").trim();
+  go("signup");
 }
 
 function syncDob() {
@@ -2322,6 +2516,8 @@ async function doAuth(e, su) {
   const f = Object.fromEntries(new FormData(e.target));
   f.em = String(f.em || "").trim().toLowerCase();
   const b = e.target.querySelector('button[type="submit"], button.sun');
+  const errBox = $("#auth-err-box");
+  if (errBox) errBox.innerHTML = "";
   if (b) b.disabled = true;
   try {
     if (su) {
@@ -2365,6 +2561,7 @@ async function doAuth(e, su) {
         },
       });
       if (r.error) throw r.error;
+      PREFILL_EMAIL = "";
       if (!r.data.session) verifyModal(f.em);
       else toast("Welcome to Giglet!");
     } else {
@@ -2372,16 +2569,27 @@ async function doAuth(e, su) {
       if (r.error) {
         if (/confirm/i.test(r.error.message)) verifyModal(f.em, true);
         if (/invalid login credentials/i.test(r.error.message)) {
-          throw Error("Invalid email or password for this Supabase database. Check your password or create/sign up this test account in your Supabase 2.0 project.");
+          if (errBox) {
+            errBox.innerHTML = `<div class="auth-err-hint">
+              <b>Account not found or wrong password in this Supabase 2.0 database.</b>
+              <p class="note" style="margin:4px 0 8px">Fresh Supabase 2.0 projects do not auto-copy old test users. If you haven't created <b>${esc(f.em)}</b> here yet, sign up first or reset your password:</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn sm sun" onclick="goSignupWithEmail('${esc(f.em)}')">Create account with this email →</button>
+                <button type="button" class="btn sm alt" onclick="go('reset')">Reset password</button>
+              </div>
+            </div>`;
+          }
+          throw Error("Invalid email or password for this Supabase database. Check your password or create/sign up this account.");
         }
         throw r.error;
       }
+      PREFILL_EMAIL = "";
       toast("Logged in!");
     }
   } catch (er) {
     toast(er.message);
   } finally {
-    b.disabled = false;
+    if (b) b.disabled = false;
   }
 }
 
@@ -3176,6 +3384,11 @@ async function saveGigLoc(e, id) {
   }
 }
 
+function setEmpAppFilter(f) {
+  EMP_APP_F = f || "all";
+  render();
+}
+
 function empOv() {
   const mg = S.gigs.filter((g) => g.eid === S.user.id);
   const act2 = mg.filter((g) => g.st !== "closed" && g.d >= tdy());
@@ -3195,16 +3408,20 @@ function empOv() {
 
   return `<div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
     ${gigi("happy", "hat", 84)}
-    <div style="flex:1;min-width:200px">
-      <h3>${greet()}, ${esc(myName().split(" ")[0])}!</h3>
-      <p class="note">${pen ? `${pen} applicant${pen === 1 ? " is" : "s are"} waiting for your answer.` : ep.unpaid > 0 ? `₱${ep.unpaid} in completed Gigler payouts waiting to be sent.` : "You're all caught up."}</p>
-      ${pen ? `<button class="btn sm sun" onclick="TB.e='a';render()">Review applicants</button>` : ep.unpaid > 0 ? `<button class="btn sm sun" onclick="TB.e='y';render()">💳 Pay Giglers (₱${ep.unpaid})</button>` : `<button class="btn sm sun" onclick="TB.e='p';render()">Post a gig</button>`}
+    <div style="flex:1;min-width:220px">
+      <h3>${greet()}, ${esc(myName().split(" ")[0])}! 🐸</h3>
+      <p class="note">${pen ? `${pen} applicant${pen === 1 ? " is" : "s are"} waiting for your review.` : ep.unpaid > 0 ? `₱${ep.unpaid} in completed Gigler payouts waiting to be sent.` : act2.length ? `${act2.length} active gig listing(s) open for Giglers.` : "You're all caught up — ready to post a shift!"}</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        ${pen ? `<button class="btn sm sun" onclick="TB.e='a';render()">👥 Review applicants (${pen})</button>` : ep.unpaid > 0 ? `<button class="btn sm sun" onclick="TB.e='y';render()">💳 Pay Giglers (₱${ep.unpaid})</button>` : `<button class="btn sm sun" onclick="TB.e='p';render()">➕ Post &amp; Pin a Gig</button>`}
+        <button class="btn sm alt" onclick="TB.e='l';render()">📋 My listings (${mg.length})</button>
+        <button class="btn sm alt" onclick="TB.e='c';render()">📅 Schedule</button>
+      </div>
     </div>
   </div>
   <div class="g4" style="margin-top:16px">
-    <div class="card stat">Active gigs<b>${act2.length}</b></div>
-    <div class="card stat">Waiting / Confirmed<b>${pen} / ${hi}</b></div>
-    <div class="card stat">Fill rate<b>${fillRate}%</b></div>
+    <div class="card stat">Active gigs<b>${act2.length}</b><span class="note">${mg.length} total posted</span></div>
+    <div class="card stat ${pen ? "warn" : ""}">Waiting / Confirmed<b>${pen} / ${hi}</b><span class="note">Applicant pipeline</span></div>
+    <div class="card stat">Fill rate<b>${fillRate}%</b><span class="note">${hi + cd.length}/${totalSlots || 0} slots</span></div>
     <div class="card stat ${ep.unpaid > 0 ? "warn" : ""}">To pay / Total pay<b>₱${ep.unpaid} / ₱${ep.totalCompleted}</b></div>
     <div class="card stat">Confirmed paid<b>₱${ep.confirmed}</b></div>
     <div class="card stat">Rating<b style="font-size:1.5rem">${rt ? "⭐ " + rt : "New"}</b></div>
@@ -3215,7 +3432,7 @@ function empOv() {
   </div>
   ${
     pastStudents.length
-      ? `<div class="card" style="margin-top:16px"><h3>🔁 Re-hire past Giglers</h3><p class="note">Invite Giglers who already completed great work for you:</p>${pastStudents
+      ? `<div class="card" style="margin-top:16px"><h3>🔁 Re-hire past Giglers</h3><p class="note">Invite reliable Giglers who already completed shifts for your business:</p>${pastStudents
           .slice(0, 5)
           .map((s) => `<div class="row"><span><b>${esc(s.full_name)}</b> · ${s.done || 1} completed${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}/5` : ""}</span><button class="btn sm alt" onclick="viewS('${s.id}')">View profile</button></div>`)
           .join("")}</div>`
@@ -3516,7 +3733,7 @@ async function sendInline(e) {
       } catch {}
       modal(`<h2>🛡️ Blocked by Minor Safety Protocol</h2>
         <p>${esc(verdict.reason || "This message violates Giglet's protection policy for minors under 18.")}</p>
-        <p class="note">For safety (RA 9231 &amp; RA 11930), keep gigs daytime, public, and fee-free inside Giglet.</p>
+        <p class="note">For safety (${lawLink("9231", "RA 9231")} &amp; ${lawLink("11930", "RA 11930")}), keep gigs daytime, public, and fee-free inside Giglet.</p>
         <button class="btn sun" onclick="closeM()">Understood</button>`);
       return;
     }
@@ -4348,9 +4565,81 @@ function ageInfo() {
     <p><button class="btn alt" onclick="closeM()">Close</button></p>`);
 }
 
+const LAW_DOCS = {
+  "10173": {
+    badge: "🇵🇭 Republic Act No. 10173",
+    title: "Data Privacy Act of 2012",
+    summary: "Protects every Gigler's, parent/guardian's, and employer's personal information against unauthorized access, misuse, or public exposure.",
+    points: [
+      "Data Minimization: Giglet collects only what is needed for matching, safety compliance, and emergency contact.",
+      "Private Guardian Vault: Parent/guardian IDs, selfies, signatures, and emergency notes are stored privately and never shown on public profiles or resumes.",
+      "Need-to-Know Emergency Sharing: Emergency contacts unlock ONLY for verified employers with an Accepted gig.",
+      "Your Rights: Access, correct, hide (town/school/photo toggles), revoke parental consent, or request full deletion anytime via Contact.",
+    ],
+    officialUrl: "https://privacy.gov.ph/data-privacy-act/",
+    officialLabel: "National Privacy Commission · RA 10173 ↗",
+  },
+  "9231": {
+    badge: "🇵🇭 Republic Act No. 9231",
+    title: "Special Protection of Children Against Child Abuse, Exploitation & Discrimination",
+    summary: "Sets strict Philippine labor standards for working youth so student gigs never harm schooling, health, safety, or development.",
+    points: [
+      "Under 15 Years Old: Not permitted to register or apply for work on Giglet.",
+      "Ages 15–17 (Minors): Restricted strictly to light, non-hazardous, supervised physical gigs — no dangerous machinery, alcohol/bars, or late-night shifts.",
+      "Daytime & Hour Limits: Shifts for minors are capped at daytime hours (6:00 AM – 8:00 PM) and maximum 8 hours per day.",
+      "Mandatory Guardian Approval: A parent or legal guardian must submit their Valid ID, Selfie/Photo, and Signature before a minor account is approved.",
+    ],
+    officialUrl: "https://www.officialgazette.gov.ph/2003/12/19/republic-act-no-9231/",
+    officialLabel: "Official Gazette · RA 9231 ↗",
+  },
+  "11930": {
+    badge: "🇵🇭 Republic Act No. 11930",
+    title: "Anti-OSAEC & Anti-CSAEM Act of 2022",
+    summary: "Protects minors from online sexual abuse, grooming, trafficking, and exploitation across digital messaging and job listings.",
+    points: [
+      "Protected In-App Chat: Keeps personal phone numbers and private social handles off public listings.",
+      "Live AI + Rules Screening: Automatically blocks or flags messages asking minors for upfront fees, secrecy, off-platform DMs, or private photos.",
+      "1-Tap Reporting & Suspension: Any suspicious message or gig is logged for immediate moderator action and account suspension.",
+    ],
+    officialUrl: "https://www.officialgazette.gov.ph/2022/07/30/republic-act-no-11930/",
+    officialLabel: "Official Gazette · RA 11930 ↗",
+  },
+};
+
+function lawLink(code, label = "") {
+  const doc = LAW_DOCS[String(code)] || LAW_DOCS["10173"];
+  const text = label || `RA ${code}`;
+  return `<a href="#law-${esc(code)}" class="law-link" title="${esc(doc.title)}" onclick="event.preventDefault();event.stopPropagation();openLawInfo('${esc(code)}');return false">${esc(text)}</a>`;
+}
+
+function openLawInfo(code = "10173") {
+  const key = LAW_DOCS[String(code)] ? String(code) : "10173";
+  const d = LAW_DOCS[key];
+  modal(`<div class="law-modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="chip sun" style="margin:0">${esc(d.badge)}</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${Object.keys(LAW_DOCS).map((k) => `<button type="button" class="btn sm ${k === key ? "sun" : "alt"}" onclick="openLawInfo('${k}')">RA ${k}</button>`).join("")}
+      </div>
+    </div>
+    <h2 style="margin:4px 0 6px">${esc(d.title)}</h2>
+    <p class="note" style="margin:0 0 12px">${esc(d.summary)}</p>
+    <div class="consent-section" style="margin-top:0">
+      <div class="consent-section-title">How Giglet Enforces RA ${esc(key)}</div>
+      <ul style="margin:6px 0 0;padding-left:18px;font-size:.9rem;line-height:1.55">
+        ${d.points.map((pt) => `<li style="margin:5px 0">${esc(pt)}</li>`).join("")}
+      </ul>
+    </div>
+    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;align-items:center">
+      <a class="btn sm alt" href="${esc(d.officialUrl)}" target="_blank" rel="noopener noreferrer">${esc(d.officialLabel)}</a>
+      <button type="button" class="btn sm sun" onclick="closeM()">Got it</button>
+    </p>
+  </div>`);
+}
+
 function ageMsg() {
   modal(`<h2>Not yet 🌱</h2>
-    <p>Giglet is only for ages 15 and up (RA 9231). Come back and hop in when you turn 15!</p>
+    <p>Giglet is only for ages 15 and up (${lawLink("9231", "RA 9231")}). Come back and hop in when you turn 15!</p>
     <p><button class="btn sun" onclick="S.band='';ss('band','');closeM()">I entered my age by mistake</button> <button class="btn alt" onclick="closeM()">Okay</button></p>`);
 }
 
@@ -4391,23 +4680,23 @@ function terms() {
   modal(`<h2>Terms of Use</h2>
     <ul>
       <li>Giglet connects Giglers (students aged 15+) with verified local employers for short, one-day gigs.</li>
-      <li>Ages 15–17 require verified parent/guardian consent and may only take light, daytime, non-hazardous work.</li>
+      <li>Ages 15–17 require verified parent/guardian consent under ${lawLink("9231", "RA 9231")} and may only take light, daytime, non-hazardous work.</li>
       <li>Employers pay Giglers directly and must pay at least ₱${MIN_RATE}/hr. Giglet charges employers ₱${FEE} per completed gig.</li>
-      <li>No fees may ever be charged to Giglers. Report anything suspicious immediately.</li>
+      <li>No fees may ever be charged to Giglers. Report anything suspicious immediately (${lawLink("11930", "RA 11930")}).</li>
       <li>Accounts breaking safety rules may be suspended.</li>
     </ul>
     <button class="btn alt" onclick="closeM()">Close</button>`);
 }
 
 function priv() {
-  modal(`<h2>Privacy Notice (RA 10173)</h2>
+  modal(`<h2>Privacy Notice (${lawLink("10173", "RA 10173")})</h2>
     <ul>
       <li><b>What we collect:</b> name, email, mobile number, birthdate, school, city/municipality, emergency contact, and for minors, guardian details and verification documents.</li>
-      <li><b>Why:</b> account operation, gig matching, minor safety compliance, emergency response, and fraud prevention.</li>
+      <li><b>Why:</b> account operation, gig matching, minor safety compliance (${lawLink("9231", "RA 9231")}), emergency response, and fraud prevention.</li>
       <li><b>Visibility:</b> employers see your name, skills, school, and track record—never your birthdate or guardian IDs. Emergency contacts unlock only for accepted gigs.</li>
       <li><b>Your rights:</b> access, correct, revoke consent, or request deletion anytime via Contact.</li>
     </ul>
-    <button class="btn alt" onclick="closeM()">Close</button>`);
+    <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm sun" onclick="openLawInfo('10173')">Read RA 10173 Details</button> <button class="btn sm alt" onclick="closeM()">Close</button></p>`);
 }
 
 const stars = (k) =>
@@ -4677,13 +4966,25 @@ async function svPD(e, id) {
 function profile() {
   const p = S.p;
   if (!p) return;
-  if (p.role !== "student") {
-    modal(`<h2>My profile</h2><form onsubmit="svE(event)">
-      <label>${p.role === "employer" ? "Business name" : "Name"}</label><input name="${p.role === "employer" ? "business_name" : "full_name"}" value="${esc(p.role === "employer" ? p.business_name : p.full_name)}" required>
-      <label>Mobile number</label><input name="phone" value="${esc(p.phone || "")}" ${PHA}>
+  const rNow = role();
+  if (rNow !== "student") {
+    const isEmp = rNow === "employer";
+    const isAdm = rNow === "admin";
+    modal(`<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px">
+      <div class="av" style="width:54px;height:54px;font-size:1.35rem">${isAdm ? "🛡️" : esc((myName()[0] || "E").toUpperCase())}</div>
+      <div>
+        <h2 style="margin:0">${isAdm ? "Platform Admin Profile" : "Employer Business Profile"}</h2>
+        <span class="chip ${isAdm ? "sun" : p.verified ? "v" : "sun"}" style="margin:4px 0 0">${isAdm ? "🛡️ Platform Moderator" : p.verified ? "✔ Verified Employer" : "⏳ Verification Pending"}</span>
+      </div>
+    </div>
+    <form onsubmit="svE(event)">
+      <label>${isEmp ? "Business name" : "Moderator display name"}</label>
+      <input name="${isEmp ? "business_name" : "full_name"}" value="${esc(isEmp ? (p.business_name || "") : myName())}" required>
+      <label>Mobile number (optional)</label><input name="phone" value="${esc(p.phone || "")}" ${PHA}>
       <label>City / Municipality</label><select name="municipality">${muOpts(p.municipality)}</select>
-      <label style="font-weight:600;display:flex;gap:8px;align-items:center"><input type="checkbox" name="email_notifs" ${p.email_notifs === false ? "" : "checked"}> Email me about messages, applications, and updates</label>
-      <p><button class="btn sun">Save</button> <button type="button" class="btn alt" onclick="closeM()">Close</button></p></form>`);
+      <label style="font-weight:600;display:flex;gap:8px;align-items:center"><input type="checkbox" name="email_notifs" ${p.email_notifs === false ? "" : "checked"}> Email me about messages, applications, and platform alerts</label>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="btn sun">Save</button> <button type="button" class="btn alt" onclick="closeM()">Close</button> <button type="button" class="btn" onclick="closeM();go('${isAdm ? "admin" : "employer"}')">Open ${isAdm ? "Admin Console" : "Dashboard"}</button></p>
+    </form>`);
     return;
   }
   const d = dn();
@@ -4933,7 +5234,7 @@ async function togEmail() {
 /* ---------- Age Verification UI, Gig Rewards & Student Minor Safety ---------- */
 function ageVerificationCard(compact = false) {
   const p = S.p;
-  if (!p || (p.role && p.role !== "student")) return "";
+  if (!p || role() !== "student") return "";
   const ageSt = classifyAccountAge(p);
   const consentOk = isMinorConsentVerified(p, approvedConsentReq(), true);
 
@@ -4955,7 +5256,7 @@ function ageVerificationCard(compact = false) {
       <div class="age-verify-head">
         <div>
           <span class="age-status-chip minor">🚫 UNDER 15 (${ageSt.age} YRS) · LOCKED</span>
-          <h3>Account Restricted Under RA 9231</h3>
+          <h3>Account Restricted Under ${lawLink("9231", "RA 9231")}</h3>
           <p class="note">Only Giglers aged 15 and above can apply for gigs on Giglet.</p>
         </div>
         <button type="button" class="btn sm alt" onclick="ageInfo()">Age Rules</button>
@@ -5387,7 +5688,7 @@ async function guardianPage(t) {
       <p style="margin:6px 0"><button type="button" class="btn sm alt" onclick="sigClear()">Clear drawn signature</button></p>
       <label class="note" style="display:block;margin:6px 0 4px">Or upload a signature photo / PDF instead of drawing:</label>
       <input type="file" id="gsigfile" accept="image/*,.pdf">
-      <label style="font-weight:600;margin-top:10px;display:flex;gap:8px;align-items:flex-start"><input type="checkbox" required> I confirm I am the parent/legal guardian and approve under RA 10173 &amp; RA 9231.</label>
+      <label style="font-weight:600;margin-top:10px;display:flex;gap:8px;align-items:flex-start"><input type="checkbox" required> <span>I confirm I am the parent/legal guardian and approve under ${lawLink("10173", "RA 10173")} &amp; ${lawLink("9231", "RA 9231")}.</span></label>
       <p><button class="btn sun">Submit consent &amp; docs for review</button> ${S.user ? `<button type="button" class="btn alt" onclick="go('student')">Back</button>` : ""}</p>
     </form></div></section>`;
   sigInit();
@@ -6209,7 +6510,7 @@ function photoUploadWidget(ctx = "profile") {
     </div>
     <div style="flex:1;min-width:210px">
       <b style="display:block;font-size:0.92rem">${ava ? "Student Avatar / Resume Photo" : "Choose a Custom Frog Avatar or Real Photo"}</b>
-      <span class="note" style="display:block;margin-bottom:8px">Optional under RA 10173: customize a cute Knowunity-style frog avatar (100% private) or upload a real photo for your Resume PDF.</span>
+      <span class="note" style="display:block;margin-bottom:8px">Optional under ${lawLink("10173", "RA 10173")}: customize a cute Knowunity-style frog avatar (100% private) or upload a real photo for your Resume PDF.</span>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <button type="button" class="btn sm sun" onclick="openAvatarStudio('${esc(ctx)}')">🎨 Customize Frog Avatar</button>
         <label class="btn sm alt" style="margin:0;cursor:pointer">
@@ -6618,7 +6919,7 @@ function admMinorsProtection() {
       ${gigi(openAlerts.length ? "wow" : "happy", "shield", 76)}
       <div style="flex:1;min-width:220px">
         <h3 style="margin:0">🛡️ Minors Protection Command Center (Under 18)</h3>
-        <p class="note" style="margin:4px 0 0">Enforces RA 9231 &amp; RA 11930: strict 15–17 age gating, verified 3-doc guardian consent, 6:00 AM – 8:00 PM curfew, max 8h/day, and live AI + Rules safety screening.</p>
+        <p class="note" style="margin:4px 0 0">Enforces ${lawLink("9231", "RA 9231")} &amp; ${lawLink("11930", "RA 11930")}: strict 15–17 age gating, verified 3-doc guardian consent, 6:00 AM – 8:00 PM curfew, max 8h/day, and live AI + Rules safety screening.</p>
       </div>
     </div>
 
@@ -7006,19 +7307,202 @@ function render() {
   }
 }
 
+async function copyAdminSqlSync() {
+  try {
+    await navigator.clipboard?.writeText(ADM_SQL_SYNC);
+    toast("Admin SQL copied! Paste it into Supabase → SQL Editor and click Run.");
+  } catch {
+    toast("Select & copy the SQL block shown above.");
+  }
+}
+
+async function recheckAdminSync() {
+  toast("Checking admin status…");
+  await load();
+  render();
+  if (!S.adminDbSyncNeeded) {
+    toast("✔ Admin permissions synced from Supabase!");
+    confetti(35);
+  } else {
+    toast("Still pending in Supabase — run the SQL block in Supabase SQL Editor first.");
+  }
+}
+
+function setAdmFilter(k, v) {
+  ADM_F[k] = v;
+  render();
+}
+
+function setAdmSearch(k, v, tab) {
+  ADM_F[k] = v;
+  const host = $("#adm-list-body");
+  if (!host) return;
+  if (tab === "e") host.innerHTML = admEmployersList();
+  else if (tab === "c") host.innerHTML = admConsentsList();
+  else if (tab === "g") host.innerHTML = admGigsList();
+  else if (tab === "s") host.innerHTML = admStudentsList();
+}
+
+function admEmployersList() {
+  const q = ADM_F.eQuery.trim().toLowerCase();
+  const st = ADM_F.eStatus;
+  const rows = S.profs
+    .filter((p) => p.role === "employer")
+    .filter((p) => {
+      if (st === "pending_doc") return !p.verified && !!p.verification_path && !p.suspended;
+      if (st === "verified") return !!p.verified && !p.suspended;
+      if (st === "no_doc") return !p.verification_path;
+      if (st === "suspended") return !!p.suspended;
+      return true;
+    })
+    .filter((p) => !q || `${p.business_name || ""} ${p.full_name || ""} ${p.municipality || ""}`.toLowerCase().includes(q));
+  return (
+    rows
+      .map(
+        (p) => `<div class="row">
+          <span>
+            <b>${esc(p.business_name || p.full_name)}</b> ${p.municipality ? `· ${esc(p.municipality)}` : ""}
+            ${p.verified ? '<span class="chip v">Verified</span>' : '<span class="chip">Pending</span>'}
+            ${p.suspended ? '<span class="chip warn">Suspended</span>' : ""}
+            ${p.verification_path ? '<span class="chip sun">Doc uploaded</span>' : '<span class="chip">No doc</span>'}
+          </span>
+          <span style="display:flex;gap:6px;flex-wrap:wrap">
+            ${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View document</button>` : ""}
+            <button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify" : "Verify"}</button>
+            <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button>
+          </span>
+        </div>`
+      )
+      .join("") || '<p class="note">No matching employers.</p>'
+  );
+}
+
+function admConsentsList() {
+  const q = ADM_F.cQuery.trim().toLowerCase();
+  const st = ADM_F.cStatus;
+  const rows = (S.crs || [])
+    .filter((c) => ["submitted", "approved"].includes(c.status))
+    .filter((c) => {
+      const p = S.profs.find((x) => x.id === c.student_id) || {};
+      const completeDocs = hasAllConsentDocs(c);
+      const verifiedNow = c.status === "approved" && completeDocs && p.consent_status === "verified" && !c.revoked;
+      if (st === "submitted") return !c.revoked && !verifiedNow && completeDocs;
+      if (st === "incomplete") return !c.revoked && !completeDocs;
+      if (st === "approved") return verifiedNow;
+      if (st === "revoked") return !!c.revoked;
+      return true;
+    })
+    .filter((c) => {
+      if (!q) return true;
+      const p = S.profs.find((x) => x.id === c.student_id) || {};
+      return `${p.full_name || ""} ${c.guardian_name || ""} ${c.guardian_phone || ""}`.toLowerCase().includes(q);
+    });
+  return (
+    rows
+      .map((c) => {
+        const p = S.profs.find((x) => x.id === c.student_id) || {};
+        const completeDocs = hasAllConsentDocs(c);
+        const verifiedNow = c.status === "approved" && completeDocs && p.consent_status === "verified";
+        const docSummary = `${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Photo" : "✖ Photo"} · ${c.signature_path ? "✔ Sig" : "✖ Sig"}`;
+        return `<div class="row">
+          <span>
+            <b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate) ?? "—"}
+            <span class="chip ${verifiedNow ? "v" : "sun"}">${verifiedNow ? "Approved" : c.revoked ? "Revoked" : !completeDocs ? "Incomplete docs" : "Pending review"}</span>
+            <br><span class="note">Guardian: ${esc(c.guardian_name || "—")} (${esc(c.relationship || "")}) ${esc(c.guardian_phone || "")} · ${docSummary} · ${c.submitted_at ? new Date(c.submitted_at).toLocaleDateString("en-PH") : ""}</span>
+          </span>
+          <span style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button>
+            ${!c.revoked && !verifiedNow && completeDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button>` : ""}
+            ${c.revoked ? "" : `<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button>`}
+          </span>
+        </div>`;
+      })
+      .join("") || '<p class="note">No matching consents.</p>'
+  );
+}
+
+function admGigsList() {
+  const q = ADM_F.gQuery.trim().toLowerCase();
+  const st = ADM_F.gStatus;
+  const rows = S.gigs
+    .filter((g) => {
+      if (st === "open") return g.st === "open" && g.rs !== "flagged";
+      if (st === "flagged") return g.rs === "flagged";
+      if (st === "featured") return !!g.f;
+      if (st === "closed") return g.st === "closed";
+      return true;
+    })
+    .filter((g) => !q || `${g.t} ${en(g)} ${g.m} ${g.loc || ""}`.toLowerCase().includes(q));
+  return (
+    rows
+      .map(
+        (g) => `<div class="row">
+          <span>${g.f ? "⭐ " : ""}<b>${esc(g.t)}</b> · ${esc(en(g))} · ${esc(g.m)} · <span class="chip">${esc(g.st)}</span> ${g.rs === "flagged" ? '<span class="chip warn">Flagged</span>' : ""}</span>
+          <span style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm alt" onclick="detail(${g.id})">View</button>
+            ${g.rs === "flagged" ? `<button class="btn sm" onclick="gset(${g.id},'approved',null)">Approve</button>` : ""}
+            <button class="btn sm alt" onclick="rpc('admin_feature',{g:${g.id},f:${!g.f}})">${g.f ? "Unfeature" : "⭐ Feature"}</button>
+            <button class="btn sm bad" onclick="rm(${g.id})">Remove</button>
+          </span>
+        </div>`
+      )
+      .join("") || '<p class="note">No matching gigs.</p>'
+  );
+}
+
+function admStudentsList() {
+  const q = ADM_F.sQuery.trim().toLowerCase();
+  const st = ADM_F.sStatus;
+  const verifiedIds = new Set((S.crs || []).filter((c) => c.status === "approved" && hasAllConsentDocs(c)).map((c) => c.student_id));
+  const rows = S.profs
+    .filter((p) => p.role === "student")
+    .filter((p) => {
+      const a = ageOf(p.birthdate);
+      const isMinor = a != null && a < 18;
+      const docMismatch = isMinor && p.consent_status === "verified" && !verifiedIds.has(p.id);
+      if (st === "minor") return isMinor;
+      if (st === "missing_consent") return isMinor && (docMismatch || p.consent_status !== "verified");
+      if (st === "adult") return a != null && a >= 18;
+      if (st === "suspended") return !!p.suspended;
+      return true;
+    })
+    .filter((p) => !q || `${p.full_name || ""} ${p.municipality || ""}`.toLowerCase().includes(q));
+  return (
+    rows
+      .map((p) => {
+        const a = ageOf(p.birthdate);
+        const isMinor = a != null && a < 18;
+        const docMismatch = isMinor && p.consent_status === "verified" && !verifiedIds.has(p.id);
+        return `<div class="row">
+          <span>
+            <b>${esc(p.full_name)}</b> ${p.municipality ? `· ${esc(p.municipality)}` : ""} · age ${a ?? "—"}
+            ${isMinor ? `<span class="chip ${docMismatch ? "sun" : p.consent_status === "verified" ? "v" : "sun"}">${docMismatch ? "⚠ Unverified docs" : `consent ${esc(p.consent_status || "none")}`}</span>` : a != null ? '<span class="chip v">Adult 18+</span>' : '<span class="chip warn">No DOB</span>'}
+            ${p.suspended ? '<span class="chip warn">Suspended</span>' : ""}
+          </span>
+          <span style="display:flex;gap:6px;flex-wrap:wrap">
+            ${docMismatch ? `<button class="btn sm alt" onclick="admRevoke('${p.id}')">Revoke consent</button>` : ""}
+            <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button>
+          </span>
+        </div>`;
+      })
+      .join("") || '<p class="note">No matching Giglers.</p>'
+  );
+}
+
 // Expose handlers globally for inline event attributes (preserving getter/setter descriptors!)
 Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   S, TB, $, act, toast, gg, ss, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap, togglePinMySpot, clearMyPin,
   detail, tog, apply, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
-  postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
+  postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, viewC, viewDocs,
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
-  calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, ageInfo, ageMsg,
-  syncDob, roleSw, gdTog, doAuth, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,
+  calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, openLawInfo, lawLink, ageInfo, ageMsg,
+  syncDob, roleSw, gdTog, doAuth, goSignupWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,
+  copyAdminSqlSync, recheckAdminSync, setAdmFilter, setAdmSearch,
   expEarnings, expFees, expApps, docReport, ics,
   get sb() { return sb; },
   get LM() { return LM; },
@@ -7108,6 +7592,9 @@ async function boot() {
   };
 
   await load();
+  if (S.user && role() === "admin" && ["student", "employer", "login", "signup"].includes(route())) {
+    history.replaceState(null, "", "#admin");
+  }
   if (!wasGamePlaying()) render();
   if (paidReturnId && S.user && role() === "employer") {
     const paidApp = S.apps.find((x) => x.id === paidReturnId);
@@ -7138,10 +7625,13 @@ async function boot() {
         }
         return;
       }
-      if (!nu) S.p = null;
+      if (!nu) {
+        S.p = null;
+        S.adminDbSyncNeeded = false;
+      }
       await load();
       const r = route();
-      if (ev === "SIGNED_IN" && changed && (r === "login" || r === "signup")) {
+      if (ev === "SIGNED_IN" && changed && (r === "login" || r === "signup" || (role() === "admin" && ["student", "employer"].includes(r)))) {
         go(dash());
       } else if (ev === "SIGNED_OUT") {
         go("home");

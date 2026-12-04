@@ -2897,5 +2897,161 @@ button.age-status-chip {
   .resume-cols { grid-template-columns: 1fr; }
 }
 
+/* ---------- Legal Hypertext Links, Command Hero & Filter Bars ---------- */
+a.law-link {
+  color: var(--forest);
+  font-weight: 800;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  padding: 0 2px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+a.law-link:hover {
+  color: var(--coral-deep);
+  text-decoration-style: solid;
+  background: var(--pale);
+}
+a.law-link:focus-visible {
+  outline: 2px solid var(--sun-deep);
+  outline-offset: 2px;
+}
+.law-modal .consent-section {
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+
+.cmd-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  border-radius: 22px;
+  border: 2px solid var(--bd);
+  background: linear-gradient(135deg, var(--card) 0%, var(--pale) 100%);
+  box-shadow: 0 6px 18px rgba(21, 44, 20, 0.06);
+}
+.cmd-hero.admin {
+  border-color: var(--sun-deep);
+  background: linear-gradient(135deg, #FFFDF4 0%, #EDF6E5 100%);
+}
+.cmd-hero-id {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 300px;
+}
+.cmd-hero-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.admin-sync-card {
+  margin-bottom: 14px;
+  border: 2px solid #D97706;
+  background: #FFFBEB;
+  box-shadow: none;
+}
+.sql-snippet {
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--bd);
+  background: #132117;
+  color: #E7F7E3;
+  font: 500 0.78rem/1.45 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow-x: auto;
+  max-height: 180px;
+  white-space: pre;
+}
+
+.adm-filter-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1.5px dashed var(--bd);
+}
+.adm-search {
+  flex: 1 1 220px;
+  max-width: 320px;
+  min-height: 38px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1.5px solid var(--input-bd);
+  background: var(--input-bg);
+  color: var(--ink);
+  font: 600 0.86rem "Plus Jakarta Sans", sans-serif;
+}
+.adm-search:focus {
+  outline: none;
+  border-color: var(--forest);
+  box-shadow: 0 0 0 3px rgba(47, 104, 68, 0.14);
+}
+
+.auth-err-hint {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1.5px solid #D97706;
+  background: #FFFBEB;
+  color: #78350F;
+  font-size: 0.86rem;
+}
+
+:root[data-theme="dark"] .cmd-hero.admin {
+  border-color: #D97706;
+  background: linear-gradient(135deg, #1E2C1B 0%, #272210 100%);
+}
+:root[data-theme="dark"] .admin-sync-card,
+:root[data-theme="dark"] .auth-err-hint {
+  background: #2A2109;
+  color: #FDE68A;
+  border-color: #D97706;
+}
+:root[data-theme="dark"] a.law-link {
+  color: #F6C453;
+}
+:root[data-theme="dark"] a.law-link:hover {
+  color: #FFFDF4;
+  background: #223326;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cmd-hero.admin {
+    border-color: #D97706;
+    background: linear-gradient(135deg, #1E2C1B 0%, #272210 100%);
+  }
+  :root:not([data-theme="light"]) .admin-sync-card,
+  :root:not([data-theme="light"]) .auth-err-hint {
+    background: #2A2109;
+    color: #FDE68A;
+    border-color: #D97706;
+  }
+  :root:not([data-theme="light"]) a.law-link {
+    color: #F6C453;
+  }
+  :root:not([data-theme="light"]) a.law-link:hover {
+    color: #FFFDF4;
+    background: #223326;
+  }
+}
+@media (max-width: 640px) {
+  .cmd-hero { padding: 14px 16px; }
+  .adm-search { max-width: 100%; width: 100%; }
+}
+
 
 

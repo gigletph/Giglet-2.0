@@ -333,17 +333,24 @@ $$;
 create or replace function handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
-  r text := coalesce(new.raw_user_meta_data->>'role', 'student');
+  em text := lower(coalesce(new.email, ''));
+  is_adm boolean := em in ('usegiglet.ph+admin@gmail.com', 'admin@giglet.site');
+  r text := case when is_adm then 'admin' else coalesce(new.raw_user_meta_data->>'role', 'student') end;
   av text := 'off';
   bd date := null;
-  nm text := coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), nullif(trim(new.raw_user_meta_data->>'name'), ''), split_part(coalesce(new.email, 'Gigler'), '@', 1));
-begin
-  if r not in ('student', 'employer') then r := 'student'; end if;
-  begin
-    bd := nullif(new.raw_user_meta_data->>'birthdate', '')::date;
-  exception when others then
-    bd := null;
+  nm text := case
+    when is_adm then coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), 'Giglet Admin')
+    else coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), nullif(trim(new.raw_user_meta_data->>'name'), ''), split_part(coalesce(new.email, 'Gigler'), '@', 1))
   end;
+begin
+  if r not in ('student', 'employer', 'admin') then r := 'student'; end if;
+  if r <> 'admin' then
+    begin
+      bd := nullif(new.raw_user_meta_data->>'birthdate', '')::date;
+    exception when others then
+      bd := null;
+    end;
+  end if;
   select v into av from app_config where k = 'auto_verify' limit 1;
 
   insert into profiles (
@@ -354,7 +361,7 @@ begin
     new.id,
     r,
     nm,
-    nullif(new.raw_user_meta_data->>'business_name', ''),
+    case when r = 'admin' then null else nullif(new.raw_user_meta_data->>'business_name', '') end,
     bd,
     nullif(new.raw_user_meta_data->>'municipality', ''),
     nullif(new.raw_user_meta_data->>'school', ''),
@@ -364,12 +371,21 @@ begin
     nullif(new.raw_user_meta_data->>'guardian_name', ''),
     nullif(new.raw_user_meta_data->>'guardian_phone', ''),
     case
+      when r = 'admin' then 'none'
       when r = 'student' and bd is not null and date_part('year', age(bd)) >= 18 then 'verified'
       when r = 'student' and bd is not null then 'pending'
       else 'none'
     end,
-    case when r = 'employer' and coalesce(av, 'off') = 'on' then true else false end,
-    case when r = 'employer' and coalesce(av, 'off') = 'on' then 'auto' else 'manual' end
+    case
+      when r = 'admin' then true
+      when r = 'employer' and coalesce(av, 'off') = 'on' then true
+      else false
+    end,
+    case
+      when r = 'admin' then 'admin'
+      when r = 'employer' and coalesce(av, 'off') = 'on' then 'auto'
+      else 'manual'
+    end
   )
   on conflict (id) do nothing;
   return new;
@@ -987,6 +1003,8 @@ create or replace function ensure_profile() returns void
 language plpgsql security definer set search_path = public as $$
 declare
   uid uuid := auth.uid();
+  jwt_email text := lower(coalesce(auth.jwt()->>'email', ''));
+  is_adm boolean := jwt_email in ('usegiglet.ph+admin@gmail.com', 'admin@giglet.site');
   u record;
   r text;
   bd date := null;
@@ -994,17 +1012,39 @@ declare
   av text := 'off';
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
-  if exists (select 1 from profiles where id = uid) then return; end if;
+
+  if exists (select 1 from profiles where id = uid) then
+    if is_adm then
+      perform set_config('giglet.trusted_rpc', '1', true);
+      update profiles
+      set role = 'admin',
+          verified = true,
+          verify_level = 'admin',
+          consent_status = 'none',
+          birthdate = null,
+          full_name = case
+            when lower(coalesce(trim(full_name), '')) in ('', 'usegiglet.ph+admin', 'admin', 'gigler') then 'Giglet Admin'
+            else full_name
+          end
+      where id = uid and (role <> 'admin' or not coalesce(verified, false));
+    end if;
+    return;
+  end if;
 
   select * into u from auth.users where id = uid;
-  r := coalesce(u.raw_user_meta_data->>'role', 'student');
-  if r not in ('student', 'employer') then r := 'student'; end if;
-  begin
-    bd := nullif(u.raw_user_meta_data->>'birthdate', '')::date;
-  exception when others then
-    bd := null;
+  r := case when is_adm then 'admin' else coalesce(u.raw_user_meta_data->>'role', 'student') end;
+  if r not in ('student', 'employer', 'admin') then r := 'student'; end if;
+  if r <> 'admin' then
+    begin
+      bd := nullif(u.raw_user_meta_data->>'birthdate', '')::date;
+    exception when others then
+      bd := null;
+    end;
+  end if;
+  nm := case
+    when r = 'admin' then coalesce(nullif(trim(u.raw_user_meta_data->>'full_name'), ''), 'Giglet Admin')
+    else coalesce(nullif(trim(u.raw_user_meta_data->>'full_name'), ''), nullif(trim(u.raw_user_meta_data->>'name'), ''), split_part(coalesce(u.email, 'Gigler'), '@', 1))
   end;
-  nm := coalesce(nullif(trim(u.raw_user_meta_data->>'full_name'), ''), nullif(trim(u.raw_user_meta_data->>'name'), ''), split_part(coalesce(u.email, 'Gigler'), '@', 1));
   select v into av from app_config where k = 'auto_verify' limit 1;
 
   insert into profiles (
@@ -1013,7 +1053,7 @@ begin
     consent_status, verified, verify_level
   ) values (
     uid, r, nm,
-    nullif(u.raw_user_meta_data->>'business_name', ''),
+    case when r = 'admin' then null else nullif(u.raw_user_meta_data->>'business_name', '') end,
     bd,
     nullif(u.raw_user_meta_data->>'municipality', ''),
     nullif(u.raw_user_meta_data->>'school', ''),
@@ -1023,12 +1063,21 @@ begin
     nullif(u.raw_user_meta_data->>'guardian_name', ''),
     nullif(u.raw_user_meta_data->>'guardian_phone', ''),
     case
+      when r = 'admin' then 'none'
       when r = 'student' and bd is not null and date_part('year', age(bd)) >= 18 then 'verified'
       when r = 'student' and bd is not null then 'pending'
       else 'none'
     end,
-    case when r = 'employer' and coalesce(av, 'off') = 'on' then true else false end,
-    case when r = 'employer' and coalesce(av, 'off') = 'on' then 'auto' else 'manual' end
+    case
+      when r = 'admin' then true
+      when r = 'employer' and coalesce(av, 'off') = 'on' then true
+      else false
+    end,
+    case
+      when r = 'admin' then 'admin'
+      when r = 'employer' and coalesce(av, 'off') = 'on' then 'auto'
+      else 'manual'
+    end
   ) on conflict (id) do nothing;
 end $$;
 grant execute on function ensure_profile() to authenticated;
@@ -1286,9 +1335,12 @@ declare
   has_activity boolean := false;
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
-  if p_role not in ('student', 'employer') then raise exception 'Invalid role'; end if;
-
   select role, birthdate, consent_status into cur_role, cur_bd, cur_consent from profiles where id = uid;
+  if cur_role = 'admin' or lower(coalesce(auth.jwt()->>'email', '')) in ('usegiglet.ph+admin@gmail.com', 'admin@giglet.site') then
+    perform ensure_profile();
+    return;
+  end if;
+  if p_role not in ('student', 'employer') then raise exception 'Invalid role'; end if;
   select (
     exists (select 1 from applications where student_id = uid)
     or exists (select 1 from gigs where employer_id = uid)
@@ -1407,8 +1459,19 @@ begin
 end $$;
 grant execute on function admin_resolve_safety_alert(bigint, text) to authenticated;
 
--- 10. Optional Admin Setup Helper (run after creating the user in Authentication -> Users)
--- insert into public.profiles (id, role, full_name, verified)
--- select id, 'admin', 'Giglet Admin', true from auth.users where email = 'usegiglet.ph+admin@gmail.com'
--- on conflict (id) do update set role = 'admin', verified = true;
+-- 10. Auto-Promote Platform Admin Accounts (idempotent, safe to re-run)
+insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)
+select id, 'admin', 'Giglet Admin', true, 'admin', 'none', null
+from auth.users
+where lower(email) in ('usegiglet.ph+admin@gmail.com', 'admin@giglet.site')
+on conflict (id) do update
+  set role = 'admin',
+      verified = true,
+      verify_level = 'admin',
+      consent_status = 'none',
+      birthdate = null,
+      full_name = case
+        when lower(coalesce(trim(public.profiles.full_name), '')) in ('', 'usegiglet.ph+admin', 'admin', 'gigler') then 'Giglet Admin'
+        else public.profiles.full_name
+      end;
 
