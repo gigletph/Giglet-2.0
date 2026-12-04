@@ -101,7 +101,18 @@ const S = {
 
 const ADMIN_EMAILS = new Set(["usegiglet.ph+admin@gmail.com", "admin@giglet.site"]);
 const isAdminEmail = (u = S.user) => ADMIN_EMAILS.has(String(u?.email || "").trim().toLowerCase());
-const ADM_SQL_SYNC = `insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)
+const ADM_SQL_SYNC = `alter table public.profiles add column if not exists verify_level text default 'manual';
+alter table public.profiles add column if not exists consent_status text default 'none';
+alter table public.profiles add column if not exists verified boolean default false;
+alter table public.profiles add column if not exists birthdate date;
+alter table public.profiles add column if not exists suspended boolean default false;
+alter table public.profiles add column if not exists app_state jsonb default '{}'::jsonb;
+do $$ begin
+  alter table public.profiles drop constraint if exists profiles_consent_status_check;
+  alter table public.profiles add constraint profiles_consent_status_check check (consent_status in ('none', 'pending', 'submitted', 'verified', 'revoked'));
+exception when others then null;
+end $$;
+insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)
 select id, 'admin', 'Giglet Admin', true, 'admin', 'none', null
 from auth.users
 where lower(email) in ('usegiglet.ph+admin@gmail.com', 'admin@giglet.site')
@@ -623,7 +634,7 @@ async function load() {
       S.profs = a.data || [];
       S.reps = b.data || [];
     } else if (role() === "admin") {
-      S.profs = S.p ? [S.p] : [];
+      S.profs = [];
       S.reps = [];
     }
     await loadExtra();
@@ -1375,7 +1386,7 @@ const views = {
         </div>
         <p class="auth-sub">Enter your email</p>
         <form onsubmit="sendReset(event)">
-          <input class="auth-pill" type="email" name="em" placeholder="Email" aria-label="Email" required autocomplete="email">
+          <input class="auth-pill" type="email" name="em" placeholder="Email" aria-label="Email" required autocomplete="email" value="${esc(PREFILL_EMAIL || "")}">
           <button type="submit" class="btn auth-submit dark-pill">Reset password</button>
         </form>
       </div>
@@ -2056,7 +2067,7 @@ const views = {
             <div>
               <span class="chip sun" style="margin:0 0 6px">⚠️ One-Time Supabase 2.0 Admin Sync Needed</span>
               <h3 style="margin:0 0 4px">Promote ${esc(S.user?.email || "admin account")} inside your Supabase 2.0 database</h3>
-              <p class="note" style="margin:0">You are recognized as Admin here (no Gigler verification or DOB required), but your Supabase database row still says <code>role = 'student'</code>, so RLS hides other users' queues until you run this SQL once in <b>Supabase → SQL Editor</b>:</p>
+              <p class="note" style="margin:0">You are recognized as Admin here (no Gigler verification or DOB required), but your Supabase database row still says <code>role = 'student'</code>, so RLS hides other users' queues until you run this SQL once in <b>Supabase → SQL Editor</b> (also adds any missing <code>verify_level</code> column automatically; run <code>giglet-supabase-complete.sql</code> once if your database is brand-new or missing consent/safety RPCs):</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" class="btn sm sun" onclick="copyAdminSqlSync()">📋 Copy Admin SQL</button>
@@ -2383,6 +2394,7 @@ function auth(su) {
   for (let y = currentYear - 10; y >= 1960; y--) years.push(y);
   const days = Array.from({ length: 31 }, (_, i) => i + 1);
 
+  const preEmp = su && /\+?employer\b/i.test(PREFILL_EMAIL || "");
   return `<section class="auth-shell">
     <div class="card auth-card">
       <div class="auth-brand">
@@ -2405,11 +2417,11 @@ function auth(su) {
             ? `<div class="auth-extra-box">
                 <label>${esc(tx.iAmA)}</label>
                 <select name="role" onchange="roleSw(this.value)">
-                  <option value="student">${esc(tx.studentRole)}</option>
-                  <option value="employer">${esc(tx.employerRole)}</option>
+                  <option value="student" ${preEmp ? "" : "selected"}>${esc(tx.studentRole)}</option>
+                  <option value="employer" ${preEmp ? "selected" : ""}>${esc(tx.employerRole)}</option>
                 </select>
                 <label>${esc(tx.fullName)}</label><input name="name" required maxlength="100" autocomplete="name">
-                <div id="sx">
+                <div id="sx" style="display:${preEmp ? "none" : "block"}">
                   <label>${esc(tx.dob)}</label>
                   <div class="dob-grid">
                     <select id="bd_m" aria-label="${esc(tx.month)}" onchange="syncDob()">
@@ -2428,13 +2440,13 @@ function auth(su) {
                   <input type="hidden" name="bd" id="bd">
                   <span class="note">${esc(tx.dobHint)}</span>
 
-                  <label>${esc(tx.city)}</label><select name="mu">${muOpts("")}</select>
+                  <label>${esc(tx.city)}</label><select name="mu" ${preEmp ? "" : "required"}>${muOpts("")}</select>
                   <label>${esc(tx.school)}</label><input name="sc">
                   <label>${esc(tx.mobile)}</label><input name="ph" ${PHA}>
 
                   <h3 style="margin-top:14px">${esc(tx.emergTitle)}</h3>
-                  <label>${esc(tx.emergName)}</label><input name="ecn" required maxlength="100">
-                  <label>${esc(tx.emergPhone)}</label><input name="ecp" required ${PHA}>
+                  <label>${esc(tx.emergName)}</label><input name="ecn" ${preEmp ? "" : "required"} maxlength="100">
+                  <label>${esc(tx.emergPhone)}</label><input name="ecp" ${preEmp ? "" : "required"} ${PHA}>
 
                   <div id="gd" style="display:none">
                     <h3 style="margin-top:14px">${esc(tx.guardTitle)}</h3>
@@ -2443,10 +2455,10 @@ function auth(su) {
                     <p class="note">Your guardian will also complete a quick consent link after you sign up.</p>
                   </div>
                 </div>
-                <div id="ex" style="display:none">
-                  <label>${esc(tx.bizName)}</label><input name="biz" maxlength="120">
-                  <label>${esc(tx.bizPhone)}</label><input name="bph" ${PHA}>
-                  <label>${esc(tx.city)}</label><select name="mu2">${muOpts("")}</select>
+                <div id="ex" style="display:${preEmp ? "block" : "none"}">
+                  <label>${esc(tx.bizName)}</label><input name="biz" ${preEmp ? "required" : ""} maxlength="120">
+                  <label>${esc(tx.bizPhone)}</label><input name="bph" ${preEmp ? "required" : ""} ${PHA}>
+                  <label>${esc(tx.city)}</label><select name="mu2" ${preEmp ? "required" : ""}>${muOpts("")}</select>
                 </div>
                 <label style="font-weight:600;display:flex;align-items:flex-start;gap:6px;margin-top:12px">
                   <input type="checkbox" required style="margin-top:4px">
@@ -2483,6 +2495,11 @@ function auth(su) {
 function goSignupWithEmail(em = "") {
   PREFILL_EMAIL = String(em || "").trim();
   go("signup");
+}
+
+function goResetWithEmail(em = "") {
+  PREFILL_EMAIL = String(em || "").trim();
+  go("reset");
 }
 
 function syncDob() {
@@ -2575,7 +2592,7 @@ async function doAuth(e, su) {
               <p class="note" style="margin:4px 0 8px">Fresh Supabase 2.0 projects do not auto-copy old test users. If you haven't created <b>${esc(f.em)}</b> here yet, sign up first or reset your password:</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button type="button" class="btn sm sun" onclick="goSignupWithEmail('${esc(f.em)}')">Create account with this email →</button>
-                <button type="button" class="btn sm alt" onclick="go('reset')">Reset password</button>
+                <button type="button" class="btn sm alt" onclick="goResetWithEmail('${esc(f.em)}')">Reset password</button>
               </div>
             </div>`;
           }
@@ -5741,7 +5758,13 @@ async function upV() {
   const u = await sb.storage.from("consent-docs").upload(path, f, { contentType: f.type || (ext === "pdf" ? "application/pdf" : "image/jpeg") });
   if (u.error) return toast(u.error.message);
   const r = await sb.rpc("submit_verification", { p: path });
-  if (r.error) return toast(r.error.message);
+  if (r.error) {
+    return toast(
+      /verify_level|submit_verification|does not exist/i.test(r.error.message)
+        ? "Run the updated giglet-supabase-complete.sql in Supabase SQL Editor first."
+        : r.error.message
+    );
+  }
   await load();
   toast("Document submitted for verification.");
   render();
@@ -7501,7 +7524,7 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
   calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, openLawInfo, lawLink, ageInfo, ageMsg,
-  syncDob, roleSw, gdTog, doAuth, goSignupWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,
+  syncDob, roleSw, gdTog, doAuth, goSignupWithEmail, goResetWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,
   copyAdminSqlSync, recheckAdminSync, setAdmFilter, setAdmSearch,
   expEarnings, expFees, expApps, docReport, ics,
   get sb() { return sb; },

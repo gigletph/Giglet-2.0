@@ -141,7 +141,7 @@ create table if not exists consent_requests (
   id bigint generated always as identity primary key,
   student_id uuid not null references profiles(id) on delete cascade,
   token text not null unique,
-  status text not null default 'pending' check (status in ('pending', 'approved', 'expired')),
+  status text not null default 'pending' check (status in ('pending', 'submitted', 'approved', 'expired')),
   guardian_name text,
   relationship text,
   guardian_phone text,
