@@ -3053,5 +3053,55 @@ a.law-link:focus-visible {
   .adm-search { max-width: 100%; width: 100%; }
 }
 
+.cashout-hero {
+  border: 2px solid var(--forest);
+  background: linear-gradient(135deg, #F6FBF2 0%, #FFFDF4 100%);
+}
+.cashout-hero-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.co-gig-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+.co-gig-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--bd);
+  background: var(--pale);
+  font-weight: 600;
+  cursor: pointer;
+}
+.co-gig-item span {
+  flex: 1;
+}
+.admin-settle-card {
+  border: 2px solid #D97706;
+  background: linear-gradient(135deg, #FFFBEB 0%, #FFFFFF 100%);
+}
+:root[data-theme="dark"] .cashout-hero {
+  background: linear-gradient(135deg, #1B2B20 0%, #202819 100%);
+}
+:root[data-theme="dark"] .admin-settle-card {
+  background: linear-gradient(135deg, #27200B 0%, #1C261D 100%);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cashout-hero {
+    background: linear-gradient(135deg, #1B2B20 0%, #202819 100%);
+  }
+  :root:not([data-theme="light"]) .admin-settle-card {
+    background: linear-gradient(135deg, #27200B 0%, #1C261D 100%);
+  }
+}
+
 
 

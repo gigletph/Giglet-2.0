@@ -33,6 +33,12 @@ import {
   analyzeMinorSafetyText,
   GIG_REWARDS,
   computeGigRewards,
+  formatCashOutRef,
+  parseFeeSettlementNote,
+  computeAdminRevenueSummary,
+  detectTrollOrFakeGig,
+  computeEmployerRiskProfile,
+  computePlatformUnitEconomics,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 
@@ -294,3 +300,154 @@ test("i18n translations have full key parity across en, fil, ceb, hil", () => {
     }
   }
 });
+
+test("parseFeeSettlementNote & computeAdminRevenueSummary accurately track revenue, GMV, and settlements", () => {
+  assert.match(formatCashOutRef(1234), /^CO-\d{4}$/);
+
+  const parsed = parseFeeSettlementNote({
+    id: 55,
+    name: "Mang Ben Bakery",
+    email: "ben@bakery.ph",
+    topic: "Platform Fee Settlement",
+    status: "New",
+    message: "[FEE_SETTLEMENT] emp:emp-1 | gigs:3 | amount:60 | channel:GCash | ref:GC-998811 | note:Paid via Express Send",
+    created_at: "2026-12-01T08:00:00Z",
+  });
+  assert.equal(parsed.empId, "emp-1");
+  assert.equal(parsed.gigsCount, 3);
+  assert.equal(parsed.amount, 60);
+  assert.equal(parsed.channel, "GCash");
+  assert.equal(parsed.ref, "GC-998811");
+  assert.equal(parseFeeSettlementNote({ topic: "Bug", message: "hello" }), null);
+
+  const rev = computeAdminRevenueSummary(
+    [
+      { id: 1, gig_id: 10, status: "Completed", fee_paid: true },
+      { id: 2, gig_id: 11, status: "Completed", fee_paid: false },
+      { id: 3, gig_id: 12, status: "Completed", fee_paid: false },
+      { id: 4, gig_id: 13, status: "Accepted", fee_paid: false },
+    ],
+    [
+      { id: 10, eid: "emp-1", r: 100, hr: 4, stt: "08:00", ett: "12:00" }, // 400
+      { id: 11, eid: "emp-1", r: 100, hr: 3, stt: "09:00", ett: "12:00" }, // 300
+      { id: 12, eid: "emp-2", r: 150, hr: 4, stt: "13:00", ett: "17:00" }, // 600
+      { id: 13, eid: "emp-2", r: 100, hr: 4, stt: "08:00", ett: "12:00" }, // ignored (not completed)
+    ],
+    [
+      { id: "emp-1", business_name: "Mang Ben Bakery", municipality: "Surallah", verified: true },
+      { id: "emp-2", business_name: "Koronadal Print", municipality: "Koronadal City", verified: true },
+    ],
+    20
+  );
+
+  assert.equal(rev.completedCount, 3);
+  assert.equal(rev.collectedCount, 1);
+  assert.equal(rev.pendingCount, 2);
+  assert.equal(rev.collectedFees, 20);
+  assert.equal(rev.pendingFees, 40);
+  assert.equal(rev.totalFees, 60);
+  assert.equal(rev.totalGmv, 1300);
+  assert.equal(rev.collectionRate, 33);
+  assert.equal(rev.perEmployer[0].empId, "emp-1"); // both have 20 pending, emp-1 has 700 GMV > 600 GMV
+  assert.equal(rev.perEmployer[0].feesPaid, 20);
+  assert.equal(rev.perEmployer[0].feesPending, 20);
+});
+
+test("detectTrollOrFakeGig blocks scams/duplicates/spam and flags vague or gibberish booth posts", () => {
+  const empVerified = { id: "e1", verified: true, verification_path: "doc.jpg" };
+  const empUnverified = { id: "e2", verified: false, verification_path: "" };
+
+  const clean = detectTrollOrFakeGig(
+    {
+      title: "Weekend Bakery Booth Crew",
+      description: "Assist customers and pack bread boxes at Koronadal Public Market.",
+      mode: "physical",
+      location_address: "Koronadal Public Market Stall 14",
+      rate: 90,
+      work_date: "2026-12-20",
+      employer_id: "e1",
+    },
+    empVerified,
+    []
+  );
+  assert.equal(clean.risk, "safe");
+  assert.equal(clean.autoReviewStatus, "approved");
+
+  const scam = detectTrollOrFakeGig(
+    {
+      title: "Easy Money Encoder",
+      description: "Send GCash ₱200 registration fee first to activate your account.",
+      mode: "online",
+      rate: 150,
+      work_date: "2026-12-20",
+      employer_id: "e2",
+    },
+    empUnverified,
+    []
+  );
+  assert.equal(scam.risk, "block");
+  assert.equal(scam.autoReviewStatus, "flagged");
+
+  const troll = detectTrollOrFakeGig(
+    {
+      title: "asdfg qwert booth",
+      description: "haha sample test gigggggg at anywhere",
+      mode: "physical",
+      location_address: "anywhere",
+      rate: 5000,
+      work_date: "2026-12-20",
+      employer_id: "e2",
+    },
+    empUnverified,
+    []
+  );
+  assert.equal(troll.risk, "flag");
+  assert.equal(troll.autoReviewStatus, "flagged");
+  assert.ok(troll.reasons.length >= 3);
+
+  const unverifiedFlood = detectTrollOrFakeGig(
+    {
+      title: "Booth Helper 3",
+      description: "Help set up drinks stall for weekend school bazaar.",
+      mode: "physical",
+      location_address: "Gensan Drive Booth 3",
+      rate: 80,
+      work_date: "2026-12-22",
+      employer_id: "e2",
+    },
+    empUnverified,
+    [
+      { id: 1, eid: "e2", t: "Booth 1", d: "2026-12-20", st: "open" },
+      { id: 2, eid: "e2", t: "Booth 2", d: "2026-12-21", st: "open" },
+    ]
+  );
+  assert.equal(unverifiedFlood.risk, "block");
+});
+
+test("computeEmployerRiskProfile & computePlatformUnitEconomics compute break-even & fee debt", () => {
+  const risk = computeEmployerRiskProfile(
+    { id: "e1", verified: false },
+    [{ id: 1, st: "open", rs: "flagged" }],
+    [
+      { gig_id: 1, status: "Completed", fee_paid: false },
+      { gig_id: 1, status: "Completed", fee_paid: false },
+      { gig_id: 1, status: "Completed", fee_paid: false },
+      { gig_id: 1, status: "Completed", fee_paid: false },
+      { gig_id: 1, status: "Completed", fee_paid: false },
+    ],
+    [{ gig_id: 1, status: "Open" }],
+    20
+  );
+  assert.equal(risk.unpaidCount, 5);
+  assert.equal(risk.pendingFees, 100);
+  assert.equal(risk.feeLocked, true);
+  assert.equal(risk.riskLevel, "high");
+
+  const econ = computePlatformUnitEconomics({ completedGigsMonth: 1000, feePerGig: 20, fixedMonthlyCostPhp: 1500 });
+  assert.equal(econ.grossRevenue, 20000);
+  assert.equal(econ.estimatedTax, 600);
+  assert.equal(econ.netProfit, 17900);
+  assert.equal(econ.breakEvenGigs, 78);
+  assert.ok(econ.profitMarginPct >= 85);
+});
+

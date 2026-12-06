@@ -398,6 +398,8 @@ const PUBLIC_FILES = new Map([
   ["/index.html", "index.html"],
   ["/sw.js", "sw.js"],
   ["/manifest.webmanifest", "manifest.webmanifest"],
+  ["/robots.txt", "robots.txt"],
+  ["/sitemap.xml", "sitemap.xml"],
   ["/favicon.svg", "favicon.svg"],
   ["/icon-192.png", "icon-192.png"],
   ["/icon-512.png", "icon-512.png"],

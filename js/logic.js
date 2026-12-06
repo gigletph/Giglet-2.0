@@ -894,3 +894,251 @@ export function computeGigRewards(completedApps = [], certsCount = 0) {
   };
 }
 
+export function formatCashOutRef(seed = Date.now()) {
+  const num = Math.abs(Math.floor(Number(seed) || Date.now())) % 9000 + 1000;
+  return `CO-${num}`;
+}
+
+export function parseFeeSettlementNote(fb) {
+  if (!fb) return null;
+  const msg = String(fb.message || "").trim();
+  const isTag = msg.startsWith("[FEE_SETTLEMENT]");
+  if (!isTag && fb.topic !== "Platform Fee Settlement") return null;
+
+  const raw = isTag ? msg.slice("[FEE_SETTLEMENT]".length).trim() : msg;
+  const parts = {};
+  raw.split("|").forEach((seg) => {
+    const idx = seg.indexOf(":");
+    if (idx > 0) {
+      const k = seg.slice(0, idx).trim().toLowerCase();
+      const v = seg.slice(idx + 1).trim();
+      parts[k] = v;
+    }
+  });
+
+  const amount = Number(String(parts.amount || "").replace(/[^\d.]/g, "")) || 0;
+  const gigsCount = Number(String(parts.gigs || "").replace(/[^\d]/g, "")) || 0;
+  return {
+    id: fb.id,
+    empId: parts.emp || "",
+    gigsCount,
+    amount,
+    channel: parts.channel || "Direct Transfer",
+    ref: parts.ref || "",
+    note: parts.note || "",
+    name: fb.name || "Employer",
+    email: fb.email || "",
+    status: fb.status || "New",
+    createdAt: fb.created_at || null,
+  };
+}
+
+export function computeAdminRevenueSummary(apps = [], gigs = [], employers = [], feePerGig = 20) {
+  const appList = Array.isArray(apps) ? apps : [];
+  const gigList = Array.isArray(gigs) ? gigs : [];
+  const empList = Array.isArray(employers) ? employers : [];
+  const gigById = new Map();
+  for (const g of gigList) {
+    if (g && g.id != null) gigById.set(g.id, g);
+  }
+
+  const perEmpMap = new Map();
+  for (const e of empList) {
+    if (!e || !e.id) continue;
+    perEmpMap.set(e.id, {
+      empId: e.id,
+      name: e.business_name || e.full_name || "Employer",
+      municipality: e.municipality || "",
+      verified: !!e.verified,
+      completedCount: 0,
+      paidCount: 0,
+      unpaidCount: 0,
+      gmv: 0,
+      feesPaid: 0,
+      feesPending: 0,
+    });
+  }
+
+  let completedCount = 0;
+  let collectedCount = 0;
+  let pendingCount = 0;
+  let totalGmv = 0;
+
+  for (const a of appList) {
+    if (!a || a.status !== "Completed") continue;
+    completedCount += 1;
+    const g = gigById.get(a.gig_id);
+    const pay = g ? calculatePay(g) : 0;
+    totalGmv += pay;
+    const isPaid = Boolean(a.fee_paid);
+    if (isPaid) collectedCount += 1;
+    else pendingCount += 1;
+
+    const eid = g?.eid ?? g?.employer_id;
+    if (eid) {
+      if (!perEmpMap.has(eid)) {
+        perEmpMap.set(eid, {
+          empId: eid,
+          name: "Employer",
+          municipality: g?.m || "",
+          verified: false,
+          completedCount: 0,
+          paidCount: 0,
+          unpaidCount: 0,
+          gmv: 0,
+          feesPaid: 0,
+          feesPending: 0,
+        });
+      }
+      const row = perEmpMap.get(eid);
+      row.completedCount += 1;
+      row.gmv += pay;
+      if (isPaid) {
+        row.paidCount += 1;
+        row.feesPaid += feePerGig;
+      } else {
+        row.unpaidCount += 1;
+        row.feesPending += feePerGig;
+      }
+    }
+  }
+
+  const perEmployer = Array.from(perEmpMap.values()).sort(
+    (a, b) => b.feesPending - a.feesPending || b.gmv - a.gmv || a.name.localeCompare(b.name)
+  );
+
+  return {
+    completedCount,
+    collectedCount,
+    pendingCount,
+    collectedFees: collectedCount * feePerGig,
+    pendingFees: pendingCount * feePerGig,
+    totalFees: completedCount * feePerGig,
+    totalGmv,
+    collectionRate: completedCount ? Math.round((collectedCount / completedCount) * 100) : 0,
+    perEmployer,
+  };
+}
+
+const TROLL_TEXT_RE = /\b(asdf+|qwer+|zxcv+|test\s*gig|sample\s*post|fake\s*gig|lorem\s*ipsum|troll|prank|scam|budol|free\s*money|easy\s*millions)\b/i;
+const SCAM_PHRASE_RE = /(registration\s*fee|placement\s*fee|processing\s*fee|send\s*(gcash|maya|money|load)|deposit\s*first|pay\s*before|cash\s*bond|networking|pyramiding|crypto\s*signal|binary\s*option|telegram\s*only|pm\s*for\s*fee|investment\s*slot)/i;
+const VAGUE_ADDR_RE = /^(anywhere|secret|tba|to be announced|dm me|pm me|pm|n\/a|none|unknown|test|sample|home|my house|secret place|\.+|-+)$/i;
+
+export function detectTrollOrFakeGig(gig = {}, employerProfile = null, existingGigs = []) {
+  const title = String(gig.title ?? gig.t ?? "").trim();
+  const desc = String(gig.description ?? gig.x ?? "").trim();
+  const reqs = String(gig.requirements ?? gig.q ?? "").trim();
+  const perks = String(gig.perks ?? gig.p ?? "").trim();
+  const mode = gig.mode || "physical";
+  const addr = String(gig.location_address ?? gig.loc ?? "").trim();
+  const rate = Number(gig.rate ?? gig.r ?? 0) || 0;
+  const dateStr = String(gig.work_date ?? gig.d ?? "");
+  const eid = gig.employer_id ?? gig.eid ?? employerProfile?.id ?? "";
+  const gigId = gig.id ?? null;
+
+  const blockReasons = [];
+  const flagReasons = [];
+
+  if (title.length < 5) {
+    blockReasons.push("Gig title must be at least 5 meaningful characters.");
+  }
+  if (desc.length < 12) {
+    blockReasons.push("Please add a clear description (at least 12 characters) explaining the actual tasks.");
+  }
+  if (rate < MIN_RATE) {
+    blockReasons.push(`Minimum rate is ₱${MIN_RATE}/hr (Region XII minimum wage).`);
+  }
+
+  const combined = `${title} ${desc} ${reqs} ${perks}`.trim();
+  if (SCAM_PHRASE_RE.test(combined)) {
+    blockReasons.push("Blocked by Anti-Scam Filter: requesting registration/placement fees, GCash deposits, networking, or Telegram-only off-platform solicitation is prohibited.");
+  }
+  if (TROLL_TEXT_RE.test(combined) || /(.)\1{4,}/.test(combined)) {
+    flagReasons.push("Contains placeholder, repeated characters, or troll/spam wording.");
+  }
+  if (rate > 1200) {
+    flagReasons.push(`Unusually high rate (₱${rate}/hr) flagged for admin verification against clickbait/fake pay.`);
+  }
+  if (mode !== "online") {
+    if (!addr || addr.length < 5 || VAGUE_ADDR_RE.test(addr)) {
+      flagReasons.push("Physical booth/venue address looks vague or fake; provide a verifiable store, mall, street, or barangay.");
+    }
+  }
+
+  const mine = (Array.isArray(existingGigs) ? existingGigs : []).filter((g) => g && (g.eid ?? g.employer_id) === eid && g.id !== gigId);
+  const normTitle = title.toLowerCase().replace(/\s+/g, " ");
+  const hasDuplicate = normTitle && dateStr && mine.some((g) => String(g.t ?? g.title ?? "").trim().toLowerCase().replace(/\s+/g, " ") === normTitle && String(g.d ?? g.work_date ?? "") === dateStr && (g.st ?? g.status ?? "open") === "open");
+  if (hasDuplicate) {
+    blockReasons.push("Duplicate listing detected for the same gig title and date.");
+  }
+
+  const openCount = mine.filter((g) => (g.st ?? g.status ?? "open") === "open").length;
+  if (!gigId && employerProfile && !employerProfile.verified && openCount >= 2) {
+    blockReasons.push("Unverified employers can keep at most 2 active booths/listings at once. Upload a permit or valid ID for Verified ✔ status.");
+  }
+
+  if (employerProfile && !employerProfile.verified && !employerProfile.verification_path && flagReasons.length) {
+    flagReasons.push("Employer has not uploaded verification documents yet.");
+  }
+
+  const reasons = [...blockReasons, ...flagReasons];
+  const risk = blockReasons.length ? "block" : flagReasons.length ? "flag" : "safe";
+  return {
+    risk,
+    autoReviewStatus: risk === "safe" ? "approved" : "flagged",
+    reasons,
+    summary: reasons.join(" "),
+    unverifiedOpenCount: openCount,
+  };
+}
+
+export function computeEmployerRiskProfile(employer = {}, employerGigs = [], employerApps = [], openReports = [], feePerGig = FEE) {
+  const gigs = Array.isArray(employerGigs) ? employerGigs : [];
+  const apps = Array.isArray(employerApps) ? employerApps : [];
+  const reps = Array.isArray(openReports) ? openReports : [];
+  const gigIds = new Set(gigs.map((g) => g.id));
+
+  const unpaidCount = apps.filter((a) => a && gigIds.has(a.gig_id) && a.status === "Completed" && !a.fee_paid).length;
+  const flaggedGigsCount = gigs.filter((g) => (g.rs ?? g.review_status) === "flagged").length;
+  const openGigsCount = gigs.filter((g) => (g.st ?? g.status) === "open").length;
+  const openReportsCount = reps.filter((r) => r && r.status === "Open" && gigIds.has(r.gig_id)).length;
+  const feeLocked = unpaidCount >= 5;
+
+  let riskLevel = "low";
+  if (employer.suspended || openReportsCount > 0 || feeLocked || flaggedGigsCount >= 2) riskLevel = "high";
+  else if (!employer.verified || unpaidCount >= 2 || flaggedGigsCount === 1) riskLevel = "medium";
+
+  return {
+    unpaidCount,
+    pendingFees: unpaidCount * feePerGig,
+    openGigsCount,
+    flaggedGigsCount,
+    openReportsCount,
+    feeLocked,
+    riskLevel,
+  };
+}
+
+export function computePlatformUnitEconomics({ completedGigsMonth = 0, feePerGig = FEE, fixedMonthlyCostPhp = 1500 } = {}) {
+  const gigs = Math.max(0, Number(completedGigsMonth) || 0);
+  const fee = Math.max(0, Number(feePerGig) || 0);
+  const fixedCost = Math.max(0, Number(fixedMonthlyCostPhp) || 0);
+  const grossRevenue = Math.round(gigs * fee);
+  const estimatedTax = Math.round(grossRevenue * 0.03);
+  const netProfit = Math.round(grossRevenue - fixedCost - estimatedTax);
+  const netPerGig = fee * 0.97;
+  const breakEvenGigs = netPerGig > 0 ? Math.ceil(fixedCost / netPerGig) : 0;
+  const profitMarginPct = grossRevenue > 0 ? Math.round((netProfit / grossRevenue) * 100) : 0;
+
+  return {
+    completedGigsMonth: gigs,
+    feePerGig: fee,
+    fixedCost,
+    grossRevenue,
+    estimatedTax,
+    netProfit,
+    breakEvenGigs,
+    profitMarginPct,
+  };
+}
+

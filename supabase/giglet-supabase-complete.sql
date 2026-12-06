@@ -584,8 +584,16 @@ begin
     if not exists (select 1 from profiles p where p.id = auth.uid() and p.role = 'employer' and not coalesce(p.suspended, false)) then
       raise exception 'Only active employers can post gigs';
     end if;
+    if not exists (select 1 from profiles p where p.id = auth.uid() and coalesce(p.verified, false))
+       and (select count(*) from gigs where employer_id = auth.uid() and status = 'open') >= 2 then
+      raise exception 'Unverified employers can keep at most 2 open booths/listings at once. Upload your business permit or ID to unlock unlimited postings.';
+    end if;
     new.featured := false;
     if new.review_status not in ('approved', 'flagged') then new.review_status := 'approved'; end if;
+    if (coalesce(new.title, '') || ' ' || coalesce(new.description, '') || ' ' || coalesce(new.requirements, '')) ~* '(registration\s*fee|placement\s*fee|processing\s*fee|send\s*(gcash|maya)|pyramiding|binary\s*option|telegram\s*only)' then
+      new.review_status := 'flagged';
+      new.review_note := coalesce(nullif(trim(new.review_note), ''), 'Flagged automatically by database anti-scam guard.');
+    end if;
   else
     if new.featured is distinct from old.featured
        or new.employer_id <> old.employer_id
@@ -884,6 +892,7 @@ create view student_public as
       when p.birthdate is not null and date_part('year', age(p.birthdate)) < 18 then 'pending'
       else 'none'
     end as consent_status,
+    coalesce(p.verified, false) as id_verified,
     case when p.birthdate is null then null else date_part('year', age(p.birthdate))::int end as age,
     coalesce(st.done, 0) as done, st.avg_rating, coalesce(st.no_shows, 0) as no_shows,
     coalesce((p.app_state->'game'->>'best')::int, 0) as game_best,
@@ -1050,7 +1059,7 @@ begin
   insert into profiles (
     id, role, full_name, business_name, birthdate, municipality, school, phone,
     emergency_contact, emergency_phone, guardian_name, guardian_phone,
-    consent_status, verified, verify_level
+    consent_status, verified, verify_level, suspended
   ) values (
     uid, r, nm,
     case when r = 'admin' then null else nullif(u.raw_user_meta_data->>'business_name', '') end,
@@ -1064,6 +1073,7 @@ begin
     nullif(u.raw_user_meta_data->>'guardian_phone', ''),
     case
       when r = 'admin' then 'none'
+      when r = 'student' and bd is not null and date_part('year', age(bd)) < 15 then 'revoked'
       when r = 'student' and bd is not null and date_part('year', age(bd)) >= 18 then 'verified'
       when r = 'student' and bd is not null then 'pending'
       else 'none'
@@ -1077,7 +1087,8 @@ begin
       when r = 'admin' then 'admin'
       when r = 'employer' and coalesce(av, 'off') = 'on' then 'auto'
       else 'manual'
-    end
+    end,
+    (r = 'student' and bd is not null and date_part('year', age(bd)) < 15)
   ) on conflict (id) do nothing;
 end $$;
 grant execute on function ensure_profile() to authenticated;
@@ -1193,7 +1204,11 @@ begin
     raise exception 'Uploaded document not found';
   end if;
   perform set_config('giglet.trusted_rpc', '1', true);
-  update profiles set verification_path = p, verify_level = 'pending_doc' where id = auth.uid() and role = 'employer';
+  update profiles
+  set verification_path = p,
+      verify_level = 'pending_doc',
+      verified = false
+  where id = auth.uid() and role in ('employer', 'student');
 end $$;
 grant execute on function submit_verification(text) to authenticated;
 
@@ -1218,7 +1233,7 @@ language plpgsql security definer set search_path = public as $$
 begin
   if not is_admin() then raise exception 'Admin only'; end if;
   perform set_config('giglet.trusted_rpc', '1', true);
-  update profiles set verified = v, verify_level = case when v then 'admin' else 'manual' end where id = u and role = 'employer';
+  update profiles set verified = v, verify_level = case when v then 'admin' else 'manual' end where id = u and role in ('employer', 'student');
 end $$;
 
 create or replace function admin_suspend(u uuid, s boolean) returns void
