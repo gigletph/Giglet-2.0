@@ -46,6 +46,12 @@ import {
   maskPayoutAccount,
   formatClockLabel,
   formatDateChipLabel,
+  PLUS_PLANS,
+  getTierDisplayName,
+  checkPlusQuota,
+  getActivePlusState,
+  parsePlusClaimNote,
+  computeSubscriptionRevenue,
 } from "./logic.js";
 import { LANGUAGES, getTX } from "./i18n.js";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
@@ -142,6 +148,7 @@ let SHOW_PAST_PREVIEW = false;
 let TB = { s: "o", e: "o", a: "q" };
 let ADM_F = { eStatus: "all", eQuery: "", cStatus: "all", cQuery: "", gStatus: "all", gQuery: "", sStatus: "all", sQuery: "" };
 let EMP_APP_F = "all";
+let PLUS_CYCLE = "monthly";
 let PREFILL_EMAIL = "";
 let MODE = "s";
 let LM = null;
@@ -218,6 +225,18 @@ const saveFeeSettlements = (v) => {
   writeStore(ukey("feeset"), Array.isArray(v) ? v.slice(0, 20) : []);
   syncCloudBackup();
 };
+const getPlusRaw = () => (S.p?.app_state?.plus && typeof S.p.app_state.plus === "object" ? S.p.app_state.plus : readStore(ukey("plus"), null));
+const savePlusRaw = (v) => {
+  writeStore(ukey("plus"), v || null);
+  if (S.p) {
+    S.p.app_state = { ...(S.p.app_state || {}), plus: v || null };
+  }
+  syncCloudBackup(true);
+};
+const getUserPlus = (prof = S.p) => {
+  const raw = prof === S.p ? getPlusRaw() : prof?.app_state?.plus;
+  return getActivePlusState({ plus: raw });
+};
 
 function collectBackupState() {
   return {
@@ -232,6 +251,7 @@ function collectBackupState() {
     game: getGameStats(),
     cashOuts: getCashOuts(),
     feeSettlements: getFeeSettlements(),
+    plus: getPlusRaw(),
     lang: S.lang,
     updatedAt: new Date().toISOString(),
   };
@@ -1146,6 +1166,11 @@ function chrome() {
     return `<button type="button" class="age-status-chip warn dk" onclick="setupModal()" title="Verify your birthdate">⚠ Verify Age</button>`;
   })();
   const myAva = u && userRole === "student" ? safeAvatarUrl(getPortfolio().avatar) : "";
+  const myPlus = u ? getUserPlus(S.p) : { active: false };
+  document.body.classList.toggle("vip-mode", !!myPlus.active);
+  const plusNavChip = myPlus.active
+    ? `<button type="button" class="plus-badge dk" onclick="openPlusModal('${userRole === "employer" ? "employer" : "student"}','${esc(myPlus.cycle)}')" title="Active Giglet Plus Plan">💎 ${esc(getTierDisplayName(userRole === "employer" ? "employer" : "student", myPlus))}</button>`
+    : "";
   $("#nav").innerHTML = `
     <div class="logo" role="link" tabindex="0" aria-label="Giglet home" onclick="go('home')" onkeydown="if(event.key==='Enter')go('home')">
       <svg width="38" height="38" viewBox="0 0 100 100" aria-hidden="true"><use href="#frog"/></svg>
@@ -1154,6 +1179,7 @@ function chrome() {
     </div>
     ${navLinks}
     ${ageChipHtml}
+    ${plusNavChip}
     ${showChatAndNotif ? `<button class="lk dk ${r === "inbox" ? "on" : ""}" aria-label="${tx.nav.chats}" onclick="go('inbox')">${ic("chat")}${un ? ` <span class="cnt">${un}</span>` : ""}</button>` : ""}
     ${showChatAndNotif ? `<button class="lk ${r === "notifications" ? "on" : ""}" aria-label="${tx.nav.alerts}" onclick="notes()">${ic("bell")}${nn ? ` <span class="cnt">${nn}</span>` : ""}</button>` : ""}
     <button class="acct" onclick="menu()" aria-haspopup="dialog" aria-label="Open account menu">
@@ -1730,10 +1756,16 @@ const views = {
           <li><b>${lawLink("11930", "RA 11930 (Anti-OSAEC &amp; Anti-CSAEM)")}:</b> in-app chat, hidden personal contact details, and one-tap reporting.</li>
         </ul>
       </div>
-      <h2 style="margin-top:22px">How Giglet earns & Labor compliance</h2>
+      <h2 style="margin-top:22px">How Giglet earns &amp; Labor compliance</h2>
       <div class="card">
-        <p>Giglet charges the <b>employer</b> a flat ₱${FEE} service fee per completed gig. Giglers receive 100% of the advertised pay—never any placement fee or deduction.</p>
+        <p>Giglet uses a <b>hybrid freemium model</b>: core accounts, applying, posting, chat, map, and 100% wage Cash Out stay <b>completely free</b> for every student and employer.</p>
+        <p>Pay-as-you-go employers pay a flat <b>₱${FEE} service fee per completed gig</b> (₱0 to post, ₱0 cut from Giglers). Employers or students can also pick an <b>optional Weekly, Monthly, or Yearly Giglet Plus pass</b> for upgraded perks.</p>
         <p>Minimum pay is set at <b>₱${MIN_RATE}/hr</b> to respect Region XII (SOCCSKSARGEN) daily minimum wage standards.</p>
+      </div>
+      <h2 style="margin-top:22px">Optional Giglet Plus Plans (Weekly · Monthly · Yearly)</h2>
+      <div class="card">
+        <p class="note" style="margin-top:0"><b>100% optional upgrades:</b> Free users can still access every core feature on Giglet. Subscribers simply unlock convenience boosts and badges.</p>
+        ${plusPromoGridHtml()}
       </div>
       <h2 style="margin-top:22px">Business model, Profit &amp; Break-Even Calculator</h2>
       <div class="card">
@@ -1911,6 +1943,11 @@ const views = {
             <p class="note">${["Reply to employers within a day—it boosts your Trust score!", "Arrive 10 minutes early and say hello with a smile.", "Play Pond Hop or finish courses to level up your Passport Rank & unlock badges!"][new Date().getDate() % 3]}</p>
             <p>
               <span class="chip sun">${lvl}</span>
+              ${(() => {
+                const sp = getUserPlus(S.p);
+                const sq = checkPlusQuota("student_daily_apply", ms, sp, { todayKey: tdy() });
+                return `${sp.active ? `<span class="plus-badge">👑 ${esc(sq.tierName)}</span>` : ""} <span class="quota-pill ${sq.allowed ? "" : "full"}">${sq.isUnlimited ? "🚀 Unlimited daily applies" : `📋 ${sq.used}/${sq.limit} daily applies (${esc(sq.tierName)})`}</span>`;
+              })()}
               <span class="chip">🔥 ${d.length} gigs done</span>
               <span class="chip v">🎓 ${certs.length} certs</span>
               <span class="chip">🪙 ${pondRw.stats.coins} coins · 🏆 ${pondRw.stats.best} best</span>
@@ -1947,6 +1984,7 @@ const views = {
           </div>
         </div>
         ${gigRewardsCard(d, certs.length)}
+        ${plusDashboardCard("student")}
 
         <div class="card" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
           <div>
@@ -2188,6 +2226,7 @@ const views = {
               <div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
                   <span class="passport-rank-pill">${pRank}</span>
+                  ${getUserPlus(S.p).active ? `<span class="plus-badge">👑 ${esc(getTierDisplayName("student", getUserPlus(S.p)))}</span>` : ""}
                   <span class="chip" style="margin:0;background:rgba(255,255,255,0.16);color:#FFF;border-color:rgba(255,255,255,0.3)">🛂 ${d.length} Stamp${d.length === 1 ? "" : "s"}</span>
                   ${pRw.scamSpotterReady ? '<span class="chip" style="margin:0;background:#22C55E;color:#fff;border-color:#16A34A">🛡️ Scam-Spotter Ready</span>' : ""}
                 </div>
@@ -2491,23 +2530,26 @@ const views = {
           </div>
         </div>
       </div>
-      <div class="card" style="margin-top:16px"><h3>Fee statement</h3><p class="note">Giglet charges <b>employers</b> ₱${FEE} per completed gig. Giglers keep 100% of their pay.</p>
+      <div class="card" style="margin-top:16px"><h3>Fee statement</h3><p class="note">Giglet charges <b>employers</b> ₱${FEE} per completed gig (or ₱0 per-gig surcharge with optional Employer Plus). Giglers keep 100% of their pay.</p>
         ${cd
           .map((a) => {
             const g = gg(a.gig_id);
             return g ? `<div class="row"><span>${fmt(g.d)} · ${esc(g.t)} · ${esc(S.stu[a.student_id]?.full_name || "Gigler")}</span><span>₱${FEE} <span class="st ${a.fee_paid ? "Completed" : ""}">${a.fee_paid ? "Paid" : "Due"}</span></span></div>` : "";
           })
           .join("") || '<p class="note">No completed gigs yet.</p>'}
-      </div>`;
+      </div>
+      ${plusDashboardCard("employer")}`;
     }
     if (t === "r") b = revTab();
 
+    const empPlus = getUserPlus(S.p);
     const headerCard = `<div class="cmd-hero">
       <div class="cmd-hero-id">
         <span class="av" style="width:52px;height:52px;font-size:1.3rem">${esc((myName()[0] || "E").toUpperCase())}</span>
         <div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
             <span class="chip ${vf ? "v" : "sun"}" style="margin:0">${vf ? "✔ Verified Employer" : "⏳ Pending Verification"}</span>
+            ${empPlus.active ? `<span class="plus-badge">💎 Plus (${esc(empPlus.cycle)})</span>` : ""}
             ${S.p?.municipality ? `<span class="chip" style="margin:0">📍 ${esc(S.p.municipality)}</span>` : ""}
             ${rt ? `<span class="chip sun" style="margin:0">⭐ ${rt}</span>` : ""}
           </div>
@@ -2697,24 +2739,52 @@ const views = {
     }
     if (t === "v") {
       const rev = computeAdminRevenueSummary(S.apps, S.gigs, emps, FEE);
+      const subRev = computeSubscriptionRevenue(S.fbs || []);
+      const totalCollected = rev.collectedFees + subRev.totalPhp;
       const econ = computePlatformUnitEconomics({ completedGigsMonth: rev.completedCount, feePerGig: FEE, fixedMonthlyCostPhp: 1500 });
       const pendingSettles = (S.fbs || []).filter((m) => m.status === "New").map(parseFeeSettlementNote).filter(Boolean);
+      const pendingPlus = subRev.claims.filter((c) => c.status === "New");
       const empById = Object.fromEntries(emps.map((e) => [e.id, e]));
       b = `<div class="g4">
-        <div class="card stat">Revenue collected<b>₱${rev.collectedFees}</b><span class="note">${rev.collectedCount} gig fee(s) · ${rev.collectionRate}% rate</span></div>
-        <div class="card stat ${rev.pendingFees ? "warn" : ""}">Fees pending<b>₱${rev.pendingFees}</b><span class="note">${rev.pendingCount} unpaid gig(s)</span></div>
-        <div class="card stat">Total gig pay (GMV)<b>₱${rev.totalGmv}</b><span class="note">${rev.completedCount} completed gig(s)</span></div>
-        <div class="card stat ${pendingSettles.length ? "warn" : ""}">Fee claims<b>${pendingSettles.length}</b><span class="note">Awaiting verification</span></div>
+        <div class="card stat">Total Revenue Collected<b>₱${totalCollected}</b><span class="note">₱${rev.collectedFees} fees + ₱${subRev.totalPhp} Plus</span></div>
+        <div class="card stat ${rev.pendingFees ? "warn" : ""}">Fees pending<b>₱${rev.pendingFees}</b><span class="note">${rev.pendingCount} unpaid gig(s) · ${rev.collectionRate}% rate</span></div>
+        <div class="card stat">Optional Plus Revenue<b>₱${subRev.totalPhp}</b><span class="note">${subRev.activeCount} active · ${subRev.pendingCount} pending</span></div>
+        <div class="card stat ${pendingSettles.length + pendingPlus.length ? "warn" : ""}">Pending claims<b>${pendingSettles.length + pendingPlus.length}</b><span class="note">${pendingSettles.length} fee · ${pendingPlus.length} Plus</span></div>
       </div>
       <div class="card" style="margin-top:14px">
         <h3 style="margin:0 0 6px">📈 Sustainability &amp; Break-Even Guardrail</h3>
-        <p class="note" style="margin:0 0 10px">Direct P2P student wages avoid 2.5%–3.5% escrow gateway cuts. Break-even at paid server scale (₱${econ.fixedCost.toLocaleString()}/mo) is only <b>${econ.breakEvenGigs} completed gigs/month</b> (while free Cloudflare/Supabase tiers cover early launch at ₱0/mo).</p>
+        <p class="note" style="margin:0 0 10px">Direct P2P student wages avoid 2.5%–3.5% escrow gateway cuts. Break-even at paid server scale (₱${econ.fixedCost.toLocaleString()}/mo) is only <b>${econ.breakEvenGigs} completed gigs/month</b> (even faster with optional Weekly/Monthly/Yearly Giglet Plus!).</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <span class="chip sun">Gross Billed: ₱${rev.totalFees}</span>
-          <span class="chip">Break-Even Target: ${econ.breakEvenGigs} gigs/mo</span>
-          <span class="chip ${rev.collectedFees >= econ.fixedCost ? "v" : "sun"}">${rev.collectedFees >= econ.fixedCost ? "✔ Above Paid-Tier Break-Even" : `${Math.max(0, econ.breakEvenGigs - rev.collectedCount)} paid gigs to break-even`}</span>
+          <span class="chip sun">Gross Gig Fees: ₱${rev.totalFees}</span>
+          <span class="chip sun">Plus Plans: ₱${subRev.totalPhp} (₱${subRev.byCycle.weekly} wk · ₱${subRev.byCycle.monthly} mo · ₱${subRev.byCycle.yearly} yr)</span>
+          <span class="chip">GMV Paid to Giglers: ₱${rev.totalGmv}</span>
+          <span class="chip ${totalCollected >= econ.fixedCost ? "v" : "sun"}">${totalCollected >= econ.fixedCost ? "✔ Above Paid-Tier Break-Even" : `${Math.max(0, econ.breakEvenGigs - rev.collectedCount)} paid gigs to break-even`}</span>
         </div>
       </div>
+      ${
+        pendingPlus.length
+          ? `<div class="card admin-settle-card" style="margin-top:14px">
+              <h3>👑 Optional Giglet Plus Claims Awaiting Activation (${pendingPlus.length})</h3>
+              <p class="note">Verify the user's reference and click <b>Activate Plus</b> to unlock their Weekly / Monthly / Yearly perks &amp; log subscription revenue.</p>
+              ${pendingPlus
+                .map(
+                  (c) => `<div class="row">
+                    <span>
+                      <span class="plus-badge">💎 ${esc(c.planRole === "employer" ? "Employer Plus" : "Gigler Plus")} · ${esc(c.cycle)}</span>
+                      <b>${esc(c.name)}</b> · <span class="chip sun">${esc(c.channel)}</span>
+                      ${c.ref ? `<code>${esc(c.ref)}</code>` : ""}
+                      <br><span class="note">₱${c.amount} (${esc(c.cycle)})${c.note ? " · " + esc(c.note) : ""}${c.createdAt ? " · " + new Date(c.createdAt).toLocaleString("en-PH") : ""}</span>
+                    </span>
+                    <span style="display:flex;gap:6px;flex-wrap:wrap">
+                      <button type="button" class="btn sm sun" onclick="activatePlusClaim(${c.id},'${esc(c.uid)}','${esc(c.planRole)}','${esc(c.cycle)}',${c.amount},'${esc(c.ref)}')">✔ Activate Plus (₱${c.amount})</button>
+                      <button type="button" class="btn sm alt" onclick="act(sb.from('feedback').update({status:'Done'}).eq('id',${c.id}),'Plus claim dismissed.')">Dismiss</button>
+                    </span>
+                  </div>`
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
       ${
         pendingSettles.length
           ? `<div class="card admin-settle-card" style="margin-top:14px">
@@ -3632,6 +3702,20 @@ async function apply(id, btn) {
   const minorCheck = checkMinorGigSafety({ ...g, d: d1, stt: s1, ett: e1 }, S.p, myBookedHoursOn(d1));
   if (!minorCheck.allowed) return toast(minorCheck.reasons[0]);
   if (!can()) return toast("Guardian consent with all 3 uploaded documents is needed first.");
+  const myStuPlus = getUserPlus(S.p);
+  const stuApps = S.apps.filter((a) => a.student_id === S.user.id);
+  const quota = checkPlusQuota("student_daily_apply", stuApps, myStuPlus, { todayKey: tdy() });
+  if (!quota.allowed) {
+    modal(`<h2>🚀 Daily Limit Reached (${quota.used}/${quota.limit})</h2>
+      <p class="note">Your free <b>${esc(quota.tierName)}</b> account includes <b>5 applications per day</b> (resets automatically tomorrow so all Giglers get a fair shot).</p>
+      <p>Want to apply to <b>12 gigs/day</b> or <b>Unlimited</b> right now with a Priority VIP badge?</p>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button type="button" class="btn sun" onclick="openPlusModal('student','weekly')">🌱 Sprout Pass (₱19/wk)</button>
+        <button type="button" class="btn sun" onclick="openPlusModal('student','monthly')">👑 Pond VIP (₱49/mo)</button>
+        <button type="button" class="btn alt" onclick="closeM()">Wait for tomorrow</button>
+      </p>`);
+    return;
+  }
   const av = `${fmt(d1)}, ${t12(s1)} – ${t12(e1)}`;
   if (!$("#ag").checked) return toast("Please accept the work agreement.");
   const msg = $("#im")?.value || "";
@@ -3897,14 +3981,31 @@ async function postGig(e) {
   const lngVal = !on && f.lng !== "" && Number.isFinite(Number(f.lng)) ? Number(f.lng) : null;
 
   const myGigs = S.gigs.filter((g) => g.eid === S.user.id);
+  const plusState = getUserPlus(S.p);
   const empRisk = computeEmployerRiskProfile(S.p || {}, myGigs, S.apps, S.reps, FEE);
-  if (empRisk.feeLocked) {
+  if (empRisk.feeLocked && !plusState.active) {
     toast(`Please settle your ₱${empRisk.pendingFees} overdue platform fees before posting new gigs.`);
     TB.e = "f";
     render();
     return;
   }
 
+  const empQuota = checkPlusQuota("employer_open_gigs", myGigs, plusState, { verified: !!S.p?.verified });
+  if (!empQuota.allowed) {
+    if (!S.p?.verified) {
+      toast(`Unverified accounts can keep ${empQuota.limit} active gigs max. Upload your permit/ID to unlock 5+ active gigs!`);
+      return;
+    }
+    modal(`<h2>📋 Active Gig Limit Reached (${empQuota.used}/${empQuota.limit})</h2>
+      <p class="note">Your free <b>${esc(empQuota.tierName)}</b> account can keep up to <b>${empQuota.limit} active gigs open at once</b>.</p>
+      <p>Close or complete one of your existing listings under <b>My listings</b> to free a slot for ₱0—or upgrade for <b>15 active / Unlimited gigs + Auto-Featured ⭐ + ₱0/gig fee waiver</b>:</p>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button type="button" class="btn sun" onclick="openPlusModal('employer','weekly')">⚡ Boost Weekly (₱79/wk)</button>
+        <button type="button" class="btn sun" onclick="openPlusModal('employer','monthly')">💎 Pond Partner Pro (₱199/mo)</button>
+        <button type="button" class="btn alt" onclick="closeM();TB.e='l';render()">Manage My Listings</button>
+      </p>`);
+    return;
+  }
   const basePayload = {
     employer_id: S.user.id,
     title: f.t,
@@ -3921,6 +4022,7 @@ async function postGig(e) {
     perks: f.p || null,
     requirements: f.q || null,
     description: f.x,
+    ...(plusState.active ? { featured: true } : {}),
   };
 
   const troll = detectTrollOrFakeGig({ ...basePayload, location_address: locAddr }, S.p, S.gigs);
@@ -4050,6 +4152,7 @@ function empOv() {
   const fillRate = totalSlots ? Math.min(100, Math.round(((hi + cd.length) / totalSlots) * 100)) : 0;
   const pastStudents = [...new Map(cd.map((a) => [a.student_id, S.stu[a.student_id]])).values()].filter(Boolean);
   const empRisk = computeEmployerRiskProfile(S.p || {}, mg, S.apps, S.reps, FEE);
+  const epPlus = getUserPlus(S.p);
   const chk = [
     ["Get verified (upload permit or ID)", !!S.p?.verified || !!S.p?.verification_path, "document.querySelector('.vfile')?.scrollIntoView({behavior:'smooth',block:'center'});document.querySelector('.vfile')?.focus()", "Upload doc"],
     ["Post your first gig", mg.length > 0, "TB.e='p';render()", "Post a gig"],
@@ -4057,7 +4160,7 @@ function empOv() {
   ];
 
   return `${
-    empRisk.feeLocked
+    empRisk.feeLocked && !epPlus.active
       ? `<div class="payout-banner" style="margin-bottom:14px"><div><b>⛔ ₱${empRisk.pendingFees} Overdue Platform Fees</b><div class="note">New gig postings are paused after ${empRisk.unpaidCount} unsettled completed gigs. Settle under the Fees tab to resume posting.</div></div><button class="btn sm sun" onclick="TB.e='f';render()">Settle Fees →</button></div>`
       : !S.p?.verified
         ? `<div class="card" style="margin-bottom:14px;border-left:4px solid var(--sun)"><b>🛡️ Booth Safety &amp; Anti-Troll Limit</b><p class="note" style="margin:4px 0 0">Unverified businesses can keep up to <b>2 active booth listings</b> (${mg.filter((g) => g.st === "open").length}/2 used) and cannot accept minors until your business permit or Gov ID is approved.</p></div>`
@@ -4067,6 +4170,11 @@ function empOv() {
     <div style="flex:1;min-width:220px">
       <h3>${greet()}, ${esc(myName().split(" ")[0])}! 🐸</h3>
       <p class="note">${pen ? `${pen} applicant${pen === 1 ? " is" : "s are"} waiting for your review.` : ep.unpaid > 0 ? `₱${ep.unpaid} in completed Gigler payouts waiting to be sent.` : act2.length ? `${act2.length} active gig listing(s) open for Giglers.` : "You're all caught up — ready to post a shift!"}</p>
+      ${(() => {
+        const epPlus = getUserPlus(S.p);
+        const eq = checkPlusQuota("employer_open_gigs", mg, epPlus, { verified: !!S.p?.verified });
+        return `<p style="margin:6px 0"><span class="quota-pill ${eq.allowed ? "" : "full"}">${eq.isUnlimited ? `💎 Unlimited active gigs (${esc(eq.tierName)})` : `📋 ${eq.used}/${eq.limit} active gigs (${esc(eq.tierName)})`}</span></p>`;
+      })()}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
         ${pen ? `<button class="btn sm sun" onclick="TB.e='a';render()">👥 Review applicants (${pen})</button>` : ep.unpaid > 0 ? `<button class="btn sm sun" onclick="TB.e='y';render()">💳 Pay Giglers (₱${ep.unpaid})</button>` : `<button class="btn sm sun" onclick="TB.e='p';render()">➕ Post &amp; Pin a Gig</button>`}
         <button class="btn sm alt" onclick="TB.e='l';render()">📋 My listings (${mg.length})</button>
@@ -6081,6 +6189,199 @@ async function confirmFeeSettlement(fbId, empId, dueCount) {
   await load();
   confetti(50);
   toast(`Revenue collected: ₱${(Number(dueCount) || 1) * FEE} verified & added to Admin Revenue! 💰`);
+  render();
+}
+
+function setPlusCycle(cycle) {
+  if (!["weekly", "monthly", "yearly"].includes(cycle)) return;
+  PLUS_CYCLE = cycle;
+  render();
+  if ($("#mod .plus-cycle-row")) openPlusModal(window._plusModalRole || (role() === "employer" ? "employer" : "student"), PLUS_CYCLE);
+}
+
+function plusPromoGridHtml(onlyRole = "") {
+  const roles = onlyRole ? [onlyRole] : ["student", "employer"];
+  const cycleTabs = `<div class="plus-cycle-row" role="tablist" aria-label="Subscription cycle">
+    ${["weekly", "monthly", "yearly"]
+      .map((c) => {
+        const meta = PLUS_PLANS.student.cycles[c];
+        return `<button type="button" class="plus-cycle-btn ${PLUS_CYCLE === c ? "on" : ""}" onclick="setPlusCycle('${c}')">${meta.label} · ${meta.tag}</button>`;
+      })
+      .join("")}
+  </div>`;
+  const cards = roles
+    .map((rk) => {
+      const p = PLUS_PLANS[rk];
+      const cy = p.cycles[PLUS_CYCLE] || p.cycles.monthly;
+      const myP = getUserPlus(S.p);
+      const isMine = (role() === rk || !S.user) && myP.active && myP.planRole === rk;
+      return `<div class="plus-plan-box ${rk === "employer" ? "highlight" : ""}">
+        <div>
+          <span class="plus-badge">${rk === "employer" ? "💎 For Businesses" : "✨ For Students"}</span>
+          <h3 style="margin:8px 0 4px">${esc(cy.name)} <span class="chip">${cy.label}</span></h3>
+          <div class="plus-price">₱${cy.price.toLocaleString()} <small>/ ${cy.id === "weekly" ? "week" : cy.id === "yearly" ? "year" : "month"}</small></div>
+          <p class="note" style="margin:4px 0">${p.subtitle}</p>
+          <ul class="plus-perks">${p.perks.map((x) => `<li>✔ ${x}</li>`).join("")}</ul>
+        </div>
+        <button type="button" class="btn sm ${isMine ? "v" : "sun"}" onclick="openPlusModal('${rk}','${cy.id}')">${isMine ? `✔ Active (${myP.daysLeft}d left)` : `Choose ${cy.name} (${cy.label})`}</button>
+      </div>`;
+    })
+    .join("");
+  return `${cycleTabs}<div class="plus-grid">${cards}</div>`;
+}
+
+function plusDashboardCard(planRole = "student") {
+  const p = PLUS_PLANS[planRole] || PLUS_PLANS.student;
+  const st = getUserPlus(S.p);
+  const cy = p.cycles[st.cycle || PLUS_CYCLE] || p.cycles.monthly;
+  const tierNm = getTierDisplayName(planRole, st);
+  const goalDone = planRole === "student" ? S.apps.filter((a) => a.student_id === S.user?.id && a.status === "Completed").reduce((s, a) => { const g = gg(a.gig_id); return s + (g ? P(g) : 0); }, 0) : 0;
+  const vipGoal = 2500;
+  const vipPct = Math.min(100, Math.round((goalDone / vipGoal) * 100));
+  return `<div class="plus-card">
+    <div class="plus-head">
+      <div>
+        <span class="plus-badge">${st.active ? `👑 ${esc(tierNm)} Active` : st.pending ? `⏳ ${esc(cy.name)} Pending Activation` : `✨ ${esc(p.freeName)} · Upgrade Optional`}</span>
+        <h3 style="margin:6px 0 2px">${st.active ? `${esc(tierNm)} until ${fmt(st.expiresAt?.slice(0, 10) || tdy())} (${st.daysLeft}d left)` : st.pending ? `Ref ${esc(st.ref)} submitted — Admin verifying payment` : `${p.cycles.weekly.name} ₱${p.cycles.weekly.price}/wk · ${p.cycles.monthly.name} ₱${p.cycles.monthly.price}/mo · Yearly ₱${p.cycles.yearly.price}/yr`}</h3>
+        <p class="note" style="margin:0">${st.active ? p.perks[0] + " · " + p.perks[1] : p.subtitle}</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn sm ${st.active ? "alt" : "sun"}" onclick="openPlusModal('${planRole}','${cy.id}')">${st.active ? "💎 Manage Plan" : "✨ Compare Tiers (Optional)"}</button>
+      </div>
+    </div>
+    ${st.active && planRole === "student" ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--bd)">
+      <div style="display:flex;justify-content:space-between;font-size:.82rem;font-weight:800;margin-bottom:5px"><span>🎯 VIP Monthly Earnings Goal</span><span>₱${goalDone.toLocaleString()} / ₱${vipGoal.toLocaleString()} (${vipPct}%)</span></div>
+      <div class="bar"><i style="width:${vipPct}%"></i></div>
+    </div>` : ""}
+  </div>`;
+}
+
+function openPlusModal(planRole = "student", cycle = PLUS_CYCLE) {
+  const rk = planRole === "employer" ? "employer" : "student";
+  const cyId = ["weekly", "monthly", "yearly"].includes(cycle) ? cycle : "monthly";
+  PLUS_CYCLE = cyId;
+  window._plusModalRole = rk;
+  const p = PLUS_PLANS[rk];
+  const cy = p.cycles[cyId];
+  const autoRef = `GIGPLUS-${Math.floor(1000 + Math.random() * 9000)}`;
+  modal(`<h2>👑 ${esc(cy.name)} <span class="chip sun">Optional</span></h2>
+    <p class="note">Free <b>${esc(p.freeName)}</b> stays unlocked forever (${esc(p.freeLimitLabel)}). Upgrade only if you want higher limits, priority visibility &amp; the VIP website theme!</p>
+    <div class="plus-cycle-row">
+      ${["weekly", "monthly", "yearly"]
+        .map((c) => {
+          const item = p.cycles[c];
+          return `<button type="button" class="plus-cycle-btn ${cyId === c ? "on" : ""}" onclick="openPlusModal('${rk}','${c}')">${item.name} · ₱${item.price.toLocaleString()}</button>`;
+        })
+        .join("")}
+    </div>
+    <div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div><b style="font-size:1.1rem">${esc(cy.name)} (${cy.label})</b><div class="note">${cy.tag} · ${cy.days} days active · Replaces ${esc(p.freeLimitLabel)}</div></div>
+        <div class="plus-price">₱${cy.price.toLocaleString()}</div>
+      </div>
+      <ul class="plus-perks">${p.perks.map((x) => `<li>✔ ${x}</li>`).join("")}</ul>
+    </div>
+    ${
+      S.user
+        ? `<div class="card" style="box-shadow:none;margin-bottom:12px">
+            <b>Step 1 · Choose Mode of Payment &amp; Send ₱${cy.price.toLocaleString()}</b>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+              <button type="button" class="btn sm alt" onclick="copyTxt('09170004445','GCash / Maya number copied!')">📋 Copy GCash/Maya: 0917-000-4445</button>
+              <button type="button" class="btn sm alt" onclick="copyTxt('108944021190','MariBank account copied!')">📋 Copy MariBank: 1089-4402-1190</button>
+            </div>
+            <p class="note" style="margin:6px 0 0">Send exact amount via GCash, Maya, MariBank / QR Ph, or Bank Transfer, then enter your transaction details below:</p>
+          </div>
+          <form onsubmit="submitPlusClaim(event,'${rk}','${cyId}')">
+            <label>Step 2 · Mode of Payment used</label>
+            <select name="channel" required>
+              <option value="GCash">💙 GCash (Express Send / QR)</option>
+              <option value="Maya (PayMaya)">💚 Maya (PayMaya)</option>
+              <option value="MariBank / InstaPay QR Ph">🧡 MariBank / InstaPay / QR Ph</option>
+              <option value="Bank transfer">🏦 BPI / BDO / LandBank Transfer</option>
+            </select>
+            <label>Reference No. / Transaction ID</label>
+            <input name="ref" required maxlength="60" value="${esc(autoRef)}" placeholder="e.g. GCash 13-digit Ref # or ${esc(autoRef)}">
+            <label>Sender Wallet Name &amp; Last 4 Digits (for fast Admin check)</label>
+            <input name="note" maxlength="140" placeholder="e.g. Juan D. ••••4567 (${esc(cy.name)})">
+            <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+              <button type="submit" class="btn sun">💎 Submit Payment &amp; Activate ${esc(cy.name)} (₱${cy.price.toLocaleString()})</button>
+              <button type="button" class="btn alt" onclick="closeM()">Stay Free (${esc(p.freeName)})</button>
+            </p>
+          </form>`
+        : `<p style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sun" onclick="closeM();go('signup')">Create Free Account First →</button><button type="button" class="btn alt" onclick="closeM()">Maybe later</button></p>`
+    }`);
+}
+
+async function submitPlusClaim(e, planRole, cycle) {
+  e.preventDefault();
+  if (!S.user) return toast("Please sign in first.");
+  const fd = new FormData(e.target);
+  const channel = String(fd.get("channel") || "GCash").trim();
+  const ref = String(fd.get("ref") || "").trim();
+  const note = String(fd.get("note") || "").trim();
+  if (!ref) return toast("Please enter your payment reference number.");
+  const rk = planRole === "employer" ? "employer" : "student";
+  const cyId = ["weekly", "monthly", "yearly"].includes(cycle) ? cycle : "monthly";
+  const cy = PLUS_PLANS[rk].cycles[cyId];
+  const b = e.target.querySelector('button[type="submit"]');
+  if (b) b.disabled = true;
+  try {
+    const structured = `[PLUS_CLAIM] uid:${S.user.id} | role:${rk} | cycle:${cyId} | amount:${cy.price} | channel:${channel} | ref:${ref}${note ? " | note:" + note : ""}`;
+    const r = await sb.from("feedback").insert({
+      name: myName(),
+      email: S.user.email || "user@giglet.site",
+      topic: "Giglet Plus Subscription",
+      message: structured,
+    });
+    if (r.error) return toast("Could not submit Plus request: " + r.error.message);
+
+    savePlusRaw({
+      status: "pending",
+      planRole: rk,
+      cycle: cyId,
+      amount: cy.price,
+      channel,
+      ref,
+      submittedAt: new Date().toISOString(),
+    });
+    closeM();
+    confetti(45);
+    toast(`${PLUS_PLANS[rk].title} (${cy.label}) submitted! Admin can activate it in Revenue 💎`);
+    render();
+  } finally {
+    if (b && b.isConnected) b.disabled = false;
+  }
+}
+
+async function activatePlusClaim(fbId, uid, planRole, cycle, amount, ref) {
+  if (!isAdminEmail() && role() !== "admin") return toast("Admin only.");
+  const rk = planRole === "employer" ? "employer" : "student";
+  const cyId = ["weekly", "monthly", "yearly"].includes(cycle) ? cycle : "monthly";
+  const days = PLUS_PLANS[rk]?.cycles?.[cyId]?.days || 30;
+  const now = new Date();
+  const exp = new Date(now.getTime() + days * 86400000);
+  const plusObj = {
+    status: "active",
+    planRole: rk,
+    cycle: cyId,
+    amount: Number(amount) || PLUS_PLANS[rk].cycles[cyId].price,
+    ref: ref || "",
+    activatedAt: now.toISOString(),
+    expiresAt: exp.toISOString(),
+  };
+
+  if (uid) {
+    const { data: prof } = await sb.from("profiles").select("app_state").eq("id", uid).maybeSingle();
+    const curState = prof && typeof prof.app_state === "object" && prof.app_state ? prof.app_state : {};
+    const up = await sb.from("profiles").update({ app_state: { ...curState, plus: plusObj } }).eq("id", uid);
+    if (up.error) return toast("Could not activate Plus on profile: " + up.error.message);
+  }
+  const fbRes = await sb.from("feedback").update({ status: "PlusActive" }).eq("id", fbId);
+  if (fbRes.error) return toast(fbRes.error.message);
+
+  await load();
+  confetti(55);
+  toast(`Activated ${rk === "employer" ? "Employer" : "Gigler"} Plus (${cyId}) · +₱${plusObj.amount} added to Revenue! 💎`);
   render();
 }
 
@@ -8415,10 +8716,12 @@ function expFees() {
 function expAdminRevenue() {
   const emps = S.profs.filter((p) => p.role === "employer");
   const rev = computeAdminRevenueSummary(S.apps, S.gigs, emps, FEE);
+  const subRev = computeSubscriptionRevenue(S.fbs || []);
   csv("giglet-admin-revenue.csv", [
-    ["Employer", "Municipality", "Completed Gigs", "Gig Pay GMV (PHP)", "Fees Paid (PHP)", "Fees Pending (PHP)"],
+    ["Source / Employer", "Municipality", "Completed Gigs", "Gig Pay GMV (PHP)", "Revenue Paid (PHP)", "Fees Pending (PHP)"],
     ...rev.perEmployer.map((r) => [r.name, r.municipality, r.completedCount, r.gmv, r.feesPaid, r.feesPending]),
-    ["TOTAL", "South Cotabato", rev.completedCount, rev.totalGmv, rev.collectedFees, rev.pendingFees],
+    ["Giglet Plus Subscriptions (Optional)", "South Cotabato", subRev.activeCount, 0, subRev.totalPhp, 0],
+    ["TOTAL COLLECTED", "South Cotabato", rev.completedCount, rev.totalGmv, rev.collectedFees + subRev.totalPhp, rev.pendingFees],
   ]);
 }
 function expApps() {
@@ -8827,7 +9130,7 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap, togglePinMySpot, clearMyPin,
   detail, tog, apply, syncApplyAvailability, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
-  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
+  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, setPlusCycle, openPlusModal, submitPlusClaim, activatePlusClaim, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, upStuId, viewC, viewDocs,
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, openMsgMenu, closeMsgMenu, editMsg, saveEditMsg, unsendMsgModal, doUnsendAll, doHideForMe, reactMsg, notes, markRead2, openN,

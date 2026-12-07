@@ -3639,6 +3639,122 @@ a.law-link:focus-visible {
   cursor: not-allowed;
 }
 
-
-
+/* Optional Giglet Plus (Weekly / Monthly / Yearly) */
+.plus-card {
+  margin-top: 14px;
+  border: 2px solid var(--sun-deep);
+  background: linear-gradient(135deg, var(--card) 0%, var(--pale) 100%);
+  border-radius: 22px;
+  padding: 16px 18px;
+}
+.plus-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.plus-cycle-row {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 99px;
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  margin: 10px 0 14px;
+  flex-wrap: wrap;
+}
+.plus-cycle-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 800 0.82rem "Plus Jakarta Sans", sans-serif;
+  padding: 7px 14px;
+  border-radius: 99px;
+  cursor: pointer;
+}
+.plus-cycle-btn.on {
+  background: var(--sun);
+  color: #192619;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+.plus-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 14px;
+}
+.plus-plan-box {
+  border: 2px solid var(--bd);
+  border-radius: 20px;
+  padding: 16px;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+.plus-plan-box.highlight {
+  border-color: var(--sun-deep);
+  box-shadow: 0 8px 20px rgba(212, 149, 20, 0.14);
+}
+.plus-price {
+  font-family: "Baloo 2", cursive;
+  font-size: 1.9rem;
+  font-weight: 800;
+  color: var(--forest-deep);
+  line-height: 1.1;
+}
+.plus-price small {
+  font: 700 0.85rem "Plus Jakarta Sans", sans-serif;
+  color: var(--muted);
+}
+.plus-perks {
+  margin: 8px 0 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: 0.86rem;
+  line-height: 1.55;
+}
+.plus-perks li {
+  margin: 4px 0;
+}
+.plus-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  font: 800 0.76rem "Plus Jakarta Sans", sans-serif;
+  background: linear-gradient(90deg, #F6C453 0%, #FFE28A 100%);
+  color: #192619;
+  border: 1.5px solid #D49514;
+}
+.quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 99px;
+  font: 700 0.78rem "Plus Jakarta Sans", sans-serif;
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  color: var(--ink);
+}
+.quota-pill.full {
+  border-color: var(--coral-deep);
+  background: rgba(239, 68, 68, 0.12);
+}
+body.vip-mode .top {
+  border-bottom: 2.5px solid #D49514;
+  box-shadow: 0 4px 18px rgba(212, 149, 20, 0.16);
+}
+body.vip-mode .passport-hero,
+body.vip-mode .cmd-hero {
+  border-color: #F6C453;
+  box-shadow: 0 14px 32px rgba(212, 149, 20, 0.22);
+}
+body.vip-mode .passport-rank-pill {
+  background: linear-gradient(90deg, #FFD646 0%, #FFF0A6 100%);
+  box-shadow: 0 0 12px rgba(246, 196, 83, 0.55);
+}
 

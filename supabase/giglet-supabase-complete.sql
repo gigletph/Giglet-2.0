@@ -603,7 +603,15 @@ begin
        and (select count(*) from gigs where employer_id = auth.uid() and status = 'open') >= 2 then
       raise exception 'Unverified employers can keep at most 2 open booths/listings at once. Upload your business permit or ID to unlock unlimited postings.';
     end if;
-    new.featured := false;
+    new.featured := coalesce(new.featured, false) and exists (
+      select 1 from profiles p
+      where p.id = auth.uid()
+        and coalesce(p.app_state->'plus'->>'status', '') = 'active'
+        and (
+          nullif(p.app_state->'plus'->>'expiresAt', '') is null
+          or (p.app_state->'plus'->>'expiresAt')::timestamptz > now()
+        )
+    );
     if new.review_status not in ('approved', 'flagged') then new.review_status := 'approved'; end if;
     if (coalesce(new.title, '') || ' ' || coalesce(new.description, '') || ' ' || coalesce(new.requirements, '')) ~* '(registration\s*fee|placement\s*fee|processing\s*fee|send\s*(gcash|maya)|pyramiding|binary\s*option|telegram\s*only)' then
       new.review_status := 'flagged';

@@ -1,6 +1,6 @@
 // Giglet service worker: network-first, so Cloudflare Pages deploys always show immediately; cached copy only when offline.
-const V = "giglet-v20";
-const CORE = ["/", "/index.html", "/css/app.css?v=20", "/js/app.js?v=20", "/js/logic.js", "/js/learn.js", "/js/i18n.js", "/js/mascot.js", "/js/animations.js", "/js/game.js", "/favicon.svg", "/manifest.webmanifest"];
+const V = "giglet-v21";
+const CORE = ["/", "/index.html", "/css/app.css?v=21", "/js/app.js?v=21", "/js/logic.js", "/js/learn.js", "/js/i18n.js", "/js/mascot.js", "/js/animations.js", "/js/game.js", "/favicon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();

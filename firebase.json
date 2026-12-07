@@ -1,0 +1,26 @@
+{
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      ".firebaserc",
+      "**/.*",
+      "**/node_modules/**",
+      "server.js",
+      "package.json",
+      "package-lock.json",
+      "bun.lock",
+      "metadata.json",
+      "env.example",
+      "submissions/**",
+      "supabase/**",
+      "functions/**",
+      "docs/**",
+      "*.zip",
+      "*.md",
+      "*.sql",
+      "js/*.test.js",
+      "logic.test.js"
+    ]
+  }
+}

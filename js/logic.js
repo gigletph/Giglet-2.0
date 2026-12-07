@@ -1218,3 +1218,176 @@ export function formatDateChipLabel(isoDate) {
   if (Number.isNaN(dt.getTime())) return "Pick date";
   return dt.toLocaleDateString("en-PH", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 }
+
+export const PLUS_PLANS = {
+  student: {
+    title: "Gigler Plus",
+    freeName: "Hopper (Free)",
+    freeLimitLabel: "5 applications/day",
+    subtitle: "Free Hopper accounts keep 100% of wages & every core tool (up to 5 applications/day).",
+    perks: [
+      "🚀 Apply to 12/day (Sprout Pass) or Unlimited gigs/day (Pond VIP)",
+      "👑 Priority VIP badge & Gold Frog Passport website theme",
+      "🎯 Monthly earnings goal tracker & South Cotabato pay insights",
+      "⚡ Early-bird gig badge + exclusive Pond VIP frog crown",
+    ],
+    cycles: {
+      weekly: { id: "weekly", name: "Sprout Pass", label: "Weekly", price: 19, days: 7, tag: "7-day pass", dailyLimit: 12 },
+      monthly: { id: "monthly", name: "Pond VIP", label: "Monthly", price: 49, days: 30, tag: "Most popular", dailyLimit: null },
+      yearly: { id: "yearly", name: "Pond VIP Annual", label: "Yearly", price: 399, days: 365, tag: "Save 32%", dailyLimit: null },
+    },
+  },
+  employer: {
+    title: "Employer Plus",
+    freeName: "Starter Booth (Free)",
+    freeLimitLabel: "5 active gigs max",
+    subtitle: "Free Starter Booths can post up to 5 active gigs at once (₱20 per completed gig).",
+    perks: [
+      "📋 Post up to 15 active gigs (Boost Weekly) or Unlimited (Partner Pro)",
+      "⭐ Auto-Featured pin boost at the top of Find Gigs",
+      "⚡ ₱0 per-gig ₱20 surcharge waiver on completed gigs while active",
+      "💎 Partner Pro gold booth badge, priority compare & 1-tap re-hire",
+    ],
+    cycles: {
+      weekly: { id: "weekly", name: "Boost Weekly", label: "Weekly", price: 79, days: 7, tag: "Fiesta / event", openLimit: 15 },
+      monthly: { id: "monthly", name: "Pond Partner Pro", label: "Monthly", price: 199, days: 30, tag: "Best value", openLimit: null },
+      yearly: { id: "yearly", name: "Pond Partner Annual", label: "Yearly", price: 1799, days: 365, tag: "Save 25%", openLimit: null },
+    },
+  },
+};
+
+export function getTierDisplayName(planRole = "student", plusState = {}) {
+  const rk = planRole === "employer" ? "employer" : "student";
+  const plan = PLUS_PLANS[rk];
+  if (plusState?.active) {
+    const cy = plan.cycles[plusState.cycle] || plan.cycles.monthly;
+    return cy.name;
+  }
+  return plan.freeName;
+}
+
+export function checkPlusQuota(kind, items = [], plusState = {}, opts = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const active = !!plusState?.active;
+  const cycle = String(plusState?.cycle || "");
+
+  if (kind === "student_daily_apply") {
+    const todayKey = String(opts.todayKey || new Date().toISOString().slice(0, 10));
+    const used = list.filter((a) => {
+      if (!a || ["Withdrawn", "Cancelled"].includes(a.status)) return false;
+      const dt = String(a.created_at || a.d || "").slice(0, 10);
+      return dt === todayKey;
+    }).length;
+    const limit = active ? (cycle === "weekly" ? 12 : null) : 5;
+    const isUnlimited = limit == null;
+    const allowed = isUnlimited || used < limit;
+    return {
+      allowed,
+      used,
+      limit,
+      remaining: isUnlimited ? Infinity : Math.max(0, limit - used),
+      isUnlimited,
+      tierName: getTierDisplayName("student", plusState),
+    };
+  }
+
+  if (kind === "employer_open_gigs") {
+    const verified = !!opts.verified;
+    const used = list.filter((g) => g && (g.st === "open" || g.status === "open")).length;
+    const limit = !verified ? 2 : active ? (cycle === "weekly" ? 15 : null) : 5;
+    const isUnlimited = limit == null;
+    const allowed = isUnlimited || used < limit;
+    return {
+      allowed,
+      used,
+      limit,
+      remaining: isUnlimited ? Infinity : Math.max(0, limit - used),
+      isUnlimited,
+      tierName: getTierDisplayName("employer", plusState),
+    };
+  }
+
+  return { allowed: true, used: 0, limit: null, remaining: Infinity, isUnlimited: true, tierName: "Free" };
+}
+
+export function getActivePlusState(appState, nowMs = Date.now()) {
+  const plus = appState && typeof appState === "object" ? appState.plus : null;
+  if (!plus || typeof plus !== "object") {
+    return { active: false, pending: false, expired: false, cycle: "", amount: 0, daysLeft: 0, expiresAt: null, planRole: "", ref: "" };
+  }
+  const status = String(plus.status || "").toLowerCase();
+  const expiresMs = plus.expiresAt ? new Date(plus.expiresAt).getTime() : 0;
+  const active = status === "active" && (!expiresMs || expiresMs > nowMs);
+  const expired = status === "active" && expiresMs > 0 && expiresMs <= nowMs;
+  const pending = status === "pending";
+  const daysLeft = active && expiresMs > nowMs ? Math.max(1, Math.ceil((expiresMs - nowMs) / 86400000)) : 0;
+  return {
+    active,
+    pending,
+    expired,
+    cycle: String(plus.cycle || ""),
+    amount: Number(plus.amount || 0),
+    daysLeft,
+    expiresAt: plus.expiresAt || null,
+    planRole: String(plus.planRole || ""),
+    ref: String(plus.ref || ""),
+  };
+}
+
+export function parsePlusClaimNote(fb) {
+  if (!fb) return null;
+  const msg = String(fb.message || "").trim();
+  const isTag = msg.startsWith("[PLUS_CLAIM]");
+  if (!isTag && fb.topic !== "Giglet Plus Subscription") return null;
+
+  const raw = isTag ? msg.slice("[PLUS_CLAIM]".length).trim() : msg;
+  const parts = {};
+  raw.split("|").forEach((seg) => {
+    const idx = seg.indexOf(":");
+    if (idx > 0) {
+      parts[seg.slice(0, idx).trim().toLowerCase()] = seg.slice(idx + 1).trim();
+    }
+  });
+  const planRole = parts.role === "employer" ? "employer" : "student";
+  const cycle = ["weekly", "monthly", "yearly"].includes(parts.cycle) ? parts.cycle : "monthly";
+  const defaultPrice = PLUS_PLANS[planRole]?.cycles?.[cycle]?.price || 0;
+  const amount = Number(String(parts.amount || "").replace(/[^\d.]/g, "")) || defaultPrice;
+  return {
+    id: fb.id,
+    uid: parts.uid || "",
+    planRole,
+    cycle,
+    amount,
+    channel: parts.channel || "Direct Transfer",
+    ref: parts.ref || "",
+    note: parts.note || "",
+    name: fb.name || "Giglet User",
+    email: fb.email || "",
+    status: fb.status || "New",
+    createdAt: fb.created_at || null,
+  };
+}
+
+export function computeSubscriptionRevenue(fbs = []) {
+  const list = Array.isArray(fbs) ? fbs : [];
+  let totalPhp = 0;
+  let activeCount = 0;
+  let pendingCount = 0;
+  const byCycle = { weekly: 0, monthly: 0, yearly: 0 };
+  const claims = [];
+
+  for (const row of list) {
+    const c = parsePlusClaimNote(row);
+    if (!c) continue;
+    claims.push(c);
+    if (c.status === "PlusActive") {
+      activeCount += 1;
+      totalPhp += c.amount;
+      if (byCycle[c.cycle] != null) byCycle[c.cycle] += c.amount;
+    } else if (c.status === "New") {
+      pendingCount += 1;
+    }
+  }
+  return { totalPhp, activeCount, pendingCount, byCycle, claims };
+}
+

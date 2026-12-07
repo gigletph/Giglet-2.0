@@ -46,6 +46,12 @@ import {
   maskPayoutAccount,
   formatClockLabel,
   formatDateChipLabel,
+  PLUS_PLANS,
+  getTierDisplayName,
+  checkPlusQuota,
+  getActivePlusState,
+  parsePlusClaimNote,
+  computeSubscriptionRevenue,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 
@@ -500,3 +506,82 @@ test("toggleReactionMap, maskPayoutAccount, formatClockLabel, and formatDateChip
   assert.equal(formatClockLabel("14:30"), "2:30 PM");
   assert.match(formatDateChipLabel("2026-12-20"), /Dec 20, 2026/);
 });
+
+test("PLUS_PLANS, getActivePlusState, parsePlusClaimNote, and computeSubscriptionRevenue handle optional weekly/monthly/yearly plans", () => {
+  assert.equal(PLUS_PLANS.student.cycles.weekly.price, 19);
+  assert.equal(PLUS_PLANS.student.cycles.monthly.price, 49);
+  assert.equal(PLUS_PLANS.student.cycles.yearly.price, 399);
+  assert.equal(PLUS_PLANS.employer.cycles.weekly.price, 79);
+  assert.equal(PLUS_PLANS.employer.cycles.monthly.price, 199);
+  assert.equal(PLUS_PLANS.employer.cycles.yearly.price, 1799);
+
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  assert.equal(getActivePlusState({}, now).active, false);
+  const activeState = getActivePlusState(
+    { plus: { status: "active", cycle: "monthly", planRole: "employer", amount: 199, expiresAt: "2027-01-06T00:00:00Z", ref: "GIGPLUS-1234" } },
+    now
+  );
+  assert.equal(activeState.active, true);
+  assert.equal(activeState.daysLeft, 30);
+  const expiredState = getActivePlusState(
+    { plus: { status: "active", cycle: "weekly", expiresAt: "2026-12-01T00:00:00Z" } },
+    now
+  );
+  assert.equal(expiredState.active, false);
+  assert.equal(expiredState.expired, true);
+
+  const fbs = [
+    {
+      id: 101,
+      name: "Bean Leaf Cafe",
+      email: "cafe@giglet.site",
+      topic: "Giglet Plus Subscription",
+      status: "PlusActive",
+      message: "[PLUS_CLAIM] uid:emp-1 | role:employer | cycle:monthly | amount:199 | channel:GCash | ref:GIGPLUS-1100",
+    },
+    {
+      id: 102,
+      name: "Ana Cruz",
+      email: "ana@giglet.site",
+      topic: "Giglet Plus Subscription",
+      status: "New",
+      message: "[PLUS_CLAIM] uid:stu-1 | role:student | cycle:weekly | amount:19 | channel:Maya | ref:GIGPLUS-2200",
+    },
+  ];
+  const parsed = parsePlusClaimNote(fbs[0]);
+  assert.equal(parsed.planRole, "employer");
+  assert.equal(parsed.cycle, "monthly");
+  assert.equal(parsed.amount, 199);
+
+  const rev = computeSubscriptionRevenue(fbs);
+  assert.equal(rev.totalPhp, 199);
+  assert.equal(rev.activeCount, 1);
+  assert.equal(rev.pendingCount, 1);
+  assert.equal(rev.byCycle.monthly, 199);
+
+  assert.equal(getTierDisplayName("student", { active: false }), "Hopper (Free)");
+  assert.equal(getTierDisplayName("student", { active: true, cycle: "weekly" }), "Sprout Pass");
+  assert.equal(getTierDisplayName("student", { active: true, cycle: "monthly" }), "Pond VIP");
+  assert.equal(getTierDisplayName("employer", { active: true, cycle: "monthly" }), "Pond Partner Pro");
+
+  const today = "2026-12-07";
+  const fiveApps = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, status: "Pending", created_at: `${today}T08:00:00Z` }));
+  const freeStu = checkPlusQuota("student_daily_apply", fiveApps, { active: false }, { todayKey: today });
+  assert.equal(freeStu.limit, 5);
+  assert.equal(freeStu.allowed, false);
+  const wkStu = checkPlusQuota("student_daily_apply", fiveApps, { active: true, cycle: "weekly" }, { todayKey: today });
+  assert.equal(wkStu.limit, 12);
+  assert.equal(wkStu.allowed, true);
+  const vipStu = checkPlusQuota("student_daily_apply", fiveApps, { active: true, cycle: "monthly" }, { todayKey: today });
+  assert.equal(vipStu.isUnlimited, true);
+  assert.equal(vipStu.allowed, true);
+
+  const fiveGigs = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, st: "open" }));
+  const freeEmp = checkPlusQuota("employer_open_gigs", fiveGigs, { active: false }, { verified: true });
+  assert.equal(freeEmp.limit, 5);
+  assert.equal(freeEmp.allowed, false);
+  const proEmp = checkPlusQuota("employer_open_gigs", fiveGigs, { active: true, cycle: "monthly" }, { verified: true });
+  assert.equal(proEmp.allowed, true);
+  assert.equal(proEmp.isUnlimited, true);
+});
+
