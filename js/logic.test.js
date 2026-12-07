@@ -39,6 +39,13 @@ import {
   detectTrollOrFakeGig,
   computeEmployerRiskProfile,
   computePlatformUnitEconomics,
+  CHAT_EDIT_WINDOW_MS,
+  CHAT_REACTION_EMOJIS,
+  canModifyChatMessage,
+  toggleReactionMap,
+  maskPayoutAccount,
+  formatClockLabel,
+  formatDateChipLabel,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 
@@ -451,3 +458,45 @@ test("computeEmployerRiskProfile & computePlatformUnitEconomics compute break-ev
   assert.ok(econ.profitMarginPct >= 85);
 });
 
+test("canModifyChatMessage enforces 15-minute integrity lock for Edit & Unsend for Everyone while allowing Remove for You", () => {
+  const baseMs = Date.parse("2026-12-06T10:00:00.000Z");
+  const msg = { id: 1, sender_id: "u1", body: "Meet at KCC atrium", created_at: new Date(baseMs).toISOString(), deleted_for_all: false };
+
+  const fresh = canModifyChatMessage(msg, "u1", baseMs + 5 * 60 * 1000);
+  assert.equal(fresh.canEdit, true);
+  assert.equal(fresh.canUnsendAll, true);
+  assert.equal(fresh.canHideForMe, true);
+  assert.equal(fresh.remainingMins, 10);
+
+  const expired = canModifyChatMessage(msg, "u1", baseMs + CHAT_EDIT_WINDOW_MS + 1000);
+  assert.equal(expired.canEdit, false);
+  assert.equal(expired.canUnsendAll, false);
+  assert.equal(expired.canHideForMe, true);
+  assert.match(expired.reason, /15 minutes/);
+
+  const recipient = canModifyChatMessage(msg, "u2", baseMs + 1000);
+  assert.equal(recipient.canEdit, false);
+  assert.equal(recipient.canUnsendAll, false);
+  assert.equal(recipient.canHideForMe, true);
+
+  assert.equal(canModifyChatMessage({ ...msg, deleted_for_all: true }, "u1", baseMs + 1000).canEdit, false);
+});
+
+test("toggleReactionMap, maskPayoutAccount, formatClockLabel, and formatDateChipLabel behave accurately", () => {
+  assert.ok(CHAT_REACTION_EMOJIS.includes("🐸"));
+  const r1 = toggleReactionMap({}, "❤️", "stu-1");
+  assert.deepEqual(r1, { "❤️": ["stu-1"] });
+  const r2 = toggleReactionMap(r1, "❤️", "emp-1");
+  assert.deepEqual(r2, { "❤️": ["stu-1", "emp-1"] });
+  const r3 = toggleReactionMap(r2, "❤️", "stu-1");
+  assert.deepEqual(r3, { "❤️": ["emp-1"] });
+
+  const masked = maskPayoutAccount("GCash", "09171234567");
+  assert.equal(masked, "••••4567");
+  assert.equal(/09\d{9}/.test(masked), false);
+  assert.equal(maskPayoutAccount("Cash", ""), "Cash (in-person)");
+
+  assert.equal(formatClockLabel("09:05"), "9:05 AM");
+  assert.equal(formatClockLabel("14:30"), "2:30 PM");
+  assert.match(formatDateChipLabel("2026-12-20"), /Dec 20, 2026/);
+});

@@ -1,0 +1,1366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Giglet — 15s Product Commercial</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@700;800&family=JetBrains+Mono:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --forest-dark: #132C1D;
+      --forest: #1E462D;
+      --forest-mid: #2F6844;
+      --sage: #7CB871;
+      --mint: #E8F2E2;
+      --cream: #FAF8F2;
+      --sun: #F6C453;
+      --sun-deep: #E5A922;
+      --coral: #FF7A2F;
+      --ink: #172419;
+      --mute: #4E6350;
+      --bd: #CFE0C9;
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: #0B1911;
+      color: var(--ink);
+      font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .studio-wrap {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: clamp(8px, 1.8vw, 24px);
+      gap: 12px;
+      background: radial-gradient(circle at 50% 30%, #1B3D28 0%, #0B1911 78%);
+    }
+
+    /* 16:9 Cinema Stage */
+    .stage-shell {
+      position: relative;
+      width: min(100%, calc((100vh - 88px) * 16 / 9), 1320px);
+      aspect-ratio: 16 / 9;
+      border-radius: 22px;
+      overflow: hidden;
+      background: var(--cream);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.12);
+      user-select: none;
+      container-type: inline-size;
+    }
+
+    .stage-shell:fullscreen,
+    .stage-shell:-webkit-full-screen {
+      width: 100vw;
+      height: 100vh;
+      max-width: none;
+      border-radius: 0;
+      box-shadow: none;
+    }
+
+    /* Base Scene Layer */
+    .scene {
+      position: absolute;
+      inset: 0;
+      padding: 4.2% 5%;
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(1.035);
+      transition: opacity 0.52s var(--ease-out), transform 0.65s var(--ease-out);
+      overflow: hidden;
+    }
+    .scene.active {
+      opacity: 1;
+      pointer-events: auto;
+      transform: scale(1);
+    }
+    .scene.exiting {
+      opacity: 0;
+      transform: scale(0.965);
+    }
+
+    /* Ambient floating pond geometry (subtle, clean) */
+    .bg-orb {
+      position: absolute;
+      border-radius: 999px;
+      pointer-events: none;
+      filter: blur(2px);
+    }
+
+    /* ================= SCENE 0: LOGO + GIGI + TAGLINE (0.0s - 2.8s) ================= */
+    .s0 {
+      background: linear-gradient(135deg, #163723 0%, #1E462D 54%, #2B5E3F 100%);
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    .s0 .bg-orb.a { width: 42cqw; height: 42cqw; background: radial-gradient(circle, rgba(246,196,83,0.22), transparent 70%); top: -12cqw; right: -8cqw; }
+    .s0 .bg-orb.b { width: 38cqw; height: 38cqw; background: radial-gradient(circle, rgba(124,184,113,0.22), transparent 70%); bottom: -12cqw; left: -8cqw; }
+
+    .s0-stage {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1.5cqw;
+      perspective: 1200px;
+    }
+    .s0-badge-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 2.2cqw;
+      transform: translateY(28px) rotateX(18deg) scale(0.84);
+      opacity: 0;
+      transition: transform 0.8s var(--ease-spring), opacity 0.55s var(--ease-out);
+    }
+    .s0.active .s0-badge-wrap {
+      transform: translateY(0) rotateX(0deg) scale(1);
+      opacity: 1;
+    }
+    .s0-icon-box {
+      width: 9.2cqw;
+      height: 9.2cqw;
+      border-radius: 2.3cqw;
+      background: linear-gradient(145deg, #2D6642, #173823);
+      border: 0.24cqw solid rgba(246, 196, 83, 0.72);
+      box-shadow: 0 22px 44px rgba(0, 0, 0, 0.42), inset 0 2px 6px rgba(255,255,255,0.18);
+      display: grid;
+      place-items: center;
+      animation: logoFloat 2.8s ease-in-out infinite;
+    }
+    .s0-icon-box svg { width: 7.4cqw; height: 7.4cqw; }
+
+    .s0-wordmark {
+      font-family: 'Baloo 2', cursive;
+      font-size: 8.6cqw;
+      font-weight: 800;
+      line-height: 0.92;
+      letter-spacing: -0.02em;
+      color: #FFFFFF;
+      text-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    .s0-tagline {
+      font-family: 'Baloo 2', cursive;
+      font-size: 3.1cqw;
+      font-weight: 700;
+      color: var(--sun);
+      letter-spacing: -0.01em;
+      opacity: 0;
+      transform: translateY(18px);
+      transition: transform 0.65s var(--ease-out) 0.38s, opacity 0.5s var(--ease-out) 0.38s;
+    }
+    .s0.active .s0-tagline { opacity: 1; transform: translateY(0); }
+
+    .s0-meta {
+      font-size: 1.45cqw;
+      font-weight: 600;
+      color: #D7E8DA;
+      letter-spacing: 0.01em;
+      opacity: 0;
+      transform: translateY(14px);
+      transition: transform 0.6s var(--ease-out) 0.68s, opacity 0.5s var(--ease-out) 0.68s;
+    }
+    .s0.active .s0-meta { opacity: 1; transform: translateY(0); }
+    .s0-meta span { color: var(--sun); font-weight: 700; margin: 0 0.7cqw; }
+
+    @keyframes logoFloat {
+      0%, 100% { transform: translateY(0px) rotate(-1deg); }
+      50% { transform: translateY(-6px) rotate(1.5deg); }
+    }
+    @keyframes gigiBlink {
+      0%, 42%, 46%, 100% { transform: scaleY(1); }
+      44% { transform: scaleY(0.1); }
+    }
+    .eye-blink { transform-box: fill-box; transform-origin: center; animation: gigiBlink 2.6s ease-in-out infinite; }
+    .leaf-sway { transform-box: fill-box; transform-origin: 51px 20px; animation: leafWag 2.2s ease-in-out infinite; }
+    @keyframes leafWag {
+      0%, 100% { transform: rotate(0deg); }
+      50% { transform: rotate(7deg); }
+    }
+
+    /* ================= SHARED SPLIT STAGE CHROME FOR SCENES 1-4 ================= */
+    .split-scene {
+      background: var(--cream);
+      display: grid;
+      grid-template-columns: 0.86fr 1.24fr;
+      gap: 3.4cqw;
+      align-items: center;
+    }
+    .copy-col {
+      display: flex;
+      flex-direction: column;
+      gap: 1.25cqw;
+      z-index: 2;
+    }
+    .kicker {
+      font-size: 1.12cqw;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--forest-mid);
+      opacity: 0;
+      transform: translateX(-16px);
+      transition: all 0.5s var(--ease-out) 0.12s;
+    }
+    .scene.active .kicker { opacity: 1; transform: translateX(0); }
+
+    .headline {
+      font-family: 'Baloo 2', cursive;
+      font-size: 3.35cqw;
+      font-weight: 800;
+      line-height: 1.05;
+      color: var(--forest);
+      text-wrap: balance;
+      opacity: 0;
+      transform: translateY(18px);
+      transition: all 0.58s var(--ease-out) 0.2s;
+    }
+    .scene.active .headline { opacity: 1; transform: translateY(0); }
+
+    .lead {
+      font-size: 1.28cqw;
+      line-height: 1.5;
+      color: var(--mute);
+      opacity: 0;
+      transform: translateY(14px);
+      transition: all 0.55s var(--ease-out) 0.3s;
+    }
+    .scene.active .lead { opacity: 1; transform: translateY(0); }
+
+    .feature-lines {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.72cqw;
+      margin-top: 0.3cqw;
+    }
+    .feature-lines li {
+      font-size: 1.14cqw;
+      font-weight: 600;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 0.7cqw;
+      padding-left: 0.2cqw;
+      opacity: 0;
+      transform: translateX(-12px);
+      transition: all 0.45s var(--ease-out);
+    }
+    .feature-lines li::before {
+      content: "";
+      width: 0.65cqw;
+      height: 0.65cqw;
+      border-radius: 99px;
+      background: var(--forest-mid);
+      flex-shrink: 0;
+    }
+    .scene.active .feature-lines li:nth-child(1) { opacity: 1; transform: translateX(0); transition-delay: 0.42s; }
+    .scene.active .feature-lines li:nth-child(2) { opacity: 1; transform: translateX(0); transition-delay: 0.56s; }
+    .scene.active .feature-lines li:nth-child(3) { opacity: 1; transform: translateX(0); transition-delay: 0.70s; }
+    .scene.active .feature-lines li:nth-child(4) { opacity: 1; transform: translateX(0); transition-delay: 0.84s; }
+
+    /* 3D Mockup Stage Right Column */
+    .mock-stage {
+      position: relative;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      perspective: 1500px;
+    }
+
+    .browser-3d {
+      width: 100%;
+      background: #FFFFFF;
+      border: 1.5px solid #C6D8C2;
+      border-radius: 1.5cqw;
+      box-shadow:
+        0 28px 55px rgba(24, 52, 34, 0.16),
+        0 8px 18px rgba(24, 52, 34, 0.08),
+        12px 14px 0 #DCE9D8;
+      overflow: hidden;
+      transform: rotateY(-14deg) rotateX(6deg) translateY(24px) scale(0.95);
+      opacity: 0;
+      transition: transform 0.9s var(--ease-out) 0.16s, opacity 0.6s var(--ease-out) 0.16s;
+    }
+    .scene.active .browser-3d {
+      transform: rotateY(-7deg) rotateX(3.5deg) translateY(0) scale(1);
+      opacity: 1;
+    }
+
+    .win-bar {
+      background: #F1F6EE;
+      border-bottom: 1px solid #DAE6D6;
+      padding: 0.85cqw 1.25cqw;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.96cqw;
+      font-weight: 700;
+      color: var(--forest);
+    }
+    .win-dots { display: flex; gap: 0.42cqw; }
+    .win-dots i { width: 0.62cqw; height: 0.62cqw; border-radius: 99px; background: #B8CEB0; display: block; }
+    .win-dots i:first-child { background: #FF8B6A; }
+    .win-dots i:nth-child(2) { background: var(--sun); }
+    .win-dots i:last-child { background: #6FC284; }
+    .win-nav { display: flex; gap: 1.1cqw; color: var(--mute); font-weight: 600; font-size: 0.88cqw; }
+    .win-nav .cur { color: var(--forest); font-weight: 800; border-bottom: 2px solid var(--forest); padding-bottom: 1px; }
+
+    .win-body { padding: 1.35cqw 1.45cqw; display: flex; flex-direction: column; gap: 1cqw; background: #FAF8F2; }
+
+    /* ================= SCENE 1 MOCKUP DETAILS (GIG FINDER + AI + ANTI-TROLL) ================= */
+    .search-mock {
+      background: #FFFFFF;
+      border: 1.5px solid #B6C9B0;
+      border-radius: 0.95cqw;
+      padding: 0.7cqw 1cqw;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 1cqw;
+      color: var(--mute);
+    }
+    .search-mock .go-btn {
+      background: var(--coral);
+      color: #fff;
+      font-weight: 800;
+      font-size: 0.92cqw;
+      padding: 0.42cqw 1.05cqw;
+      border-radius: 0.6cqw;
+    }
+    .cat-strip {
+      display: flex;
+      gap: 0.65cqw;
+      font-size: 0.88cqw;
+      font-weight: 700;
+      color: var(--forest);
+    }
+    .cat-strip span {
+      background: #E8F2E2;
+      padding: 0.35cqw 0.8cqw;
+      border-radius: 0.55cqw;
+    }
+    .cat-strip span.on { background: var(--forest); color: #fff; }
+
+    .gig-row {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 0.95cqw;
+    }
+    .m-card {
+      background: #FFFFFF;
+      border: 1.4px solid #CFE0C9;
+      border-radius: 1cqw;
+      padding: 1cqw 1.1cqw;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45cqw;
+    }
+    .m-card .m-sub { font-size: 0.85cqw; color: var(--mute); font-weight: 700; }
+    .m-card .m-ttl { font-family: 'Baloo 2', cursive; font-size: 1.38cqw; font-weight: 800; color: var(--forest); line-height: 1.1; }
+    .m-card .m-pay { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; font-size: 1.25cqw; font-weight: 700; color: var(--forest-mid); }
+    .m-card.blocked {
+      background: #FFF7F4;
+      border-color: #F2B5A2;
+      transform: translateY(10px);
+      opacity: 0;
+      transition: all 0.55s var(--ease-out) 0.95s;
+    }
+    .scene.active .m-card.blocked { transform: translateY(0); opacity: 1; }
+    .m-card.blocked .m-ttl { color: #9F2F14; font-size: 1.12cqw; }
+
+    /* Floating 3D Gigi AI Drawer inside Scene 1 */
+    .gigi-pop-3d {
+      position: absolute;
+      right: -1.4cqw;
+      bottom: 1.8cqw;
+      width: 24cqw;
+      background: #FFFFFF;
+      border: 1.8px solid #1E462D;
+      border-radius: 1.25cqw;
+      padding: 1cqw 1.15cqw;
+      box-shadow: 0 20px 38px rgba(20, 44, 28, 0.24);
+      transform: translateY(28px) translateZ(60px) scale(0.9);
+      opacity: 0;
+      transition: all 0.65s var(--ease-spring) 1.25s;
+    }
+    .scene.active .gigi-pop-3d {
+      transform: translateY(0) translateZ(60px) scale(1);
+      opacity: 1;
+    }
+    .gigi-pop-head {
+      display: flex; align-items: center; gap: 0.65cqw;
+      font-family: 'Baloo 2', cursive; font-size: 1.15cqw; font-weight: 800; color: var(--forest);
+      margin-bottom: 0.4cqw;
+    }
+    .gigi-pop-head svg { width: 2.1cqw; height: 2.1cqw; }
+    .gigi-bubble {
+      background: #E8F2E2;
+      border-radius: 0.75cqw;
+      padding: 0.6cqw 0.8cqw;
+      font-size: 0.88cqw;
+      line-height: 1.38;
+      color: var(--ink);
+    }
+
+    /* ================= SCENE 2 MOCKUP DETAILS (DASHBOARD, CONSENT, CASHOUT, LEARN) ================= */
+    .s2 .browser-3d {
+      transform: rotateY(12deg) rotateX(5deg) translateY(24px) scale(0.95);
+      box-shadow: 0 28px 55px rgba(24, 52, 34, 0.16), -12px 14px 0 #DCE9D8;
+    }
+    .s2.active .browser-3d {
+      transform: rotateY(6deg) rotateX(3deg) translateY(0) scale(1);
+    }
+    .dash-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.9cqw;
+    }
+    .d-tile {
+      background: #FFFFFF;
+      border: 1.4px solid #CFE0C9;
+      border-radius: 1cqw;
+      padding: 0.9cqw 1cqw;
+      display: flex;
+      flex-direction: column;
+      gap: 0.42cqw;
+    }
+    .d-tile h4 { font-family: 'Baloo 2', cursive; font-size: 1.15cqw; color: var(--forest); line-height: 1.15; }
+    .d-tile p { font-size: 0.86cqw; color: var(--mute); line-height: 1.35; }
+    .pin-digits {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 1.55cqw;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      color: var(--forest);
+      background: #FFF6DC;
+      border: 1.4px solid #EBC77A;
+      border-radius: 0.65cqw;
+      padding: 0.28cqw 0.75cqw;
+      align-self: flex-start;
+    }
+    .pay-rails {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4cqw;
+      margin-top: 0.15cqw;
+    }
+    .pay-rails span {
+      font-size: 0.8cqw;
+      font-weight: 700;
+      padding: 0.25cqw 0.58cqw;
+      border-radius: 0.45cqw;
+      background: #F0F5EE;
+      color: var(--forest);
+      border: 1px solid #CFE0C9;
+      transition: all 0.25s ease;
+    }
+    .pay-rails span.hi {
+      background: var(--sun);
+      border-color: var(--forest);
+      color: var(--forest-dark);
+      transform: scale(1.06);
+    }
+    .xp-bar-bg {
+      height: 0.65cqw;
+      border-radius: 99px;
+      background: #E2ECE0;
+      overflow: hidden;
+      margin-top: 0.2cqw;
+    }
+    .xp-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--forest-mid), var(--sun));
+      transition: width 1.1s var(--ease-out) 0.65s;
+    }
+    .s2.active .xp-bar-fill { width: 84%; }
+
+    .floating-phone-3d {
+      position: absolute;
+      left: -1.6cqw;
+      bottom: 1.4cqw;
+      width: 15.5cqw;
+      background: var(--forest);
+      color: #fff;
+      border: 2px solid var(--sun);
+      border-radius: 1.35cqw;
+      padding: 0.95cqw 1cqw;
+      box-shadow: 0 22px 42px rgba(16, 40, 25, 0.3);
+      transform: translateY(24px) rotate(-3deg);
+      opacity: 0;
+      transition: all 0.65s var(--ease-spring) 1.05s;
+    }
+    .s2.active .floating-phone-3d { transform: translateY(0) rotate(-2deg); opacity: 1; }
+    .floating-phone-3d .fp-t { font-size: 0.82cqw; font-weight: 800; color: var(--sun); text-transform: uppercase; letter-spacing: 0.05em; }
+    .floating-phone-3d .fp-v { font-family: 'Baloo 2', cursive; font-size: 1.25cqw; line-height: 1.15; margin-top: 0.2cqw; }
+    .floating-phone-3d .fp-s { font-size: 0.8cqw; color: #DCEAD9; margin-top: 0.25cqw; }
+
+    /* ================= SCENE 3 MOCKUP DETAILS (11-TOWN MAP + EMPLOYERS) ================= */
+    .map-board-3d {
+      width: 100%;
+      aspect-ratio: 16 / 10.6;
+      background: #E7F1E2;
+      border: 2px solid #AFC7AA;
+      border-radius: 1.5cqw;
+      box-shadow: 0 30px 60px rgba(24, 52, 34, 0.18), 0 12px 0 #BDD2B7;
+      position: relative;
+      overflow: hidden;
+      transform: rotateX(22deg) rotateZ(-4deg) scale(0.94);
+      opacity: 0;
+      transition: transform 0.9s var(--ease-out) 0.15s, opacity 0.6s var(--ease-out) 0.15s;
+    }
+    .s3.active .map-board-3d {
+      transform: rotateX(12deg) rotateZ(-2deg) scale(1);
+      opacity: 1;
+    }
+    .map-topbar {
+      position: absolute;
+      top: 0.9cqw; left: 1cqw; right: 1cqw;
+      display: flex; justify-content: space-between; align-items: center;
+      z-index: 4;
+    }
+    .map-modes {
+      background: rgba(255,255,255,0.94);
+      border: 1px solid #B8CEB0;
+      border-radius: 0.7cqw;
+      padding: 0.3cqw 0.75cqw;
+      font-size: 0.86cqw;
+      font-weight: 700;
+      color: var(--forest);
+    }
+    .map-modes span.on { color: var(--coral); font-weight: 800; }
+
+    .pin {
+      position: absolute;
+      transform: translate(-50%, -100%) scale(0);
+      opacity: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      z-index: 3;
+      transition: transform 0.45s var(--ease-spring), opacity 0.35s ease;
+    }
+    .s3.active .pin { transform: translate(-50%, -100%) scale(1); opacity: 1; }
+    .pin-dot {
+      background: var(--sun);
+      border: 2px solid var(--forest-dark);
+      color: var(--forest-dark);
+      font-size: 0.78cqw;
+      font-weight: 800;
+      padding: 0.18cqw 0.52cqw;
+      border-radius: 0.55cqw;
+      box-shadow: 0 6px 12px rgba(0,0,0,0.2);
+      white-space: nowrap;
+    }
+    .pin.hub .pin-dot { background: var(--forest); color: #fff; border-color: var(--sun); }
+    .pin-stem { width: 2px; height: 0.55cqw; background: var(--forest-dark); }
+
+    .emp-badge-3d {
+      position: absolute;
+      right: 1cqw;
+      bottom: 1cqw;
+      background: #FFFFFF;
+      border: 1.6px solid var(--forest);
+      border-radius: 1cqw;
+      padding: 0.75cqw 1cqw;
+      box-shadow: 0 14px 28px rgba(20, 44, 28, 0.22);
+      z-index: 5;
+      transform: translateY(16px);
+      opacity: 0;
+      transition: all 0.55s var(--ease-out) 0.95s;
+    }
+    .s3.active .emp-badge-3d { transform: translateY(0); opacity: 1; }
+    .emp-badge-3d strong { display: block; font-size: 0.96cqw; color: var(--forest); }
+    .emp-badge-3d span { font-size: 0.82cqw; color: var(--mute); }
+
+    /* ================= SCENE 4 MOCKUP DETAILS (FROG RESUME PASSPORT + CLOSING) ================= */
+    .resume-3d {
+      width: 94%;
+      background: #FFFFFF;
+      border: 2px solid var(--forest);
+      border-radius: 1.45cqw;
+      box-shadow: 0 30px 60px rgba(20, 44, 28, 0.22), 12px 14px 0 var(--sun);
+      overflow: hidden;
+      transform: rotateY(-12deg) rotateX(4deg) scale(0.92);
+      opacity: 0;
+      transition: transform 0.8s var(--ease-out) 0.14s, opacity 0.55s var(--ease-out) 0.14s;
+    }
+    .s4.active .resume-3d {
+      transform: rotateY(-5deg) rotateX(2deg) scale(1);
+      opacity: 1;
+    }
+    .cv-head {
+      background: linear-gradient(135deg, #1E462D, #2F6844);
+      color: #fff;
+      padding: 1.25cqw 1.5cqw;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1.1cqw;
+    }
+    .cv-ava {
+      width: 5.2cqw; height: 5.2cqw;
+      border-radius: 1.1cqw;
+      background: #E8F2E2;
+      border: 2px solid var(--sun);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .cv-ava svg { width: 4.1cqw; height: 4.1cqw; }
+    .cv-name { font-family: 'Baloo 2', cursive; font-size: 1.85cqw; font-weight: 800; line-height: 1; }
+    .cv-sub { font-size: 0.9cqw; color: #DCEAD9; margin-top: 0.25cqw; }
+    .cv-score {
+      text-align: right;
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .cv-score strong { display: block; font-size: 1.85cqw; color: var(--sun); line-height: 1; }
+    .cv-score span { font-size: 0.78cqw; color: #DCEAD9; }
+    .cv-body {
+      padding: 1.2cqw 1.5cqw;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1cqw;
+      background: #FAF8F2;
+    }
+    .cv-col h5 { font-size: 0.92cqw; text-transform: uppercase; letter-spacing: 0.05em; color: var(--forest); margin-bottom: 0.45cqw; }
+    .cv-col p { font-size: 0.88cqw; line-height: 1.48; color: var(--ink); }
+    .cv-foot {
+      padding: 0.85cqw 1.5cqw;
+      background: #FFFFFF;
+      border-top: 1px solid #DCE8D8;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.9cqw;
+      font-weight: 700;
+      color: var(--forest);
+    }
+    .print-pill {
+      background: var(--sun);
+      border: 1.5px solid var(--forest-dark);
+      color: var(--forest-dark);
+      padding: 0.35cqw 0.9cqw;
+      border-radius: 0.65cqw;
+      font-weight: 800;
+    }
+
+    /* Final End Slate Overlay (13.9s - 15.0s inside Scene 4) */
+    .end-slate {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(135deg, #163723 0%, #1E462D 54%, #2B5E3F 100%);
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 1cqw;
+      z-index: 20;
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(1.04);
+      transition: opacity 0.45s var(--ease-out), transform 0.5s var(--ease-out);
+    }
+    .end-slate.show { opacity: 1; pointer-events: auto; transform: scale(1); }
+    .end-slate svg { width: 6.8cqw; height: 6.8cqw; }
+    .end-slate h2 { font-family: 'Baloo 2', cursive; font-size: 5.4cqw; font-weight: 800; line-height: 0.95; }
+    .end-slate .tag { font-family: 'Baloo 2', cursive; font-size: 2.35cqw; color: var(--sun); font-weight: 700; }
+    .end-slate .url {
+      margin-top: 0.4cqw;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 1.35cqw;
+      font-weight: 700;
+      color: #E8F2E2;
+      border: 1.5px solid rgba(246, 196, 83, 0.55);
+      padding: 0.45cqw 1.35cqw;
+      border-radius: 0.8cqw;
+      background: rgba(255,255,255,0.06);
+    }
+
+    /* Thin subtle progress bar on bottom edge of cinema stage */
+    .stage-progress {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 3.5px;
+      background: rgba(255,255,255,0.16);
+      z-index: 30;
+    }
+    .stage-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--sun), var(--coral));
+      transform-origin: left;
+    }
+
+    /* ================= SCREEN-RECORDING CONTROL BAR ================= */
+    .controls-bar {
+      width: min(100%, calc((100vh - 88px) * 16 / 9), 1320px);
+      background: rgba(20, 44, 29, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 14px;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      color: #F4F7EF;
+      backdrop-filter: blur(10px);
+      transition: opacity 0.28s ease, transform 0.28s ease;
+    }
+    .btn-grp { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .ctrl-btn {
+      appearance: none;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: rgba(255,255,255,0.09);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 8px 14px;
+      border-radius: 9px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+    .ctrl-btn:hover { background: rgba(255,255,255,0.17); }
+    .ctrl-btn:active { transform: scale(0.97); }
+    .ctrl-btn.primary {
+      background: var(--sun);
+      color: var(--forest-dark);
+      border-color: var(--sun);
+      font-weight: 800;
+    }
+    .ctrl-btn.primary:hover { background: #FFD26A; }
+    .ctrl-btn:focus-visible { outline: 2px solid var(--sun); outline-offset: 2px; }
+
+    .scrubber-wrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 140px;
+    }
+    .scrubber {
+      flex: 1;
+      accent-color: var(--sun);
+      cursor: pointer;
+      height: 5px;
+    }
+    .time-readout {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12.5px;
+      color: #DCEAD9;
+      white-space: nowrap;
+    }
+    .scene-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .scene-tab {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: #B8CEB0;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .scene-tab.on { background: rgba(246, 196, 83, 0.22); color: var(--sun); font-weight: 800; }
+    .scene-tab:hover { color: #fff; }
+
+    /* Clean Record Mode / Fullscreen auto-hide overlay */
+    .fs-hud {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 40;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      background: rgba(14, 34, 22, 0.85);
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 8px 14px;
+      border-radius: 12px;
+      transition: opacity 0.3s ease;
+    }
+    .stage-shell:fullscreen .fs-hud,
+    .stage-shell:-webkit-full-screen .fs-hud,
+    body.clean-record .fs-hud { display: flex; }
+    body.clean-record .controls-bar { display: none; }
+    body.clean-record .stage-shell { width: min(100%, calc((100vh - 28px) * 16 / 9), 1440px); }
+    .hud-hidden { opacity: 0 !important; pointer-events: none !important; }
+
+    @media (max-width: 960px) {
+      .scene-tabs { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .scene, .s0-badge-wrap, .s0-tagline, .s0-meta, .browser-3d, .map-board-3d, .resume-3d, .gigi-pop-3d, .floating-phone-3d {
+        transition-duration: 0.05s !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Shared Crisp Claymorphic Gigi Sprout-Frog Vector Definitions -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <radialGradient id="g-skin" cx="42%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#BAFA5A"/>
+        <stop offset="48%" stop-color="#76D12A"/>
+        <stop offset="88%" stop-color="#489E1B"/>
+        <stop offset="100%" stop-color="#357A12"/>
+      </radialGradient>
+      <radialGradient id="g-dart" cx="42%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#7BE0FF"/>
+        <stop offset="55%" stop-color="#2297E6"/>
+        <stop offset="100%" stop-color="#134FA1"/>
+      </radialGradient>
+      <radialGradient id="g-gold" cx="42%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#FFF08A"/>
+        <stop offset="55%" stop-color="#F6B828"/>
+        <stop offset="100%" stop-color="#C47B09"/>
+      </radialGradient>
+      <radialGradient id="g-cheek" cx="45%" cy="40%" r="55%">
+        <stop offset="0%" stop-color="#FFB1A3"/>
+        <stop offset="65%" stop-color="#FF7F70"/>
+        <stop offset="100%" stop-color="#EB5D50" stop-opacity="0.88"/>
+      </radialGradient>
+      <linearGradient id="g-leaf" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#9AF550"/>
+        <stop offset="55%" stop-color="#4AB838"/>
+        <stop offset="100%" stop-color="#287A24"/>
+      </linearGradient>
+
+      <symbol id="gigi-frog" viewBox="0 0 100 100">
+        <g fill="#152C14">
+          <circle cx="30" cy="36" r="17"/>
+          <circle cx="70" cy="36" r="17"/>
+          <path d="M13 59 C11 43 22 33 50 33 C78 33 89 43 87 59 C91 76 77 92 50 92 C23 92 9 76 13 59 Z"/>
+        </g>
+        <circle cx="30" cy="36" r="14" fill="url(#g-skin)"/>
+        <circle cx="70" cy="36" r="14" fill="url(#g-skin)"/>
+        <path d="M16 59 C14 45 24 36 50 36 C76 36 86 45 84 59 C88 73 75 89 50 89 C25 89 12 73 16 59 Z" fill="url(#g-skin)"/>
+        <ellipse cx="50" cy="44" rx="19" ry="5.5" fill="#ECFFB5" opacity="0.42"/>
+        <g class="eye-blink">
+          <circle cx="30" cy="36" r="9.8" fill="#FFFFFF"/>
+          <circle cx="31.2" cy="36.6" r="5.6" fill="#132213"/>
+          <circle cx="29" cy="34" r="2.2" fill="#FFFFFF"/>
+        </g>
+        <g class="eye-blink">
+          <circle cx="70" cy="36" r="9.8" fill="#FFFFFF"/>
+          <circle cx="71.2" cy="36.6" r="5.6" fill="#132213"/>
+          <circle cx="69" cy="34" r="2.2" fill="#FFFFFF"/>
+        </g>
+        <ellipse cx="23.5" cy="61.5" rx="6.6" ry="5" fill="url(#g-cheek)"/>
+        <ellipse cx="76.5" cy="61.5" rx="6.6" ry="5" fill="url(#g-cheek)"/>
+        <path d="M38 64q12 11 24 0" stroke="#152C14" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+        <g class="leaf-sway">
+          <path d="M51 20 C57 6 77 5 84 17 C76 27 60 28 51 20 Z" fill="url(#g-leaf)" stroke="#152C14" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M55 20 Q69 16 80 18" stroke="#152C14" stroke-width="1.5" fill="none" stroke-linecap="round"/>
+        </g>
+      </symbol>
+    </defs>
+  </svg>
+
+  <main class="studio-wrap">
+    <div class="stage-shell" id="stage" aria-label="Giglet 15-second commercial showcase">
+
+      <!-- SCENE 0 (0.0s - 2.8s): Logo, Gigi Mascot & Tagline Reveal -->
+      <section class="scene s0 active" data-scene="0" aria-label="Brand reveal">
+        <div class="bg-orb a"></div>
+        <div class="bg-orb b"></div>
+        <div class="s0-stage">
+          <div class="s0-badge-wrap">
+            <div class="s0-icon-box" aria-hidden="true">
+              <svg viewBox="0 0 100 100"><use href="#gigi-frog"/></svg>
+            </div>
+            <div class="s0-wordmark">Giglet</div>
+          </div>
+          <div class="s0-tagline">Small gigs. Big opportunities.</div>
+          <div class="s0-meta">Ages 15+ <span>·</span> South Cotabato <span>·</span> 100% Pay Kept (₱0 Student Fee)</div>
+        </div>
+      </section>
+
+      <!-- SCENE 1 (2.8s - 6.2s): 3D Gig Finder + Wage Guard + Anti-Troll + Gigi AI -->
+      <section class="scene split-scene s1" data-scene="1" aria-label="Gig Finder, Anti-Troll Filter and Gigi AI">
+        <div class="copy-col">
+          <div class="kicker">Smart Discovery &amp; Safety</div>
+          <h2 class="headline">Verified One-Day Gigs With Built-In Scam Protection</h2>
+          <p class="lead">Browse safe local shifts around your school schedule—screened automatically before you apply.</p>
+          <ul class="feature-lines">
+            <li>₱65+/hr Region XII minimum wage &amp; conflict check</li>
+            <li>Verified Employer permits &amp; Anti-Troll booth filter</li>
+            <li>Gigi AI assistant with real-time PII redaction</li>
+            <li>Zero commission — students keep 100% of pay</li>
+          </ul>
+        </div>
+        <div class="mock-stage">
+          <div class="browser-3d">
+            <div class="win-bar">
+              <div class="win-dots"><i></i><i></i><i></i></div>
+              <div class="win-nav"><span class="cur">Find Gigs</span><span>Map</span><span>Learn</span><span>Employers</span><span>Safety</span></div>
+              <span>15+ Verified</span>
+            </div>
+            <div class="win-body">
+              <div class="search-mock">
+                <span>Search booth, tutor, encoder · Koronadal City</span>
+                <span class="go-btn">Find Gigs</span>
+              </div>
+              <div class="cat-strip">
+                <span class="on">All 8 Categories</span>
+                <span>Booth</span>
+                <span>Tutor</span>
+                <span>Encoder</span>
+                <span>Packing</span>
+              </div>
+              <div class="gig-row">
+                <div class="m-card">
+                  <div class="m-sub">✔ Verified Employer · Koronadal · 1-Day</div>
+                  <div class="m-ttl">Fiesta Food Stall Crew</div>
+                  <div class="m-pay">₱100/hr · ₱600 total</div>
+                  <div class="m-sub">8:00 AM – 2:00 PM · No class conflict</div>
+                </div>
+                <div class="m-card blocked">
+                  <div class="m-sub">Blocked by Anti-Troll Filter</div>
+                  <div class="m-ttl">Registration fee &amp; vague meetup rejected</div>
+                  <div class="m-sub">Max 2 unverified booths · Clickbait pay caught automatically</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="gigi-pop-3d">
+            <div class="gigi-pop-head">
+              <svg viewBox="0 0 100 100"><use href="#gigi-frog"/></svg>
+              <span>Gigi AI · Smart Match</span>
+            </div>
+            <div class="gigi-bubble">Found 3 daytime shifts near you paying ₱65–₱120/hr. Personal numbers stay hidden until accepted!</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 2 (6.2s - 9.8s): 3D Student Dashboard, Consent, Check-in, Cash-Out & Learning -->
+      <section class="scene split-scene s2" data-scene="2" aria-label="Student Dashboard, Consent, Cash-Out and Learning Corner">
+        <div class="copy-col">
+          <div class="kicker">Student Dashboard &amp; Payouts</div>
+          <h2 class="headline">Guardian-Approved Shifts &amp; Direct Cash-Out</h2>
+          <p class="lead">Strict age rules protect minors under 18 while direct payout tracking keeps every peso transparent.</p>
+          <ul class="feature-lines">
+            <li>Under-15 lockout &amp; School ID anti-spoofing verification</li>
+            <li>3-doc Guardian Consent (Valid ID, Selfie &amp; Signature)</li>
+            <li>4-digit Check-In PIN &amp; “I Arrived Safely” alert</li>
+            <li>Direct GCash, Maya, MariBank, Bank or Cash receipts</li>
+          </ul>
+        </div>
+        <div class="mock-stage">
+          <div class="browser-3d">
+            <div class="win-bar">
+              <div class="win-dots"><i></i><i></i><i></i></div>
+              <div class="win-nav"><span class="cur">Overview</span><span>Safety</span><span>Earnings</span><span>Learn</span><span>Play</span></div>
+              <span>RA 9231 Active</span>
+            </div>
+            <div class="win-body">
+              <div class="dash-grid">
+                <div class="d-tile">
+                  <h4>3-Doc Guardian &amp; School ID</h4>
+                  <p>Parent Valid ID, Selfie &amp; E-Sign verified · 6 AM–8 PM curfew, max 8 hrs.</p>
+                  <p><strong>Check-In Code &amp; Safety Ping:</strong></p>
+                  <div class="pin-digits">4829</div>
+                </div>
+                <div class="d-tile">
+                  <h4>Direct Cash-Out Tracker</h4>
+                  <p>Receipt <strong>CO-4821 · ₱640 Confirmed</strong></p>
+                  <div class="pay-rails" id="pay-rails">
+                    <span class="hi">GCash</span>
+                    <span>Maya</span>
+                    <span>MariBank</span>
+                    <span>Bank</span>
+                    <span>Cash</span>
+                  </div>
+                </div>
+                <div class="d-tile" style="grid-column: 1 / -1;">
+                  <h4>Learning Corner &amp; Pond Hop: Shift Rush</h4>
+                  <p>4 Free Micro-Certs · Scam-Spotter Ready Badge · Unlockable Gigi Hats (+120 XP)</p>
+                  <div class="xp-bar-bg"><div class="xp-bar-fill"></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="floating-phone-3d">
+            <div class="fp-t">Minor Safety Mode</div>
+            <div class="fp-v">Under-15 Blocked (24h Guard)</div>
+            <div class="fp-s">Exact venue &amp; parent phone shared only upon acceptance.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 3 (9.8s - 12.2s): 3D 11-Town South Cotabato Pond Map & Employers -->
+      <section class="scene split-scene s3" data-scene="3" aria-label="11-Town South Cotabato Map and Employer Pricing">
+        <div class="copy-col">
+          <div class="kicker">Hyperlocal Reach</div>
+          <h2 class="headline">All 11 Towns of South Cotabato on One Map</h2>
+          <p class="lead">Students locate safe nearby shifts with GPS distance while verified local MSMEs hire in minutes.</p>
+          <ul class="feature-lines">
+            <li>Street, Satellite &amp; Terrain layers + “Near Me” GPS</li>
+            <li>Live pins from Koronadal &amp; Polomolok to Lake Sebu</li>
+            <li>Free to post for employers — just ₱20 per completed gig</li>
+            <li>Admin Risk &amp; Revenue console prevents unpaid abuse</li>
+          </ul>
+        </div>
+        <div class="mock-stage">
+          <div class="map-board-3d">
+            <div class="map-topbar">
+              <div class="map-modes"><span class="on">Street</span> · Satellite · Terrain</div>
+              <div class="map-modes">Near Me: Koronadal · 1.8 km</div>
+            </div>
+            <!-- Stylized South Cotabato SVG Geography -->
+            <svg viewBox="0 0 640 420" style="width:100%;height:100%;display:block;" aria-hidden="true">
+              <rect width="640" height="420" fill="#E4EFE0"/>
+              <path d="M0 140 Q180 110 310 210 T640 280" stroke="#C6D9BF" stroke-width="18" fill="none"/>
+              <path d="M120 420 Q230 280 340 205 T560 40" stroke="#D1E2CB" stroke-width="12" fill="none"/>
+              <path d="M190 70 C290 50 430 90 510 180 C550 245 480 345 360 365 C220 385 110 300 95 190 C90 130 130 85 190 70 Z" fill="#D5E8CE" stroke="#9DBB95" stroke-width="3"/>
+              <ellipse cx="185" cy="308" rx="34" ry="18" fill="#B6DDF0" stroke="#7EB4CE" stroke-width="2"/>
+            </svg>
+            <!-- All 11 Municipalities -->
+            <div class="pin" style="left:41%;top:22%;transition-delay:0.20s"><div class="pin-dot">Tantangan</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:25%;top:32%;transition-delay:0.28s"><div class="pin-dot">Norala</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:29%;top:43%;transition-delay:0.36s"><div class="pin-dot">Sto. Niño</div><div class="pin-stem"></div></div>
+            <div class="pin hub" style="left:51%;top:39%;transition-delay:0.44s"><div class="pin-dot">Koronadal City (12)</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:69%;top:45%;transition-delay:0.52s"><div class="pin-dot">Tampakan</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:46%;top:53%;transition-delay:0.60s"><div class="pin-dot">Banga</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:36%;top:62%;transition-delay:0.68s"><div class="pin-dot">Surallah</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:66%;top:61%;transition-delay:0.76s"><div class="pin-dot">Tupi</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:75%;top:79%;transition-delay:0.84s"><div class="pin-dot">Polomolok</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:29%;top:79%;transition-delay:0.92s"><div class="pin-dot">Lake Sebu</div><div class="pin-stem"></div></div>
+            <div class="pin" style="left:48%;top:84%;transition-delay:1.00s"><div class="pin-dot">T'boli</div><div class="pin-stem"></div></div>
+
+            <div class="emp-badge-3d">
+              <strong>For Local Employers</strong>
+              <span>✔ Verified Permit · ₱0 to post · ₱20/done gig</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 4 (12.2s - 15.0s): Frog Resume Passport CV + Closing Lockup -->
+      <section class="scene split-scene s4" data-scene="4" aria-label="Frog Resume Passport and Closing">
+        <div class="copy-col">
+          <div class="kicker">Career Passport &amp; Privacy</div>
+          <h2 class="headline">Turn Every 1-Day Shift Into a Verified Frog Resume</h2>
+          <p class="lead">Students export a polished CV passport with verified hours, ratings, and privacy-safe frog avatars.</p>
+          <ul class="feature-lines">
+            <li>Choose real portrait or custom Tree/Dart/Golden Frog avatar</li>
+            <li>Trust Score &amp; Pond Champion rank calculated automatically</li>
+            <li>Includes 3-min micro-certificates &amp; employer endorsements</li>
+            <li>One-click Print / Save PDF resume &amp; RA 10173 privacy</li>
+          </ul>
+        </div>
+        <div class="mock-stage">
+          <div class="resume-3d">
+            <div class="cv-head">
+              <div style="display:flex;align-items:center;gap:1cqw">
+                <div class="cv-ava" id="cv-ava">
+                  <svg viewBox="0 0 100 100"><use href="#gigi-frog"/></svg>
+                </div>
+                <div>
+                  <div class="cv-name">Aria Santos</div>
+                  <div class="cv-sub">Koronadal City · Pond Champion · Verified Gigler</div>
+                </div>
+              </div>
+              <div class="cv-score">
+                <strong>98/100</strong>
+                <span>Trust Score</span>
+              </div>
+            </div>
+            <div class="cv-body">
+              <div class="cv-col">
+                <h5>Verified Work History</h5>
+                <p><strong>Fiesta Food Stall Crew</strong> (6 hrs · 5.0/5)<br><strong>Local Tutor Helper</strong> (4 hrs · 5.0/5)<br><strong>Retail Booth Packing</strong> (5 hrs · 4.9/5)</p>
+              </div>
+              <div class="cv-col">
+                <h5>Badges &amp; Certificates</h5>
+                <p>First Gig Readiness (Passed)<br>Safe &amp; Smart Gigging (Passed)<br>Scam-Spotter Ready · RA 9231</p>
+              </div>
+            </div>
+            <div class="cv-foot">
+              <span>Built-in Frog Avatar Customizer (Tree / Dart / Gold)</span>
+              <span class="print-pill">Print / Save PDF</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Final Closing Lockup (13.8s - 15.0s) -->
+        <div class="end-slate" id="end-slate">
+          <svg viewBox="0 0 100 100"><use href="#gigi-frog"/></svg>
+          <h2>Giglet</h2>
+          <div class="tag">Small gigs. Big opportunities.</div>
+          <div class="url">giglet.site · South Cotabato · Ages 15+</div>
+        </div>
+      </section>
+
+      <div class="stage-progress"><div class="stage-progress-fill" id="prog-fill"></div></div>
+
+      <!-- Fullscreen / Clean-Record Floating HUD -->
+      <div class="fs-hud" id="fs-hud">
+        <button class="ctrl-btn primary" id="hud-play" type="button">Pause</button>
+        <button class="ctrl-btn" id="hud-replay" type="button">Replay</button>
+        <button class="ctrl-btn" id="hud-exit" type="button">Exit Fullscreen</button>
+      </div>
+    </div>
+
+    <!-- Playback & Screen-Record Controls -->
+    <div class="controls-bar" id="controls-bar">
+      <div class="btn-grp">
+        <button class="ctrl-btn primary" id="btn-play" type="button">Pause</button>
+        <button class="ctrl-btn" id="btn-fs" type="button">Play / Fullscreen</button>
+        <button class="ctrl-btn" id="btn-replay" type="button">Replay</button>
+      </div>
+
+      <div class="scrubber-wrap">
+        <input class="scrubber" id="scrubber" type="range" min="0" max="15000" step="20" value="0" aria-label="Commercial timeline">
+        <span class="time-readout" id="time-out">00.0s / 15.0s</span>
+      </div>
+
+      <div class="scene-tabs" id="scene-tabs">
+        <button class="scene-tab on" data-t="0" type="button">1. Intro</button>
+        <button class="scene-tab" data-t="2900" type="button">2. Gigs &amp; AI</button>
+        <button class="scene-tab" data-t="6300" type="button">3. Dashboard</button>
+        <button class="scene-tab" data-t="9900" type="button">4. 11-Town Map</button>
+        <button class="scene-tab" data-t="12300" type="button">5. Frog CV</button>
+      </div>
+
+      <button class="ctrl-btn" id="btn-clean" type="button" title="Hide bottom bar for clean screen recording">Hide Controls</button>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const DURATION = 15000;
+      const SCENES = [
+        { id: 0, start: 0, end: 2800 },
+        { id: 1, start: 2800, end: 6200 },
+        { id: 2, start: 6200, end: 9800 },
+        { id: 3, start: 9800, end: 12200 },
+        { id: 4, start: 12200, end: 15000 },
+      ];
+
+      const stage = document.getElementById('stage');
+      const sceneEls = [...document.querySelectorAll('.scene')];
+      const progFill = document.getElementById('prog-fill');
+      const scrubber = document.getElementById('scrubber');
+      const timeOut = document.getElementById('time-out');
+      const btnPlay = document.getElementById('btn-play');
+      const hudPlay = document.getElementById('hud-play');
+      const btnFs = document.getElementById('btn-fs');
+      const btnReplay = document.getElementById('btn-replay');
+      const hudReplay = document.getElementById('hud-replay');
+      const hudExit = document.getElementById('hud-exit');
+      const btnClean = document.getElementById('btn-clean');
+      const fsHud = document.getElementById('fs-hud');
+      const tabBtns = [...document.querySelectorAll('.scene-tab')];
+      const payChips = [...document.querySelectorAll('#pay-rails span')];
+      const endSlate = document.getElementById('end-slate');
+      const cvAva = document.getElementById('cv-ava');
+
+      let elapsed = 0;
+      let playing = true;
+      let lastTs = null;
+      let activeSceneIdx = 0;
+      let hudTimer = null;
+
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reducedMotion) playing = false;
+
+      function updatePlayLabels() {
+        const label = elapsed >= DURATION ? 'Replay' : playing ? 'Pause' : 'Play';
+        btnPlay.textContent = label;
+        hudPlay.textContent = label;
+      }
+
+      function renderTime(ms) {
+        const clamped = Math.max(0, Math.min(DURATION, ms));
+        const pct = (clamped / DURATION) * 100;
+        progFill.style.width = pct.toFixed(2) + '%';
+        scrubber.value = Math.round(clamped);
+        timeOut.textContent = (clamped / 1000).toFixed(1).padStart(4, '0') + 's / 15.0s';
+
+        let idx = 0;
+        for (let i = 0; i < SCENES.length; i++) {
+          if (clamped >= SCENES[i].start) idx = i;
+        }
+        if (idx !== activeSceneIdx) {
+          activeSceneIdx = idx;
+          sceneEls.forEach((el, i) => {
+            el.classList.toggle('active', i === idx);
+            el.classList.toggle('exiting', i < idx);
+          });
+          tabBtns.forEach((tb, i) => tb.classList.toggle('on', i === idx));
+        }
+
+        // Cycle highlighted payout rails in Scene 2 (6.2s - 9.8s)
+        if (idx === 2) {
+          const step = Math.floor((clamped - 6200) / 620) % payChips.length;
+          payChips.forEach((c, i) => c.classList.toggle('hi', i === step));
+        }
+
+        // Cycle frog avatar skin tint in Scene 4 (12.2s - 13.8s)
+        if (idx === 4 && cvAva) {
+          const skins = ['#E8F2E2', '#DFF5FF', '#FFF3C4'];
+          const pick = Math.floor((clamped - 12200) / 520) % skins.length;
+          cvAva.style.background = skins[pick];
+        }
+
+        // Show crisp End Slate for final 1.2s (13.8s - 15.0s)
+        endSlate.classList.toggle('show', clamped >= 13800);
+        updatePlayLabels();
+      }
+
+      function tick(ts) {
+        if (playing) {
+          if (lastTs != null) {
+            elapsed += ts - lastTs;
+            if (elapsed >= DURATION) {
+              elapsed = DURATION;
+              playing = false;
+            }
+          }
+          lastTs = ts;
+          renderTime(elapsed);
+        } else {
+          lastTs = null;
+        }
+        requestAnimationFrame(tick);
+      }
+
+      function togglePlay() {
+        if (elapsed >= DURATION) {
+          elapsed = 0;
+          playing = true;
+        } else {
+          playing = !playing;
+        }
+        lastTs = null;
+        renderTime(elapsed);
+      }
+
+      function replayFromStart() {
+        elapsed = 0;
+        playing = true;
+        lastTs = null;
+        renderTime(0);
+      }
+
+      function wakeHud() {
+        fsHud.classList.remove('hud-hidden');
+        clearTimeout(hudTimer);
+        if (document.fullscreenElement || document.body.classList.contains('clean-record')) {
+          hudTimer = setTimeout(() => {
+            if (playing) fsHud.classList.add('hud-hidden');
+          }, 1500);
+        }
+      }
+
+      async function enterFullscreenAndPlay() {
+        replayFromStart();
+        try {
+          if (!document.fullscreenElement && stage.requestFullscreen) {
+            await stage.requestFullscreen();
+          } else if (!document.fullscreenElement && stage.webkitRequestFullscreen) {
+            stage.webkitRequestFullscreen();
+          }
+        } catch {
+          document.body.classList.add('clean-record');
+        }
+        wakeHud();
+      }
+
+      async function exitFullscreenOrClean() {
+        document.body.classList.remove('clean-record');
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen().catch(() => {});
+        }
+      }
+
+      btnPlay.addEventListener('click', togglePlay);
+      hudPlay.addEventListener('click', togglePlay);
+      btnReplay.addEventListener('click', replayFromStart);
+      hudReplay.addEventListener('click', replayFromStart);
+      btnFs.addEventListener('click', enterFullscreenAndPlay);
+      hudExit.addEventListener('click', exitFullscreenOrClean);
+
+      btnClean.addEventListener('click', () => {
+        document.body.classList.toggle('clean-record');
+        wakeHud();
+      });
+
+      scrubber.addEventListener('input', () => {
+        elapsed = Number(scrubber.value) || 0;
+        playing = false;
+        renderTime(elapsed);
+      });
+
+      tabBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          elapsed = Number(btn.dataset.t) || 0;
+          playing = true;
+          lastTs = null;
+          renderTime(elapsed);
+        });
+      });
+
+      stage.addEventListener('mousemove', wakeHud);
+      stage.addEventListener('touchstart', wakeHud, { passive: true });
+      document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement) {
+          fsHud.classList.remove('hud-hidden');
+        } else {
+          wakeHud();
+        }
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+        if (e.key === 'f' || e.key === 'F') { enterFullscreenAndPlay(); }
+        if (e.key === 'r' || e.key === 'R') { replayFromStart(); }
+        if (e.key === 'h' || e.key === 'H') { document.body.classList.toggle('clean-record'); wakeHud(); }
+        if (e.key === 'Escape') { document.body.classList.remove('clean-record'); }
+      });
+
+      renderTime(0);
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

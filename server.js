@@ -403,6 +403,8 @@ const PUBLIC_FILES = new Map([
   ["/favicon.svg", "favicon.svg"],
   ["/icon-192.png", "icon-192.png"],
   ["/icon-512.png", "icon-512.png"],
+  ["/commercial.html", "commercial.html"],
+  ["/commercial", "commercial.html"],
 ]);
 
 app.get("*", (req, res) => {

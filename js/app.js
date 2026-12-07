@@ -39,6 +39,13 @@ import {
   detectTrollOrFakeGig,
   computeEmployerRiskProfile,
   computePlatformUnitEconomics,
+  CHAT_EDIT_WINDOW_MS,
+  CHAT_REACTION_EMOJIS,
+  canModifyChatMessage,
+  toggleReactionMap,
+  maskPayoutAccount,
+  formatClockLabel,
+  formatDateChipLabel,
 } from "./logic.js";
 import { LANGUAGES, getTX } from "./i18n.js";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
@@ -493,6 +500,8 @@ function modal(h) {
 }
 
 function closeM() {
+  closeDtp();
+  closeMsgMenu();
   if (POST_MAP && !$("#post-pin-map")) destroyPinPicker();
   $("#mod")?.remove();
   document.body.classList.remove("printing-resume");
@@ -518,6 +527,315 @@ function confirmYes() {
   CONFIRM_CB = null;
   closeM();
   if (typeof fn === "function") fn();
+}
+
+/* ---------- Visual Clock Dial Time Picker & Calendar Date Picker ---------- */
+let DTP = null;
+
+function closeDtp() {
+  DTP = null;
+  $("#dtp-ov")?.remove();
+}
+
+function resolveDtpTarget(cfg) {
+  if (cfg.targetId) return document.getElementById(cfg.targetId);
+  if (cfg.formSelector && cfg.fieldName) {
+    return document.querySelector(cfg.formSelector)?.elements?.[cfg.fieldName] || null;
+  }
+  return null;
+}
+
+function commitDtpValue(val) {
+  if (!DTP) return;
+  const cfg = DTP.cfg;
+  const inp = resolveDtpTarget(cfg);
+  if (inp) {
+    inp.value = val;
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+    inp.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  if (cfg.labelId) {
+    const lbl = document.getElementById(cfg.labelId);
+    if (lbl) {
+      lbl.textContent =
+        cfg.type === "time"
+          ? formatClockLabel(val)
+          : val
+            ? formatDateChipLabel(val)
+            : cfg.emptyLabel || "Any date";
+    }
+  }
+  if (typeof cfg.syncFn === "function") cfg.syncFn(val);
+  closeDtp();
+}
+
+function openClockPicker(opts = {}) {
+  closeDtp();
+  const raw = String(opts.value || resolveDtpTarget(opts)?.value || "09:00").trim();
+  const m = raw.match(/^(\d{1,2}):(\d{2})$/);
+  const h0 = m ? Math.min(23, Math.max(0, Number(m[1]))) : 9;
+  const min0 = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+  DTP = {
+    cfg: { ...opts, type: "time" },
+    h12: h0 % 12 || 12,
+    min: min0,
+    ampm: h0 >= 12 ? "PM" : "AM",
+    step: "h",
+    kb: false,
+  };
+  const ov = document.createElement("div");
+  ov.id = "dtp-ov";
+  ov.onclick = (ev) => {
+    if (ev.target === ov) closeDtp();
+  };
+  document.body.append(ov);
+  renderClockPicker();
+}
+
+function renderClockPicker() {
+  const ov = $("#dtp-ov");
+  if (!ov || !DTP || DTP.cfg.type !== "time") return;
+  const isHour = DTP.step === "h";
+  const angleDeg = isHour ? (DTP.h12 % 12) * 30 : DTP.min * 6;
+  const items = isHour
+    ? [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    : [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
+
+  const numsHtml = items
+    .map((val, idx) => {
+      const ang = (idx * 30 - 90) * (Math.PI / 180);
+      const r = 82;
+      const x = 114 + Math.cos(ang) * r;
+      const y = 114 + Math.sin(ang) * r;
+      const active = isHour ? val === DTP.h12 : val === DTP.min;
+      const txt = isHour ? String(val) : pad2(val);
+      return `<span class="clk-num ${active ? "on" : ""}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px">${txt}</span>`;
+    })
+    .join("");
+
+  ov.innerHTML = `<div class="dtp-card" role="dialog" aria-modal="true" aria-label="${esc(DTP.cfg.title || "Select time")}">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <b style="font:800 1.04rem 'Baloo 2',sans-serif">${esc(DTP.cfg.title || "🕒 Select Time")}</b>
+      <span class="note">${DTP.step === "h" ? "Step 1: Pick hour" : "Step 2: Pick minutes"}</span>
+    </div>
+    <div class="clk-layout">
+      <div class="clk-panel">
+        <span class="clk-eyebrow">Select time</span>
+        <div class="clk-readout">
+          <button type="button" class="clk-dig ${isHour && !DTP.kb ? "on" : ""}" id="clk-step-h">${pad2(DTP.h12)}</button>
+          <span class="clk-colon">:</span>
+          <button type="button" class="clk-dig ${!isHour && !DTP.kb ? "on" : ""}" id="clk-step-m">${pad2(DTP.min)}</button>
+        </div>
+        <div class="clk-ampm">
+          <button type="button" class="clk-ap-btn ${DTP.ampm === "AM" ? "on" : ""}" id="clk-am">AM</button>
+          <button type="button" class="clk-ap-btn ${DTP.ampm === "PM" ? "on" : ""}" id="clk-pm">PM</button>
+        </div>
+      </div>
+      <div class="clk-dial-wrap">
+        ${
+          DTP.kb
+            ? `<div class="clk-kb-box">
+                <span class="note" style="text-align:center">Type hour (1–12) &amp; minute (00–59)</span>
+                <div class="clk-kb-row">
+                  <input type="number" id="clk-kb-h" min="1" max="12" value="${DTP.h12}" aria-label="Hour">
+                  <b>:</b>
+                  <input type="number" id="clk-kb-m" min="0" max="59" value="${pad2(DTP.min)}" aria-label="Minute">
+                </div>
+              </div>`
+            : `<div class="clk-face" id="clk-face" role="slider" aria-label="${isHour ? "Hour dial" : "Minute dial"}" aria-valuenow="${isHour ? DTP.h12 : DTP.min}">
+                <div class="clk-center-dot"></div>
+                <div class="clk-hand" style="transform:translate(-50%,-100%) rotate(${angleDeg}deg)"></div>
+                ${numsHtml}
+              </div>`
+        }
+      </div>
+    </div>
+    <div class="dtp-foot">
+      <button type="button" class="clk-kb-tog" id="clk-kb-btn" title="${DTP.kb ? "Switch to analog clock dial" : "Switch to keyboard entry"}" aria-label="Toggle keyboard input">${DTP.kb ? "🕒" : "⌨"}</button>
+      <div class="dtp-foot-right">
+        <button type="button" class="btn sm alt" id="clk-cancel">Cancel</button>
+        <button type="button" class="btn sm sun" id="clk-set">Set</button>
+      </div>
+    </div>
+  </div>`;
+
+  $("#clk-step-h").onclick = () => { DTP.step = "h"; DTP.kb = false; renderClockPicker(); };
+  $("#clk-step-m").onclick = () => { DTP.step = "m"; DTP.kb = false; renderClockPicker(); };
+  $("#clk-am").onclick = () => { DTP.ampm = "AM"; renderClockPicker(); };
+  $("#clk-pm").onclick = () => { DTP.ampm = "PM"; renderClockPicker(); };
+  $("#clk-kb-btn").onclick = () => { DTP.kb = !DTP.kb; renderClockPicker(); };
+  $("#clk-cancel").onclick = closeDtp;
+  $("#clk-set").onclick = () => {
+    if (DTP.kb) {
+      const hv = Math.min(12, Math.max(1, Number($("#clk-kb-h")?.value) || DTP.h12));
+      const mv = Math.min(59, Math.max(0, Number($("#clk-kb-m")?.value) || 0));
+      DTP.h12 = hv;
+      DTP.min = mv;
+    }
+    let h24 = DTP.h12 % 12;
+    if (DTP.ampm === "PM") h24 += 12;
+    commitDtpValue(`${pad2(h24)}:${pad2(DTP.min)}`);
+  };
+
+  if (DTP.kb) {
+    $("#clk-kb-h")?.addEventListener("input", (ev) => {
+      const n = Number(ev.target.value);
+      if (n >= 1 && n <= 12) DTP.h12 = n;
+    });
+    $("#clk-kb-m")?.addEventListener("input", (ev) => {
+      const n = Number(ev.target.value);
+      if (n >= 0 && n <= 59) DTP.min = n;
+    });
+  } else {
+    const face = $("#clk-face");
+    if (face) {
+      let dragging = false;
+      const updateFromPointer = (clientX, clientY, snap5) => {
+        const rect = face.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        let deg = (Math.atan2(clientY - cy, clientX - cx) * 180) / Math.PI + 90;
+        if (deg < 0) deg += 360;
+        if (DTP.step === "h") {
+          const hr = Math.round(deg / 30) % 12 || 12;
+          DTP.h12 = hr;
+        } else {
+          const mn = snap5 ? (Math.round(deg / 30) * 5) % 60 : Math.round(deg / 6) % 60;
+          DTP.min = mn;
+        }
+        renderClockPicker();
+      };
+      face.onpointerdown = (ev) => {
+        dragging = true;
+        try { face.setPointerCapture(ev.pointerId); } catch {}
+        updateFromPointer(ev.clientX, ev.clientY, false);
+      };
+      face.onpointermove = (ev) => {
+        if (!dragging) return;
+        updateFromPointer(ev.clientX, ev.clientY, false);
+      };
+      face.onpointerup = (ev) => {
+        if (!dragging) return;
+        dragging = false;
+        const wasHour = DTP.step === "h";
+        updateFromPointer(ev.clientX, ev.clientY, !wasHour && Math.abs((DTP.min % 5) - 0) <= 1);
+        if (wasHour && DTP) {
+          DTP.step = "m";
+          renderClockPicker();
+        }
+      };
+    }
+  }
+}
+
+function openCalPicker(opts = {}) {
+  closeDtp();
+  const minD = opts.min || "";
+  const maxD = opts.max || "";
+  const curVal = String(opts.value || resolveDtpTarget(opts)?.value || "").trim();
+  const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(curVal)
+    ? curVal
+    : minD && minD > tdy()
+      ? minD
+      : tdy();
+  const [yy, mm] = baseDate.split("-").map(Number);
+  DTP = {
+    cfg: { ...opts, type: "date", min: minD, max: maxD },
+    year: yy || new Date().getFullYear(),
+    month: (mm || 1) - 1,
+    selected: /^\d{4}-\d{2}-\d{2}$/.test(curVal) ? curVal : baseDate,
+  };
+  const ov = document.createElement("div");
+  ov.id = "dtp-ov";
+  ov.onclick = (ev) => {
+    if (ev.target === ov) closeDtp();
+  };
+  document.body.append(ov);
+  renderCalPicker();
+}
+
+function renderCalPicker() {
+  const ov = $("#dtp-ov");
+  if (!ov || !DTP || DTP.cfg.type !== "date") return;
+  const first = new Date(DTP.year, DTP.month, 1);
+  const daysInMonth = new Date(DTP.year, DTP.month + 1, 0).getDate();
+  const lead = first.getDay();
+  const td = tdy();
+  const tmrDt = new Date();
+  tmrDt.setDate(tmrDt.getDate() + 1);
+  const tmr = `${tmrDt.getFullYear()}-${pad2(tmrDt.getMonth() + 1)}-${pad2(tmrDt.getDate())}`;
+  const monthLabel = first.toLocaleDateString("en-PH", { month: "long", year: "numeric" });
+  const minD = DTP.cfg.min || "";
+  const maxD = DTP.cfg.max || "";
+
+  let cells = "";
+  for (let i = 0; i < lead; i++) cells += "<span></span>";
+  for (let day = 1; day <= daysInMonth; day++) {
+    const ds = `${DTP.year}-${pad2(DTP.month + 1)}-${pad2(day)}`;
+    const disabled = (minD && ds < minD) || (maxD && ds > maxD);
+    cells += `<button type="button" class="calp-day ${ds === td ? "today" : ""} ${ds === DTP.selected ? "sel" : ""}" ${disabled ? "disabled" : ""} data-d="${ds}">${day}</button>`;
+  }
+
+  ov.innerHTML = `<div class="dtp-card" role="dialog" aria-modal="true" aria-label="${esc(DTP.cfg.title || "Pick date")}">
+    <div class="calp-head">
+      <b style="font:800 1.05rem 'Baloo 2',sans-serif">${esc(DTP.cfg.title || "📅 Select Date")}</b>
+      <div style="display:flex;gap:6px">
+        <button type="button" class="btn sm alt" id="calp-today" ${minD && td < minD ? "disabled" : ""}>Today</button>
+        <button type="button" class="btn sm alt" id="calp-tmr" ${minD && tmr < minD ? "disabled" : ""}>Tomorrow</button>
+      </div>
+    </div>
+    <div class="calp-selected-banner">
+      <div><span class="note" style="display:block">Selected date</span><b>${esc(formatDateChipLabel(DTP.selected))}</b></div>
+    </div>
+    <div class="calp-nav">
+      <button type="button" class="btn sm alt" id="calp-prev" aria-label="Previous month">‹ Prev</button>
+      <b>${esc(monthLabel)}</b>
+      <button type="button" class="btn sm alt" id="calp-next" aria-label="Next month">Next ›</button>
+    </div>
+    <div class="calp-dow"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div>
+    <div class="calp-grid">${cells}</div>
+    <div class="dtp-foot">
+      ${DTP.cfg.allowClear ? '<button type="button" class="btn sm alt" id="calp-clear">Clear date</button>' : "<span></span>"}
+      <div class="dtp-foot-right">
+        <button type="button" class="btn sm alt" id="calp-cancel">Cancel</button>
+        <button type="button" class="btn sm sun" id="calp-set">Set</button>
+      </div>
+    </div>
+  </div>`;
+
+  $("#calp-prev").onclick = () => {
+    DTP.month -= 1;
+    if (DTP.month < 0) { DTP.month = 11; DTP.year -= 1; }
+    renderCalPicker();
+  };
+  $("#calp-next").onclick = () => {
+    DTP.month += 1;
+    if (DTP.month > 11) { DTP.month = 0; DTP.year += 1; }
+    renderCalPicker();
+  };
+  $("#calp-today").onclick = () => {
+    DTP.selected = td;
+    DTP.year = Number(td.slice(0, 4));
+    DTP.month = Number(td.slice(5, 7)) - 1;
+    renderCalPicker();
+  };
+  $("#calp-tmr").onclick = () => {
+    DTP.selected = tmr;
+    DTP.year = Number(tmr.slice(0, 4));
+    DTP.month = Number(tmr.slice(5, 7)) - 1;
+    renderCalPicker();
+  };
+  ov.querySelectorAll(".calp-day[data-d]").forEach((btn) => {
+    btn.onclick = () => {
+      DTP.selected = btn.dataset.d;
+      renderCalPicker();
+    };
+  });
+  if ($("#calp-clear")) {
+    $("#calp-clear").onclick = () => commitDtpValue("");
+  }
+  $("#calp-cancel").onclick = closeDtp;
+  $("#calp-set").onclick = () => commitDtpValue(DTP.selected);
 }
 
 /* ---------- Data Loading ---------- */
@@ -736,9 +1054,19 @@ const thr = () => {
 const rdm = () => {
   try { return JSON.parse(ls("rd_" + S.user?.id, "{}")); } catch { return {}; }
 };
+const msgHiddenForMe = (x) => {
+  if (!x) return true;
+  const uid = S.user?.id;
+  if (uid && Array.isArray(x.hidden_by) && x.hidden_by.includes(uid)) return true;
+  if (uid) {
+    const loc = readStore("msg_hide_" + uid, []);
+    if (Array.isArray(loc) && loc.includes(Number(x.id))) return true;
+  }
+  return false;
+};
 const nw = (k, a) => {
   const r = rdm()[k] || 0;
-  return a.filter((x, i) => x.sender_id !== S.user?.id && i >= r).length;
+  return a.filter((x, i) => !msgHiddenForMe(x) && x.sender_id !== S.user?.id && i >= r).length;
 };
 const unr = () => {
   if (!S.user || role() === "admin") return 0;
@@ -1318,7 +1646,14 @@ const views = {
         <select id="fm" aria-label="Filter by town"><option value="">${esc(tx.gigs.allTowns)}</option>${Object.keys(MU).map((m) => `<option>${m}</option>`).join("")}</select>
         <select id="fc" aria-label="Filter by category"><option value="">${esc(tx.gigs.allCats)}</option>${CATS.map((m) => `<option>${m}</option>`).join("")}</select>
         <select id="fmo" aria-label="Filter by mode"><option value="">${esc(tx.gigs.allModes)}</option><option value="physical">${esc(tx.gigs.physicalOnly)}</option><option value="online">${esc(tx.gigs.onlineOnly)}</option></select>
-        <input type="date" id="fd" aria-label="Filter by date">
+        <input type="hidden" id="fd" value="${esc(F.d || "")}">
+        <div class="dtp-trig-wrap">
+          <button type="button" class="dtp-trig" id="fd-btn" onclick="openCalPicker({title:'Filter gigs by date',value:$('#fd')?.value,allowClear:true,targetId:'fd',labelId:'fd-lbl',syncFn:(val)=>{F.d=val;if($('#fd-clr'))$('#fd-clr').style.display=val?'':'none';drawList();}})" aria-label="Filter by date">
+            <span class="dtp-val"><span class="dtp-ico">📅</span><span id="fd-lbl">${F.d ? esc(formatDateChipLabel(F.d)) : "Any date"}</span></span>
+            <span class="dtp-sub">Pick</span>
+          </button>
+          <button type="button" class="dtp-clear-btn" id="fd-clr" style="display:${F.d ? "" : "none"}" onclick="F.d='';if($('#fd'))$('#fd').value='';if($('#fd-lbl'))$('#fd-lbl').textContent='Any date';this.style.display='none';drawList();" aria-label="Clear date filter">×</button>
+        </div>
         <select id="fr" aria-label="Minimum hourly rate"><option value="">${esc(tx.gigs.anyRate)}</option>${[65, 80, 100, 120].map((x) => `<option value="${x}">₱${x}+/hr</option>`).join("")}</select>
         <select id="fo" aria-label="Sort gigs"><option value="r">${esc(tx.gigs.sortRate)}</option><option value="d">${esc(tx.gigs.sortDate)}</option><option value="p">${esc(tx.gigs.sortPay)}</option></select>
         <div class="filter-checks">
@@ -2054,9 +2389,30 @@ const views = {
             <div><label>Mode</label><select name="mode" onchange="empModeSw(this.value)"><option value="physical" ${DUP?.mode !== "online" ? "selected" : ""}>🏢 Physical (in person)</option><option value="online" ${DUP?.mode === "online" ? "selected" : ""}>💻 Online (remote, 18+)</option></select></div>
             <div id="emp-mu-wrap" ${DUP?.mode === "online" ? 'style="display:none"' : ""}><label>City / Municipality</label><select name="m" id="post-mu" onchange="onTownChangePost(this.value,'post')">${Object.keys(MU).map((m) => `<option ${defTown === m ? "selected" : ""}>${m}</option>`).join("")}</select></div>
             <div><label>Category</label><select name="c">${CATS.map((m) => `<option ${DUP?.c === m ? "selected" : ""}>${m}</option>`).join("")}</select></div>
-            <div><label>Date</label><input type="date" name="d" required min="${tdy()}"></div>
-            <div><label>Start time</label><input type="time" name="st" required value="${DUP?.stt || "09:00"}"></div>
-            <div><label>End time (max 8 hrs)</label><input type="time" name="et" required value="${DUP?.ett || "12:00"}"></div>
+            <div>
+              <label>Date</label>
+              <input type="hidden" name="d" id="post-d" value="${tdy()}">
+              <button type="button" class="dtp-trig" id="post-d-btn" onclick="openCalPicker({title:'Pick Gig Date',value:$('#post-d')?.value,min:tdy(),targetId:'post-d',labelId:'post-d-lbl',syncFn:est})" aria-label="Pick gig date">
+                <span class="dtp-val"><span class="dtp-ico">📅</span><span id="post-d-lbl">${esc(formatDateChipLabel(tdy()))}</span></span>
+                <span class="dtp-sub">Pick</span>
+              </button>
+            </div>
+            <div>
+              <label>Start time</label>
+              <input type="hidden" name="st" id="post-st" value="${DUP?.stt || "09:00"}">
+              <button type="button" class="dtp-trig" id="post-st-btn" onclick="openClockPicker({title:'Gig Start Time',value:$('#post-st')?.value,targetId:'post-st',labelId:'post-st-lbl',syncFn:est})" aria-label="Start time">
+                <span class="dtp-val"><span class="dtp-ico">🕒</span><span id="post-st-lbl">${esc(formatClockLabel(DUP?.stt || "09:00"))}</span></span>
+                <span class="dtp-sub">Dial</span>
+              </button>
+            </div>
+            <div>
+              <label>End time (max 8 hrs)</label>
+              <input type="hidden" name="et" id="post-et" value="${DUP?.ett || "12:00"}">
+              <button type="button" class="dtp-trig" id="post-et-btn" onclick="openClockPicker({title:'Gig End Time',value:$('#post-et')?.value,targetId:'post-et',labelId:'post-et-lbl',syncFn:est})" aria-label="End time">
+                <span class="dtp-val"><span class="dtp-ico">🕕</span><span id="post-et-lbl">${esc(formatClockLabel(DUP?.ett || "12:00"))}</span></span>
+                <span class="dtp-sub">Dial</span>
+              </button>
+            </div>
             <div><label>Rate ₱/hr (min ${MIN_RATE})</label><input type="number" name="r" min="${MIN_RATE}" required value="${v("r")}"></div>
             <div><label>Giglers needed</label><input type="number" name="n" min="1" value="${DUP?.n || 1}"></div>
             <div><label>Perks</label><input name="p" value="${DUP && DUP.p !== "—" ? v("p") : ""}"></div>
@@ -3090,8 +3446,16 @@ function bindF() {
     const el = $("#" + i);
     if (!el) continue;
     el.value = F[k] || "";
+    if (i === "fd") {
+      if ($("#fd-lbl")) $("#fd-lbl").textContent = el.value ? formatDateChipLabel(el.value) : "Any date";
+      if ($("#fd-clr")) $("#fd-clr").style.display = el.value ? "" : "none";
+    }
     el.oninput = el.onchange = () => {
       F[k] = el.value;
+      if (i === "fd") {
+        if ($("#fd-lbl")) $("#fd-lbl").textContent = el.value ? formatDateChipLabel(el.value) : "Any date";
+        if ($("#fd-clr")) $("#fd-clr").style.display = el.value ? "" : "none";
+      }
       drawList();
     };
   }
@@ -3170,11 +3534,25 @@ function detail(id) {
               ? '<button class="btn alt" onclick="closeM()">Close</button>'
               : !safetyCheck.allowed
                 ? `<div class="warnbox" style="margin:10px 0"><b>🛡️ Blocked by Minor Safety Protocol</b><ul style="margin:6px 0 0 18px">${safetyCheck.reasons.map((rs) => `<li>${esc(rs)}</li>`).join("")}</ul></div><button class="btn alt" onclick="closeM()">Close</button>`
-                : `<label>Your availability on ${fmt(g.d)}</label>
-                   <div style="display:flex;gap:8px">
-                     <input type="time" id="avs" value="${g.stt || "09:00"}" aria-label="Available from">
-                     <input type="time" id="ave" value="${g.ett || "12:00"}" aria-label="Available until">
+                : `<label>Your available date &amp; hours</label>
+                   <input type="hidden" id="avd" value="${esc(g.d && g.d >= tdy() ? g.d : tdy())}">
+                   <input type="hidden" id="avs" value="${esc(g.stt || "09:00")}">
+                   <input type="hidden" id="ave" value="${esc(g.ett || "12:00")}">
+                   <div class="dtp-field-row">
+                     <button type="button" class="dtp-trig" id="avd-btn" onclick="openCalPicker({title:'Your Available Date',value:$('#avd')?.value,min:tdy(),targetId:'avd',labelId:'avd-lbl',syncFn:syncApplyAvailability})" aria-label="Available date">
+                       <span class="dtp-val"><span class="dtp-ico">📅</span><span id="avd-lbl">${esc(formatDateChipLabel(g.d && g.d >= tdy() ? g.d : tdy()))}</span></span>
+                       <span class="dtp-sub">Pick</span>
+                     </button>
+                     <button type="button" class="dtp-trig" id="avs-btn" onclick="openClockPicker({title:'Available From',value:$('#avs')?.value,targetId:'avs',labelId:'avs-lbl',syncFn:syncApplyAvailability})" aria-label="Available from">
+                       <span class="dtp-val"><span class="dtp-ico">🕒</span><span id="avs-lbl">${esc(formatClockLabel(g.stt || "09:00"))}</span></span>
+                       <span class="dtp-sub">Dial</span>
+                     </button>
+                     <button type="button" class="dtp-trig" id="ave-btn" onclick="openClockPicker({title:'Available Until',value:$('#ave')?.value,targetId:'ave',labelId:'ave-lbl',syncFn:syncApplyAvailability})" aria-label="Available until">
+                       <span class="dtp-val"><span class="dtp-ico">🕕</span><span id="ave-lbl">${esc(formatClockLabel(g.ett || "12:00"))}</span></span>
+                       <span class="dtp-sub">Dial</span>
+                     </button>
                    </div>
+                   <p class="note" id="av-dur-note" style="margin:6px 0 0">Selected shift: ${esc(formatClockLabel(g.stt || "09:00"))} – ${esc(formatClockLabel(g.ett || "12:00"))} (${hrs} hr${hrs === 1 ? "" : "s"})</p>
                    ${(() => {
                      const myOpenGigs = role() === "student" ? S.apps.filter((a) => a.student_id === S.user?.id && ["Pending", "Accepted"].includes(a.status)).map((a) => gg(a.gig_id)).filter(Boolean) : [];
                      const clash = hasScheduleConflict(g, myOpenGigs);
@@ -3223,6 +3601,17 @@ async function submitApp(id, av, msg, btn) {
   }
 }
 
+function syncApplyAvailability() {
+  const s1 = $("#avs")?.value;
+  const e1 = $("#ave")?.value;
+  const note = $("#av-dur-note");
+  if (!s1 || !e1 || !note) return;
+  const hrs = Math.round(((tmin(e1) - tmin(s1)) / 60) * 100) / 100;
+  note.textContent = hrs > 0
+    ? `Selected availability: ${formatClockLabel(s1)} – ${formatClockLabel(e1)} (${hrs} hr${hrs === 1 ? "" : "s"})`
+    : "End time must be after start time.";
+}
+
 async function apply(id, btn) {
   if (needStu()) return;
   if (S.p?.suspended) return toast("Your account is suspended.");
@@ -3235,19 +3624,21 @@ async function apply(id, btn) {
     setupModal();
     return;
   }
-  const s1 = $("#avs").value;
-  const e1 = $("#ave").value;
+  const d1 = $("#avd")?.value || g.d || tdy();
+  const s1 = $("#avs")?.value;
+  const e1 = $("#ave")?.value;
+  if (d1 < tdy()) return toast("Choose today or a future availability date.");
   if (!s1 || !e1 || s1 >= e1) return toast("Choose a valid start and end time.");
-  const minorCheck = checkMinorGigSafety({ ...g, stt: s1, ett: e1 }, S.p, myBookedHoursOn(g.d));
+  const minorCheck = checkMinorGigSafety({ ...g, d: d1, stt: s1, ett: e1 }, S.p, myBookedHoursOn(d1));
   if (!minorCheck.allowed) return toast(minorCheck.reasons[0]);
   if (!can()) return toast("Guardian consent with all 3 uploaded documents is needed first.");
-  const av = fmt(g.d) + ", " + s1 + " to " + e1;
+  const av = `${fmt(d1)}, ${t12(s1)} – ${t12(e1)}`;
   if (!$("#ag").checked) return toast("Please accept the work agreement.");
   const msg = $("#im")?.value || "";
   const myActiveGigs = S.apps.filter((a) => a.student_id === S.user.id && ["Pending", "Accepted"].includes(a.status)).map((a) => gg(a.gig_id)).filter(Boolean);
-  const clash = hasScheduleConflict({ ...g, stt: s1, ett: e1 }, myActiveGigs);
+  const clash = hasScheduleConflict({ ...g, d: d1, stt: s1, ett: e1 }, myActiveGigs);
   if (clash) {
-    confirmBox("Schedule overlap", `You already have "${clash.t}" (${clash.h}) on ${fmt(g.d)}. Apply anyway?`, "Apply anyway", () => submitApp(id, av, msg, btn));
+    confirmBox("Schedule overlap", `You already have "${clash.t}" (${clash.h}) on ${fmt(d1)}. Apply anyway?`, "Apply anyway", () => submitApp(id, av, msg, btn));
     return;
   }
   await submitApp(id, av, msg, btn);
@@ -3361,7 +3752,10 @@ function tpl(i) {
   set("c", tp[1]);
   set("st", "09:00");
   const e = 9 * 60 + Math.round(tp[2] * 60);
-  set("et", pad2(Math.floor(e / 60)) + ":" + pad2(e % 60));
+  const etVal = pad2(Math.floor(e / 60)) + ":" + pad2(e % 60);
+  set("et", etVal);
+  if ($("#post-st-lbl")) $("#post-st-lbl").textContent = formatClockLabel("09:00");
+  if ($("#post-et-lbl")) $("#post-et-lbl").textContent = formatClockLabel(etVal);
   set("r", tp[3]);
   set("n", tp[4]);
   set("q", tp[5]);
@@ -3852,20 +4246,46 @@ function openThread(k) {
 }
 const chat = (k) => openThread(k);
 
+function getMsgReactions(m) {
+  const fromDb = m?.reactions && typeof m.reactions === "object" && !Array.isArray(m.reactions) ? m.reactions : {};
+  const uid = S.user?.id;
+  if (!uid) return fromDb;
+  const localMap = readStore("msg_react_" + uid, {});
+  const ov = localMap?.[String(m.id)];
+  return ov && typeof ov === "object" ? ov : fromDb;
+}
+
+function localHideMsg(msgId) {
+  const uid = S.user?.id;
+  if (!uid) return;
+  const cur = readStore("msg_hide_" + uid, []);
+  if (!cur.includes(Number(msgId))) writeStore("msg_hide_" + uid, [...cur, Number(msgId)]);
+}
+
+function closeMsgMenu() {
+  $("#msg-ctx")?.remove();
+}
+
 function renderConvs() {
   const el = $("#convs");
   if (!el) return;
   const L = cvList();
   el.innerHTML =
     L.map((c) => {
-      const l = c.m[c.m.length - 1];
+      const vis = c.m.filter((x) => !msgHiddenForMe(x));
+      const l = vis[vis.length - 1];
       const n = nw(c.k, c.m);
+      const previewTxt = !l
+        ? "New conversation"
+        : l.deleted_for_all || l.body === "__UNSENT__"
+          ? "🚫 Message unsent"
+          : (l.sender_id === S.user?.id ? "You: " : "") + esc(l.body);
       return `<button class="conv ${c.k === SEL ? "on" : ""}" onclick="openThread('${c.k}')">
         <span class="av">${esc((cvName(c.k)[0] || "?").toUpperCase())}</span>
         <span class="tx">
           <b>${esc(cvName(c.k))}</b>
           <span class="note">${esc(gg(c.k.split("|")[0])?.t || "")}</span>
-          <span>${l ? (l.sender_id === S.user?.id ? "You: " : "") + esc(l.body) : "New conversation"}</span>
+          <span>${previewTxt}</span>
         </span>
         <span style="text-align:right">
           ${l ? `<span class="note">${new Date(l.created_at).toDateString() === new Date().toDateString() ? hm(l.created_at) : dstr(l.created_at)}</span>` : ""}
@@ -3893,6 +4313,7 @@ function renderThread() {
   const msgr = $("#msgr");
   if (!SEL) {
     THF = "";
+    closeMsgMenu();
     if (msgr) msgr.classList.remove("open");
     el.innerHTML = `<div style="margin:auto;text-align:center;padding:20px">${gigi("happy", "", 90)}<p class="note">${esc(T().chat.selectConv)}</p></div>`;
     return;
@@ -3900,13 +4321,15 @@ function renderThread() {
   if (msgr) msgr.classList.add("open");
   const [g, sid] = SEL.split("|");
   const G = gg(g);
-  const a = thr()[SEL] || [];
+  const allMsgs = thr()[SEL] || [];
+  const a = allMsgs.filter((x) => !msgHiddenForMe(x));
   const minorChat = isMinorInThread(sid);
   if (THF !== SEL) {
     THF = SEL;
+    closeMsgMenu();
     el.innerHTML = `
       <div class="thh">
-        <button class="btn sm alt bk" onclick="SEL='';THF='';renderConvs();renderThread()" aria-label="Back to conversations">←</button>
+        <button class="btn sm alt bk" onclick="SEL='';THF='';closeMsgMenu();renderConvs();renderThread()" aria-label="Back to conversations">←</button>
         <span class="av sm">${esc((cvName(SEL)[0] || "?").toUpperCase())}</span>
         <div style="flex:1;min-width:0">
           <b>${esc(cvName(SEL))}</b> ${minorChat ? '<span class="chip sun" style="margin:0 0 0 4px">🛡️ Minor Chat</span>' : ""}<br>
@@ -3915,6 +4338,7 @@ function renderThread() {
         <button class="btn sm alt" onclick="rep(${g})" aria-label="Report this chat">🚩</button>
       </div>
       ${minorChat ? `<div class="minor-chat-shield">🛡️ <b>AI Minor Safety Monitor Active:</b> Messages are protected against fees, night shifts, grooming, and off-platform contact.</div>` : ""}
+      <div class="chat-trust-bar">🔒 Edit &amp; Unsend for Everyone lock after 15 mins to keep gig commitments reliable · Reactions &amp; Remove for You work anytime.</div>
       <div class="thm" id="thm"></div>
       <div class="chips" style="padding:6px 10px 0">${QR().map((x) => `<button type="button" onclick="qsend(this.textContent)">${esc(x)}</button>`).join("")}</div>
       <form class="thf" onsubmit="sendInline(event)">
@@ -3934,15 +4358,257 @@ function renderThread() {
       last = d;
       h += `<span class="day">${d === new Date().toDateString() ? "Today" : dstr(x.created_at)}</span>`;
     }
-    h += `<div class="bub ${x.sender_id === S.user?.id ? "me" : ""}">${esc(x.body)}<small>${hm(x.created_at)}</small></div>`;
+    const isMe = x.sender_id === S.user?.id;
+    const isUnsent = !!(x.deleted_for_all || x.body === "__UNSENT__");
+    const rMap = isUnsent ? {} : getMsgReactions(x);
+    const reactPills = Object.entries(rMap)
+      .filter(([, users]) => Array.isArray(users) && users.length > 0)
+      .map(([em, users]) => {
+        const mine = S.user && users.map(String).includes(String(S.user.id));
+        return `<button type="button" class="msg-react-pill ${mine ? "mine" : ""}" onclick="reactMsg(${x.id},'${esc(em)}')" title="Toggle reaction">${esc(em)} <span>${users.length}</span></button>`;
+      })
+      .join("");
+    const bubBody = isUnsent
+      ? `🚫 ${isMe ? "You unsent a message" : `${esc(cvName(SEL))} unsent a message`}`
+      : esc(x.body);
+    h += `<div class="bub-wrap ${isMe ? "me" : ""}" data-mid="${x.id}">
+      <div class="bub-line">
+        <div class="bub ${isMe ? "me" : ""} ${isUnsent ? "unsent" : ""}">
+          ${bubBody}
+          <small>${hm(x.created_at)}${!isUnsent && x.edited_at ? ' <span class="msg-edited">· edited</span>' : ""}</small>
+        </div>
+        <button type="button" class="bub-act-btn" onclick="openMsgMenu(${x.id}, event)" aria-label="Message options" title="React, edit, or unsend">⋯</button>
+      </div>
+      ${reactPills ? `<div class="msg-reacts">${reactPills}</div>` : ""}
+    </div>`;
   });
   box.innerHTML = h || `<span class="day">${esc(T().chat.sayHi)}</span>`;
   if (near) box.scrollTop = box.scrollHeight;
 
   const m = rdm();
-  m[SEL] = a.length;
+  m[SEL] = allMsgs.length;
   ss("rd_" + S.user.id, JSON.stringify(m));
   chrome();
+}
+
+function openMsgMenu(msgId, ev) {
+  if (ev) ev.stopPropagation();
+  closeMsgMenu();
+  const msg = S.msgs.find((x) => Number(x.id) === Number(msgId));
+  if (!msg || !S.user) return;
+  const mod = canModifyChatMessage(msg, S.user.id);
+  const isMe = msg.sender_id === S.user.id;
+  const isUnsent = !!(msg.deleted_for_all || msg.body === "__UNSENT__");
+  const rMap = isUnsent ? {} : getMsgReactions(msg);
+
+  const pop = document.createElement("div");
+  pop.id = "msg-ctx";
+  pop.className = "msg-pop";
+  pop.setAttribute("role", "menu");
+  pop.innerHTML = `
+    ${
+      isUnsent
+        ? ""
+        : `<div class="msg-pop-reacts">
+            ${CHAT_REACTION_EMOJIS.map((em) => {
+              const mine = Array.isArray(rMap[em]) && rMap[em].map(String).includes(String(S.user.id));
+              return `<button type="button" class="msg-pop-emo ${mine ? "mine" : ""}" data-em="${esc(em)}" aria-label="React ${esc(em)}">${esc(em)}</button>`;
+            }).join("")}
+          </div>`
+    }
+    ${
+      isMe && !isUnsent
+        ? `<button type="button" class="msg-pop-item" id="mp-edit" ${mod.canEdit ? "" : "disabled"}>
+            <span>✏️ Edit</span>
+            <span class="note">${mod.canEdit ? `${mod.remainingMins}m left` : "Locked (15m+)"}</span>
+          </button>
+          <button type="button" class="msg-pop-item danger" id="mp-unsend">
+            <span>🗑️ Unsend</span>
+            <span class="note">${mod.canUnsendAll ? "Everyone / You" : "You only"}</span>
+          </button>`
+        : `<button type="button" class="msg-pop-item danger" id="mp-hide">
+            <span>👁️‍🗨️ Remove for You</span>
+          </button>`
+    }`;
+
+  document.body.append(pop);
+  const triggerRect = ev?.currentTarget?.getBoundingClientRect?.() || { left: window.innerWidth / 2, top: window.innerHeight / 2, bottom: window.innerHeight / 2 + 24, right: window.innerWidth / 2 };
+  const pw = pop.offsetWidth || 215;
+  const ph = pop.offsetHeight || 130;
+  let left = isMe ? triggerRect.right - pw : triggerRect.left;
+  left = Math.max(10, Math.min(window.innerWidth - pw - 10, left));
+  let top = triggerRect.top - ph - 8;
+  if (top < 12) top = Math.min(window.innerHeight - ph - 12, triggerRect.bottom + 8);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+
+  pop.querySelectorAll(".msg-pop-emo").forEach((b) => {
+    b.onclick = () => {
+      const em = b.dataset.em;
+      closeMsgMenu();
+      reactMsg(msgId, em);
+    };
+  });
+  if ($("#mp-edit")) {
+    $("#mp-edit").onclick = () => { closeMsgMenu(); editMsg(msgId); };
+  }
+  if ($("#mp-unsend")) {
+    $("#mp-unsend").onclick = () => { closeMsgMenu(); unsendMsgModal(msgId); };
+  }
+  if ($("#mp-hide")) {
+    $("#mp-hide").onclick = () => { closeMsgMenu(); doHideForMe(msgId); };
+  }
+
+  setTimeout(() => {
+    const dismiss = (e2) => {
+      if (!pop.contains(e2.target)) {
+        closeMsgMenu();
+        document.removeEventListener("click", dismiss);
+      }
+    };
+    document.addEventListener("click", dismiss);
+  }, 0);
+}
+
+async function reactMsg(msgId, emoji) {
+  if (!S.user || !emoji) return;
+  const msg = S.msgs.find((x) => Number(x.id) === Number(msgId));
+  if (!msg || msg.deleted_for_all || msg.body === "__UNSENT__") return;
+  const nextMap = toggleReactionMap(getMsgReactions(msg), emoji, S.user.id);
+  msg.reactions = nextMap;
+  const loc = readStore("msg_react_" + S.user.id, {});
+  loc[String(msgId)] = nextMap;
+  writeStore("msg_react_" + S.user.id, loc);
+  renderThread();
+
+  try {
+    const r = await sb.rpc("react_message", { p_id: Number(msgId), p_emoji: emoji });
+    if (!r.error && r.data && typeof r.data === "object") {
+      msg.reactions = r.data;
+      const loc2 = readStore("msg_react_" + S.user.id, {});
+      delete loc2[String(msgId)];
+      writeStore("msg_react_" + S.user.id, loc2);
+      renderThread();
+    }
+  } catch {}
+}
+
+function editMsg(msgId) {
+  const msg = S.msgs.find((x) => Number(x.id) === Number(msgId));
+  if (!msg || !S.user) return;
+  const mod = canModifyChatMessage(msg, S.user.id);
+  if (!mod.canEdit) {
+    return toast(mod.reason || "Messages lock 15 minutes after sending.");
+  }
+  modal(`<h2>✏️ Edit message</h2>
+    <p class="note">Edits stay labeled <i>"edited"</i> and re-run safety checks (${mod.remainingMins} min left in 15-min window).</p>
+    <form onsubmit="saveEditMsg(event,${msg.id})">
+      <textarea id="edit-msg-in" rows="3" maxlength="1000" required>${esc(msg.body)}</textarea>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button type="submit" class="btn sun">Save edit</button>
+        <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
+      </p>
+    </form>`);
+}
+
+async function saveEditMsg(e, msgId) {
+  e.preventDefault();
+  const msg = S.msgs.find((x) => Number(x.id) === Number(msgId));
+  if (!msg || !S.user) return closeM();
+  const mod = canModifyChatMessage(msg, S.user.id);
+  if (!mod.canEdit) {
+    closeM();
+    return toast(mod.reason || "Edit window expired.");
+  }
+  const nextBody = ($("#edit-msg-in")?.value || "").trim();
+  if (!nextBody) return toast("Message cannot be empty.");
+  if (nextBody === msg.body) return closeM();
+
+  const [, sid] = SEL.split("|");
+  if (isMinorInThread(sid)) {
+    const verdict = await runSafetyMonitorCheck(nextBody, { gigId: msg.gig_id, studentId: sid, isMinor: true });
+    if (verdict.risk === "block") {
+      return toast(verdict.reason || "Blocked by Minor Safety Protocol.");
+    }
+    if (verdict.risk === "caution") {
+      toast("🛡️ Minor Safety Tip: " + (verdict.reason || "Keep details inside Giglet."));
+    }
+  }
+
+  let r = await sb
+    .from("messages")
+    .update({ body: nextBody, edited_at: new Date().toISOString() })
+    .eq("id", msg.id);
+  if (r.error && /edited_at|column/i.test(r.error.message || "")) {
+    r = await sb.from("messages").update({ body: nextBody }).eq("id", msg.id);
+  }
+  if (r.error) return toast(r.error.message);
+  closeM();
+  await refreshLive();
+  renderThread();
+  renderConvs();
+  toast("Message updated!");
+}
+
+function unsendMsgModal(msgId) {
+  const msg = S.msgs.find((x) => Number(x.id) === Number(msgId));
+  if (!msg || !S.user) return;
+  const mod = canModifyChatMessage(msg, S.user.id);
+  modal(`<h2>🗑️ Unsend message?</h2>
+    <p class="note">Giglet lets senders unsend for everyone within <b>15 minutes</b> so gig schedules &amp; pay agreements stay trustworthy.</p>
+    <button type="button" class="unsend-opt" ${mod.canUnsendAll ? `onclick="doUnsendAll(${msg.id})"` : "disabled"}>
+      <span style="font-size:1.3rem">🌐</span>
+      <div>
+        <b>Unsend for Everyone ${mod.canUnsendAll ? `<span class="chip sun" style="margin:0 0 0 4px">${mod.remainingMins}m left</span>` : '<span class="chip">🔒 Locked</span>'}</b><br>
+        <span class="note">${mod.canUnsendAll ? "Replaces the message with an unsent notice for both you and the other person." : "Locked after 15 minutes so past work/payout agreements stay reliable."}</span>
+      </div>
+    </button>
+    <button type="button" class="unsend-opt" onclick="doHideForMe(${msg.id})">
+      <span style="font-size:1.3rem">👁️‍🗨️</span>
+      <div>
+        <b>Remove for You</b><br>
+        <span class="note">Hides this message from your inbox screen only. The other person still keeps their record.</span>
+      </div>
+    </button>
+    <p style="margin-top:10px"><button type="button" class="btn alt" onclick="closeM()">Cancel</button></p>`);
+}
+
+async function doUnsendAll(msgId) {
+  const msg = S.msgs.find((x) => Number(x.id) === Number(msgId));
+  if (!msg || !S.user) return closeM();
+  const mod = canModifyChatMessage(msg, S.user.id);
+  if (!mod.canUnsendAll) {
+    closeM();
+    return toast(mod.reason || "15-minute unsend window has passed.");
+  }
+  let r = await sb
+    .from("messages")
+    .update({ body: "", deleted_for_all: true, edited_at: new Date().toISOString() })
+    .eq("id", msg.id);
+  if (r.error && /deleted_for_all|edited_at|column/i.test(r.error.message || "")) {
+    r = await sb.from("messages").update({ body: "__UNSENT__" }).eq("id", msg.id);
+  }
+  if (r.error) return toast(r.error.message);
+  closeM();
+  await refreshLive();
+  renderThread();
+  renderConvs();
+  toast("Message unsent for everyone.");
+}
+
+async function doHideForMe(msgId) {
+  localHideMsg(msgId);
+  const msg = S.msgs.find((x) => Number(x.id) === Number(msgId));
+  if (msg && S.user) {
+    msg.hidden_by = [...new Set([...(Array.isArray(msg.hidden_by) ? msg.hidden_by : []), S.user.id])];
+  }
+  closeM();
+  renderThread();
+  renderConvs();
+  try {
+    await sb.rpc("hide_message_for_me", { p_id: Number(msgId) });
+  } catch {}
+  toast("Removed from your view.");
 }
 
 async function runSafetyMonitorCheck(text, { gigId = null, studentId = null, isMinor = true } = {}) {
@@ -4028,7 +4694,7 @@ function qsend(txt) {
 }
 
 function pollInbox() {
-  if (!$("#convs")) return;
+  if (!$("#convs") || $("#msg-ctx")) return;
   renderConvs();
   renderThread();
 }
@@ -5205,7 +5871,11 @@ async function submitCashOutRequest(e) {
     Object.assign(S.p, payload);
 
     const d = dn();
-    const chosenApps = d.filter((a) => selectedIds.includes(Number(a.id)) && pst(a) === "unpaid");
+    const allUnpaid = d.filter((a) => pst(a) === "unpaid");
+    const chosenApps = allUnpaid.filter((a) => selectedIds.includes(Number(a.id)));
+    if (allUnpaid.length > 0 && !chosenApps.length) {
+      return toast("Select at least one completed gig to cash out.");
+    }
     if (!chosenApps.length) {
       closeM();
       toast(`Cash Out channel saved (${method})!`);
@@ -5216,20 +5886,23 @@ async function submitCashOutRequest(e) {
     const ref = formatCashOutRef(Date.now());
     let totalAmount = 0;
     const gigTitles = [];
+    let msgWarn = "";
     for (const a of chosenApps) {
       const g = gg(a.gig_id);
       if (!g) continue;
       const amt = P(g);
       totalAmount += amt;
       gigTitles.push(g.t);
-      const destLabel = method === "Cash" ? "Cash (in-person)" : `${method} (${accountName} · ${accountNum})`;
-      const body = `Cash Out Request [${ref}]: Please send ₱${amt} via ${destLabel} for "${g.t}".${note ? " Note: " + note : ""}`;
-      await sb.from("messages").insert({
+      const maskedAcc = maskPayoutAccount(method, accountNum);
+      const destLabel = method === "Cash" ? "Cash (in-person)" : `${method} (${accountName} · ${maskedAcc})`;
+      const body = `Cash Out Request [${ref}]: Please send ₱${amt} via ${destLabel} for "${g.t}". View full account details via Payments → Pay.${note ? " Note: " + note : ""}`;
+      const mr = await sb.from("messages").insert({
         gig_id: g.id,
         student_id: S.user.id,
         sender_id: S.user.id,
         body,
       });
+      if (mr.error && !msgWarn) msgWarn = mr.error.message;
     }
 
     const cur = getCashOuts();
@@ -5250,7 +5923,11 @@ async function submitCashOutRequest(e) {
     closeM();
     await load();
     confetti(45);
-    toast(`Cash Out Request ${ref} (₱${totalAmount}) sent to employer(s)! 💸`);
+    toast(
+      msgWarn
+        ? `Cash Out ${ref} saved, but chat notice failed (${msgWarn}).`
+        : `Cash Out Request ${ref} (₱${totalAmount}) sent to employer(s)! 💸`
+    );
     render();
   } finally {
     if (b && b.isConnected) b.disabled = false;
@@ -8148,13 +8825,14 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   S, TB, $, act, toast, gg, ss, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap, togglePinMySpot, clearMyPin,
-  detail, tog, apply, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
+  detail, tog, apply, syncApplyAvailability, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, upStuId, viewC, viewDocs,
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
-  openThread, chat, renderConvs, renderThread, sendInline, qsend, notes, markRead2, openN,
-  calNav, calToday, calSel, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, openLawInfo, lawLink, ageInfo, ageMsg,
+  openThread, chat, renderConvs, renderThread, sendInline, qsend, openMsgMenu, closeMsgMenu, editMsg, saveEditMsg, unsendMsgModal, doUnsendAll, doHideForMe, reactMsg, notes, markRead2, openN,
+  openClockPicker, openCalPicker, closeDtp, formatClockLabel, formatDateChipLabel,
+  calNav, calToday, calSel, drawList, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, openLawInfo, lawLink, ageInfo, ageMsg,
   syncDob, roleSw, gdTog, doAuth, goSignupWithEmail, goResetWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,
   copyAdminSqlSync, recheckAdminSync, setAdmFilter, setAdmSearch,
   expEarnings, expFees, expAdminRevenue, expApps, docReport, ics,
@@ -8194,7 +8872,11 @@ async function boot() {
     '<a class="skip" href="javascript:void 0" onclick="document.getElementById(\'app\').focus()">Skip to content</a><div id="ann" role="status"></div>' + SPRITE_SVG
   );
   addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && $("#mod")) closeM();
+    if (e.key === "Escape") {
+      if ($("#dtp-ov")) closeDtp();
+      else if ($("#msg-ctx")) closeMsgMenu();
+      else if ($("#mod")) closeM();
+    }
   });
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("/sw.js").catch(() => {});

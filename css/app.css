@@ -3103,5 +3103,542 @@ a.law-link:focus-visible {
   }
 }
 
+/* ---------- Visual Clock Dial & Calendar Picker Triggers + Dialog ---------- */
+.dtp-field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+.dtp-trig-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.dtp-trig {
+  width: 100%;
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--input-bd);
+  background: var(--input-bg);
+  color: var(--ink);
+  font: 700 0.88rem "Plus Jakarta Sans", sans-serif;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.dtp-trig:hover {
+  border-color: var(--forest);
+  background: var(--pale);
+}
+.dtp-trig:focus-visible {
+  outline: none;
+  border-color: var(--forest);
+  box-shadow: 0 0 0 3px rgba(47, 104, 68, 0.18);
+}
+.dtp-trig .dtp-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dtp-trig .dtp-ico { flex: none; opacity: 0.9; }
+.dtp-trig .dtp-sub { font-size: 0.72rem; color: var(--mute); font-weight: 700; flex: none; }
+.dtp-clear-btn {
+  flex: none;
+  width: 34px;
+  height: 42px;
+  border-radius: 10px;
+  border: 1.5px solid var(--bd);
+  background: var(--pale);
+  color: var(--ink);
+  font-weight: 800;
+  cursor: pointer;
+}
+.dtp-clear-btn:hover { border-color: var(--coral); color: var(--coral-deep); }
+
+#dtp-ov {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(12, 24, 14, 0.64);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 14px;
+}
+.dtp-card {
+  width: min(500px, 100%);
+  max-height: 92vh;
+  overflow: auto;
+  background: var(--card);
+  color: var(--ink);
+  border: 2px solid var(--bd);
+  border-bottom-width: 5px;
+  border-bottom-color: var(--bd-lip);
+  border-radius: 24px;
+  box-shadow: 0 24px 48px rgba(10, 22, 12, 0.34);
+  padding: 18px;
+}
+.clk-layout {
+  display: grid;
+  grid-template-columns: 164px 1fr;
+  gap: 16px;
+  align-items: center;
+}
+.clk-panel {
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  border-radius: 18px;
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  align-self: stretch;
+}
+.clk-eyebrow {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+.clk-readout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font: 800 2.05rem/1 "Baloo 2", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.clk-dig {
+  border: 1.5px solid transparent;
+  border-radius: 12px;
+  padding: 6px 8px;
+  min-width: 54px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.clk-dig.on {
+  background: var(--forest);
+  color: #FFFFFF;
+  border-color: var(--forest-deep);
+}
+.clk-colon {
+  font-weight: 800;
+  color: var(--mute);
+  margin: 0 1px;
+}
+.clk-ampm {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.clk-ap-btn {
+  padding: 7px 6px;
+  border-radius: 10px;
+  border: 1.5px solid var(--bd);
+  background: var(--card);
+  color: var(--ink);
+  font: 800 0.82rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+}
+.clk-ap-btn.on {
+  background: var(--sun);
+  color: #192619;
+  border-color: #D49514;
+}
+.clk-dial-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.clk-face {
+  position: relative;
+  width: 232px;
+  height: 232px;
+  border-radius: 50%;
+  background: var(--pale);
+  border: 2px solid var(--bd);
+  user-select: none;
+  touch-action: none;
+  cursor: pointer;
+}
+.clk-center-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--forest);
+  transform: translate(-50%, -50%);
+  z-index: 3;
+}
+.clk-hand {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2.5px;
+  height: 82px;
+  background: var(--forest);
+  transform-origin: bottom center;
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 2;
+}
+.clk-hand::after {
+  content: "";
+  position: absolute;
+  top: -17px;
+  left: 50%;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--sun);
+  border: 2.5px solid var(--forest);
+  transform: translateX(-50%);
+  box-shadow: 0 3px 10px rgba(25, 38, 25, 0.22);
+}
+.clk-num {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin-left: -17px;
+  margin-top: -17px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font: 800 0.88rem "Plus Jakarta Sans", sans-serif;
+  color: var(--ink);
+  pointer-events: none;
+  z-index: 4;
+}
+.clk-num.on { color: #192619; }
+.clk-kb-box {
+  width: 100%;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  display: grid;
+  gap: 10px;
+}
+.clk-kb-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.clk-kb-row input {
+  width: 76px;
+  text-align: center;
+  font: 800 1.4rem "Baloo 2", sans-serif;
+  padding: 8px;
+}
+.dtp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1.5px dashed var(--bd);
+}
+.dtp-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.clk-kb-tog {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1.5px solid var(--bd);
+  background: var(--pale);
+  color: var(--ink);
+  font-size: 1.05rem;
+  cursor: pointer;
+}
+.clk-kb-tog:hover { border-color: var(--forest); }
+
+/* Calendar Date Picker */
+.calp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.calp-selected-banner {
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  border-radius: 14px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.calp-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.calp-nav b {
+  font: 800 1.04rem "Baloo 2", sans-serif;
+}
+.calp-dow, .calp-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  text-align: center;
+}
+.calp-dow span {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--mute);
+  padding: 4px 0;
+}
+.calp-day {
+  aspect-ratio: 1 / 1;
+  min-height: 38px;
+  border-radius: 12px;
+  border: 1.5px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font: 700 0.88rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.calp-day:hover:not(:disabled) {
+  background: var(--pale);
+  border-color: var(--forest);
+}
+.calp-day.today {
+  border-color: var(--forest);
+  font-weight: 800;
+}
+.calp-day.sel {
+  background: var(--sun);
+  color: #192619;
+  border-color: #D49514;
+  font-weight: 800;
+}
+.calp-day:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+}
+@media (max-width: 520px) {
+  .clk-layout { grid-template-columns: 1fr; }
+  .clk-panel { flex-direction: row; align-items: center; padding: 10px 12px; }
+  .clk-readout { font-size: 1.75rem; }
+  .clk-ampm { grid-template-columns: 1fr; width: 64px; }
+}
+
+/* ---------- Messenger-Style Chat Actions, Reactions, Edit & Unsend ---------- */
+.chat-trust-bar {
+  padding: 5px 12px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--mute);
+  background: var(--pale);
+  border-bottom: 1px solid var(--bd);
+}
+.bub-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 86%;
+  position: relative;
+}
+.bub-wrap.me {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.bub-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.bub-wrap.me .bub-line {
+  flex-direction: row-reverse;
+}
+.bub-wrap .bub {
+  max-width: 100%;
+  margin: 0;
+}
+.bub.unsent {
+  background: var(--pale);
+  color: var(--mute);
+  border-style: dashed;
+  font-style: italic;
+  font-size: 0.86rem;
+}
+.bub-wrap.me .bub.unsent {
+  background: var(--pale);
+  color: var(--mute);
+  border-color: var(--bd);
+}
+.bub-act-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bd);
+  background: var(--card);
+  color: var(--mute);
+  font-weight: 800;
+  font-size: 0.9rem;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.bub-act-btn:hover, .bub-act-btn:focus-visible {
+  opacity: 1;
+  border-color: var(--forest);
+  color: var(--ink);
+}
+.msg-edited {
+  font-style: italic;
+  opacity: 0.82;
+}
+.msg-reacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.msg-react-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1.5px solid var(--bd);
+  background: var(--card);
+  color: var(--ink);
+  font: 700 0.74rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+}
+.msg-react-pill.mine {
+  background: var(--pale);
+  border-color: var(--forest);
+}
+.msg-pop {
+  position: fixed;
+  z-index: 96;
+  min-width: 205px;
+  background: var(--card);
+  color: var(--ink);
+  border: 2px solid var(--bd);
+  border-bottom-width: 4px;
+  border-bottom-color: var(--bd-lip);
+  border-radius: 18px;
+  padding: 8px;
+  box-shadow: 0 16px 34px rgba(10, 22, 12, 0.28);
+}
+.msg-pop-reacts {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding-bottom: 7px;
+  margin-bottom: 6px;
+  border-bottom: 1.5px dashed var(--bd);
+}
+.msg-pop-emo {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  background: transparent;
+  font-size: 1.05rem;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.msg-pop-emo:hover {
+  transform: scale(1.18);
+  background: var(--pale);
+}
+.msg-pop-emo.mine {
+  background: var(--sun);
+  border-color: #D49514;
+}
+.msg-pop-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--ink);
+  font: 700 0.86rem "Plus Jakarta Sans", sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.msg-pop-item:hover:not(:disabled) {
+  background: var(--pale);
+}
+.msg-pop-item.danger {
+  color: var(--coral-deep);
+}
+.msg-pop-item:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.unsend-opt {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  margin: 8px 0;
+  border-radius: 16px;
+  border: 2px solid var(--bd);
+  background: var(--card);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.unsend-opt:hover:not(:disabled) {
+  border-color: var(--forest);
+  background: var(--pale);
+}
+.unsend-opt:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+
 
 

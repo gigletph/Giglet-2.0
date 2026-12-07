@@ -105,6 +105,10 @@ create table if not exists messages (
   student_id uuid not null references profiles(id) on delete cascade,
   sender_id uuid not null references profiles(id) on delete cascade,
   body text not null,
+  edited_at timestamptz,
+  deleted_for_all boolean default false,
+  hidden_by uuid[] default '{}',
+  reactions jsonb default '{}'::jsonb,
   created_at timestamptz default now()
 );
 
@@ -227,6 +231,11 @@ alter table applications add column if not exists checked_out timestamptz;
 alter table applications add column if not exists employer_rating int;
 alter table applications add column if not exists employer_review text;
 alter table applications add column if not exists no_show boolean default false;
+
+alter table messages add column if not exists edited_at timestamptz;
+alter table messages add column if not exists deleted_for_all boolean default false;
+alter table messages add column if not exists hidden_by uuid[] default '{}';
+alter table messages add column if not exists reactions jsonb default '{}'::jsonb;
 
 alter table profiles add column if not exists verify_level text default 'manual';
 do $$ begin
@@ -470,11 +479,17 @@ create policy a_upd on applications for update using (
 -- Messages policies
 drop policy if exists m_sel on messages;
 drop policy if exists m_ins on messages;
+drop policy if exists m_upd on messages;
 create policy m_sel on messages for select using (
   student_id = auth.uid() or owns_gig(gig_id) or is_admin()
 );
 create policy m_ins on messages for insert with check (
   sender_id = auth.uid() and (student_id = auth.uid() or owns_gig(gig_id))
+);
+create policy m_upd on messages for update using (
+  student_id = auth.uid() or owns_gig(gig_id) or is_admin()
+) with check (
+  student_id = auth.uid() or owns_gig(gig_id) or is_admin()
 );
 
 -- Notifications policies
@@ -720,6 +735,132 @@ begin
 end $$;
 drop trigger if exists message_insert_guard_t on messages;
 create trigger message_insert_guard_t before insert on messages for each row execute function message_insert_guard();
+
+create or replace function message_update_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  sp record;
+  stu_age int;
+  adm record;
+  msg_txt text := coalesce(new.body, '');
+begin
+  if auth.uid() is null or is_admin() then return new; end if;
+
+  if new.gig_id <> old.gig_id or new.student_id <> old.student_id or new.sender_id <> old.sender_id or new.created_at <> old.created_at then
+    raise exception 'Not allowed to alter message metadata.';
+  end if;
+
+  if new.body is distinct from old.body or new.deleted_for_all is distinct from old.deleted_for_all then
+    if auth.uid() <> old.sender_id then
+      raise exception 'Only the sender can edit or unsend a message for everyone.';
+    end if;
+    if coalesce(old.deleted_for_all, false) then
+      raise exception 'Message was already unsent.';
+    end if;
+    if now() - old.created_at > interval '15 minutes' then
+      raise exception 'Messages can only be edited or unsent for everyone within 15 minutes of sending.';
+    end if;
+
+    if coalesce(new.deleted_for_all, false) then
+      new.body := '';
+      new.edited_at := now();
+    else
+      if length(trim(msg_txt)) = 0 then
+        raise exception 'Message text cannot be empty.';
+      end if;
+      new.edited_at := now();
+      select id, birthdate, full_name into sp from profiles where id = new.student_id;
+      if sp.birthdate is not null then
+        stu_age := date_part('year', age(sp.birthdate))::int;
+        if stu_age < 18 then
+          if msg_txt ~* '(registration\s*fee|placement\s*fee|processing\s*fee|deposit\s*first|pay.*before|send\s*(gcash|maya|money|load)|cash\s*bond|send.*(pic|photo|selfie|video|nude|body)|private\s*photo|alone\s*in\s*(my|a)\s*room|don''?t\s*tell\s*(your\s*)?(mom|dad|parent|guardian))' then
+            raise exception 'Blocked by Minor Safety Protocol: prohibited fee, private photo, or secrecy request.';
+          end if;
+          if msg_txt ~* '(09[0-9]{9}|\+639[0-9]{9}|telegram|viber|whatsapp|dm\s*me\s*on|add\s*me\s*on)' then
+            insert into safety_alerts (student_id, actor_id, gig_id, kind, severity, detail)
+            values (
+              new.student_id,
+              auth.uid(),
+              new.gig_id,
+              'minor_chat_contact',
+              'caution',
+              'Off-platform contact shared via message edit in minor chat: ' || left(msg_txt, 160)
+            );
+            for adm in select id from profiles where role = 'admin' loop
+              insert into notifications (user_id, body)
+              values (adm.id, 'Minor Safety Alert: off-platform contact flagged in edited chat for ' || coalesce(sp.full_name, 'Minor Gigler') || '.');
+            end loop;
+          end if;
+        end if;
+      end if;
+    end if;
+  end if;
+
+  return new;
+end $$;
+drop trigger if exists message_update_guard_t on messages;
+create trigger message_update_guard_t before update on messages for each row execute function message_update_guard();
+
+create or replace function hide_message_for_me(p_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  m record;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select id, student_id, gig_id into m from messages where id = p_id;
+  if m.id is null then raise exception 'Message not found'; end if;
+  if m.student_id <> uid and not owns_gig(m.gig_id) and not is_admin() then
+    raise exception 'Not allowed';
+  end if;
+  update messages
+  set hidden_by = case
+    when uid = any(coalesce(hidden_by, '{}')) then hidden_by
+    else array_append(coalesce(hidden_by, '{}'), uid)
+  end
+  where id = p_id;
+end $$;
+grant execute on function hide_message_for_me(bigint) to authenticated;
+
+create or replace function react_message(p_id bigint, p_emoji text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  m record;
+  em text := trim(coalesce(p_emoji, ''));
+  cur jsonb;
+  arr jsonb;
+  next_arr jsonb;
+  uid_txt text;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if em = '' or length(em) > 12 then raise exception 'Invalid reaction'; end if;
+  select id, student_id, gig_id, reactions, deleted_for_all into m from messages where id = p_id;
+  if m.id is null then raise exception 'Message not found'; end if;
+  if m.student_id <> uid and not owns_gig(m.gig_id) and not is_admin() then
+    raise exception 'Not allowed';
+  end if;
+  if coalesce(m.deleted_for_all, false) then
+    raise exception 'Cannot react to an unsent message';
+  end if;
+  uid_txt := uid::text;
+  cur := coalesce(m.reactions, '{}'::jsonb);
+  arr := coalesce(cur -> em, '[]'::jsonb);
+  if exists (select 1 from jsonb_array_elements_text(arr) v where v = uid_txt) then
+    select coalesce(jsonb_agg(to_jsonb(v)), '[]'::jsonb) into next_arr
+    from jsonb_array_elements_text(arr) v where v <> uid_txt;
+  else
+    next_arr := arr || jsonb_build_array(uid_txt);
+  end if;
+  if jsonb_array_length(next_arr) = 0 then
+    cur := cur - em;
+  else
+    cur := jsonb_set(cur, array[em], next_arr, true);
+  end if;
+  update messages set reactions = cur where id = p_id;
+  return cur;
+end $$;
+grant execute on function react_message(bigint, text) to authenticated;
 
 create or replace function fill_gig() returns trigger
 language plpgsql security definer set search_path = public as $$

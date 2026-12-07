@@ -1142,3 +1142,79 @@ export function computePlatformUnitEconomics({ completedGigsMonth = 0, feePerGig
   };
 }
 
+export const CHAT_EDIT_WINDOW_MS = 15 * 60 * 1000;
+export const CHAT_REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "🙏", "🐸"];
+
+export function canModifyChatMessage(msg, userId, nowMs = Date.now()) {
+  if (!msg || !userId) {
+    return { canEdit: false, canUnsendAll: false, canHideForMe: false, remainingMins: 0, reason: "Sign in to manage messages." };
+  }
+  if (msg.sender_id !== userId) {
+    return {
+      canEdit: false,
+      canUnsendAll: false,
+      canHideForMe: true,
+      remainingMins: 0,
+      reason: "Only the sender can edit or unsend for everyone.",
+    };
+  }
+  if (msg.deleted_for_all || msg.body === "__UNSENT__") {
+    return {
+      canEdit: false,
+      canUnsendAll: false,
+      canHideForMe: true,
+      remainingMins: 0,
+      reason: "Already unsent for everyone.",
+    };
+  }
+  const createdMs = new Date(msg.created_at || nowMs).getTime();
+  const elapsed = Number.isFinite(createdMs) ? Math.max(0, nowMs - createdMs) : 0;
+  const withinWindow = elapsed <= CHAT_EDIT_WINDOW_MS;
+  const remainingMins = withinWindow ? Math.max(1, Math.ceil((CHAT_EDIT_WINDOW_MS - elapsed) / 60000)) : 0;
+  return {
+    canEdit: withinWindow,
+    canUnsendAll: withinWindow,
+    canHideForMe: true,
+    remainingMins,
+    reason: withinWindow ? "" : "Locked after 15 minutes to keep gig agreements reliable.",
+  };
+}
+
+export function toggleReactionMap(reactionsMap = {}, emoji, userId) {
+  const safeMap = reactionsMap && typeof reactionsMap === "object" && !Array.isArray(reactionsMap) ? { ...reactionsMap } : {};
+  if (!emoji || !userId) return safeMap;
+  const uid = String(userId);
+  const current = Array.isArray(safeMap[emoji]) ? safeMap[emoji].map(String) : [];
+  const exists = current.includes(uid);
+  const nextUsers = exists ? current.filter((x) => x !== uid) : [...new Set([...current, uid])];
+  if (nextUsers.length) safeMap[emoji] = nextUsers;
+  else delete safeMap[emoji];
+  return safeMap;
+}
+
+export function maskPayoutAccount(method, accountNum) {
+  const norm = normalizePayoutMethod(method);
+  if (norm === "Cash") return "Cash (in-person)";
+  const raw = String(accountNum || "").trim();
+  if (!raw) return "saved wallet";
+  if (raw.length <= 4) return `••••${raw}`;
+  return `••••${raw.slice(-4)}`;
+}
+
+export function formatClockLabel(hhmm) {
+  const m = String(hhmm || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return "Set time";
+  const h0 = Math.min(23, Math.max(0, Number(m[1])));
+  const min = Math.min(59, Math.max(0, Number(m[2])));
+  const ap = h0 >= 12 ? "PM" : "AM";
+  const h = h0 % 12 || 12;
+  return `${h}:${String(min).padStart(2, "0")} ${ap}`;
+}
+
+export function formatDateChipLabel(isoDate) {
+  const s = String(isoDate || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return "Pick date";
+  const dt = new Date(`${s}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return "Pick date";
+  return dt.toLocaleDateString("en-PH", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+}
