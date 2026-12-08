@@ -56,6 +56,8 @@ import {
   buildSouthCotabatoPayInsights,
 } from "./logic.js";
 import { TX } from "./i18n.js";
+import { getSeoMetaForPath, applySeoToHtml } from "../functions/_seo.js";
+import { buildGigiSystemPrompt } from "../functions/api/gigi.js";
 
 test("parseHoursFromText parses Flyer Helper 9AM-12NN as 3 hours", () => {
   assert.equal(parseTimeToken("9AM"), 9 * 60);
@@ -625,4 +627,29 @@ test("matchGigiGigs ignores casual greeting filler words like hellooo/did/missed
   ];
   assert.deepEqual(matchGigiGigs("hellooo gigi i missed u did u miss me", gigs, { 1: { verified: true } }), []);
   assert.equal(matchGigiGigs("booth assistant in Norala", gigs, { 1: { verified: true } }).length, 1);
+});
+
+test("getSeoMetaForPath & applySeoToHtml render unique titles, canonicals, OpenGraph tags, and SSR headings per route", () => {
+  const plans = getSeoMetaForPath("/plans/");
+  assert.equal(plans.route, "plans");
+  assert.equal(plans.canonical, "https://giglet.site/plans");
+  assert.match(plans.title, /Plans/i);
+  assert.equal(plans.robots, "index, follow");
+
+  const priv = getSeoMetaForPath("/student");
+  assert.equal(priv.robots, "noindex, nofollow");
+
+  const sampleHtml = `<html><head><title>Old</title><meta name="description" content="OldDesc"><meta name="robots" content="index, follow"><link rel="canonical" href="https://giglet.site/"><meta property="og:url" content="https://giglet.site/"><meta property="og:title" content="Old"><meta property="og:description" content="OldDesc"><meta name="twitter:title" content="Old"><meta name="twitter:description" content="OldDesc"></head><body><span id="ssr-kicker">K</span><h1 id="ssr-h1">H1</h1><p id="ssr-desc">P</p></body></html>`;
+  const rendered = applySeoToHtml(sampleHtml, "/gigs");
+  assert.match(rendered, /<title>Find Student Gigs in South Cotabato – Giglet<\/title>/);
+  assert.match(rendered, /<link rel="canonical" href="https:\/\/giglet\.site\/gigs">/);
+  assert.match(rendered, /<meta property="og:url" content="https:\/\/giglet\.site\/gigs">/);
+  assert.match(rendered, /<h1 id="ssr-h1">Find Verified Student Gigs<\/h1>/);
+});
+
+test("buildGigiSystemPrompt enforces South Cotabato spelling, free-forever core, and PayMongo/QR Ph rules", () => {
+  const prompt = buildGigiSystemPrompt({ role: "student", town: "Koronadal City", lang: "en" });
+  assert.match(prompt, /Always spell "South Cotabato"/);
+  assert.match(prompt, /100% FREE forever/);
+  assert.match(prompt, /PayMongo/);
 });

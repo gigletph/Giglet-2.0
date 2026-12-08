@@ -54,12 +54,12 @@ import {
   computeSubscriptionRevenue,
   buildGatewayPaymentSummary,
   buildSouthCotabatoPayInsights,
-} from "./logic.js?v=24";
-import { LANGUAGES, getTX } from "./i18n.js?v=24";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=24";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=24";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=24";
-import { mountPondGame, destroyPondGame } from "./game.js?v=24";
+} from "./logic.js?v=25";
+import { LANGUAGES, getTX } from "./i18n.js?v=25";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=25";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=25";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=25";
+import { mountPondGame, destroyPondGame } from "./game.js?v=25";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -407,6 +407,8 @@ const P = (g) => calculatePay(g);
 const effHrs = (g) => computeEffectiveHours(g);
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const escJsAttr = (s) =>
+  esc(String(s ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\r?\n/g, "\\n"));
 
 const tdy = () => {
   const d = new Date();
@@ -421,14 +423,20 @@ const CLEAN_PATH_ROUTES = new Set([
 
 const ROUTE_SEO = {
   home: ["Giglet – Small Gigs. Big Opportunities.", "Find safe, verified one-day student gigs across South Cotabato with Giglet. Keep 100% of ₱65+/hr pay, build your Resume Passport, and cash out easily."],
-  gigs: ["Find Student Gigs in South Cotabato – Giglet", "Browse verified one-day student jobs across Koronadal, Polomolok, Tupi, Surallah, and nearby South Cotabato towns."],
-  map: ["South Cotabato Gig Map – Giglet", "Explore open student gigs across South Cotabato on an interactive town map."],
-  hire: ["For Employers – Hire Student Help | Giglet", "Post verified one-day gigs in South Cotabato, review student Giglers, verify 4-digit check-ins, and pay directly."],
-  learn: ["Learning Corner & Pond Hop – Giglet", "Earn Giglet Passport XP and micro-certificates with 3-minute student job readiness lessons and Pond Hop."],
-  plans: ["Plans & Pricing (Free Forever Core) – Giglet", "Keep core Giglet features free forever with 100% wages kept, or choose optional Weekly, Monthly, and Yearly Plus passes."],
-  safety: ["Safety Center & Minor Protection – Giglet", "Learn how Giglet protects students 15+ under RA 9231, RA 11930, and RA 10173 with verified employers and 4-digit check-ins."],
-  parents: ["For Parents & Guardians – Giglet", "How Giglet verifies 15–17 minor guardian consent, restricts shifts to safe daytime hours, and keeps parents informed."],
-  about: ["About Giglet – Mission, Ethics & Model", "Discover how Giglet connects South Cotabato students with verified local businesses safely and sustainably."],
+  gigs: ["Find Student Gigs in South Cotabato – Giglet", "Browse verified one-day student jobs across Koronadal, Polomolok, Tupi, Surallah, and nearby South Cotabato towns. Keep 100% of your pay."],
+  map: ["South Cotabato Pond Map – Live Student Gigs | Giglet", "Explore open physical and online student gigs across Koronadal, Polomolok, Tupi, Surallah, and Lake Sebu on an interactive map."],
+  hire: ["For Employers – Hire Verified Student Help | Giglet", "Post verified one-day gigs in South Cotabato, compare trust-scored student Giglers, verify 4-digit check-ins, and pay directly via GCash or Cash."],
+  learn: ["Learning Corner & Pond Hop – Giglet", "Complete 3-minute student job-readiness quizzes, earn verified Giglet Passport XP badges, and play Pond Hop while getting gig-ready."],
+  play: ["Pond Hop Arcade – Earn Passport XP | Giglet", "Play Pond Hop inside Giglet to unlock frog avatar perks, scam-spotter readiness badges, and bonus Passport XP."],
+  plans: ["Plans & Pricing (Free Forever Core) – Giglet", "Core student and employer features on Giglet stay 100% free forever with ₱0 taken from student wages. Compare optional Weekly, Monthly, and Yearly Plus passes."],
+  safety: ["Safety Center & Minor Protection – Giglet", "How Giglet protects students 15+ under RA 9231, RA 11930, and RA 10173 with verified employers, guardian consent, and 4-digit check-in codes."],
+  parents: ["For Parents & Guardians – Student Safety | Giglet", "See how parents and guardians review, approve, and monitor verified daytime student gigs for ages 15–17 on Giglet."],
+  about: ["About Giglet – Mission, Ethics & Model", "Discover how Giglet connects South Cotabato students (15+) with verified local businesses safely and sustainably using an ethical freemium model."],
+  faq: ["Frequently Asked Questions – Giglet", "Answers about 15+ student eligibility, parent consent, 100% student pay, optional Plus passes, and employer verification on Giglet."],
+  contact: ["Contact Giglet Support – South Cotabato", "Reach the Giglet team for student safety reports, employer verification help, school partnerships, or general feedback."],
+  signup: ["Create Free Account – Giglet", "Join Giglet free as a South Cotabato student (15+) or verified local employer to find or post safe one-day gigs."],
+  login: ["Sign In – Giglet", "Sign in to your Giglet student, employer, or admin account to manage gigs, messages, and payouts."],
+  reset: ["Reset Password – Giglet", "Reset your Giglet account password securely via email."],
 };
 
 const route = () => {
@@ -441,15 +449,21 @@ const route = () => {
   return "home";
 };
 const go = (r) => {
-  const clean = String(r || "home").replace(/^#/, "");
-  if (location.pathname !== "/" && location.pathname !== "/index.html") {
-    try { history.replaceState(null, "", `/#${clean}`); } catch {}
-    render();
-    scrollTopSmooth();
-    return;
+  const clean = String(r || "home").replace(/^#/, "").split("?")[0] || "home";
+  if (clean === "home" || CLEAN_PATH_ROUTES.has(clean)) {
+    const target = clean === "home" ? "/" : `/${clean}`;
+    try {
+      if (location.pathname !== target || location.hash) {
+        history.pushState(null, "", target);
+      }
+      render();
+      scrollTopSmooth();
+      return;
+    } catch {}
   }
   if (location.hash.slice(1) === clean) {
     render();
+    scrollTopSmooth();
   } else {
     location.hash = clean;
   }
@@ -1160,7 +1174,7 @@ function chrome() {
   const nn = unn();
   const tx = T();
   const nv = (k, label, extraCls = "") =>
-    `<button class="lk dk ${r === k ? "on" : ""} ${extraCls}" onclick="go('${k}')">${label}</button>`;
+    `<a class="lk dk ${r === k ? "on" : ""} ${extraCls}" href="${k === "home" ? "/" : "/" + k}" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('${k}');}">${label}</a>`;
 
   // Announcement + email verification reminder banner
   let banners = "";
@@ -1170,7 +1184,7 @@ function chrome() {
   if (S.user && !S.user.email_confirmed_at && !S.verifyDismissed) {
     banners += `<div class="verify-banner">
       <span>📧 Please verify <b>${esc(S.user.email)}</b> using the confirmation link in your inbox.</span>
-      <button class="btn sm sun" onclick="resend('${esc(S.user.email)}')">Resend email</button>
+      <button class="btn sm sun" onclick="resend('${escJsAttr(S.user.email)}')">Resend email</button>
       <button class="btn sm alt" onclick="S.verifyDismissed=true;chrome()" aria-label="Dismiss reminder">×</button>
     </div>`;
   }
@@ -1301,16 +1315,18 @@ function chrome() {
     }
   }
 
-  // Localized footer
+  // Localized footer with clean crawlable URLs for sitelinks
   const ft = document.querySelector("footer");
   if (ft) {
+    const fl = (k, label) =>
+      `<a href="/${k}" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('${k}');}">${label}</a>`;
     ft.className = "foot";
     ft.innerHTML = `<div class="wrap"><div class="cols">
       <div><h4>Giglet 🐸</h4><p class="note">${esc(tx.footer.desc)}</p></div>
-      <div><h4>${esc(tx.footer.students)}</h4><a href="#gigs">${esc(tx.nav.find)}</a><a href="#map">${esc(tx.nav.map)}</a><a href="#learn">Learning Corner</a><a href="#parents">For parents</a></div>
-      <div><h4>${esc(tx.footer.employers)}</h4><a href="#hire">${esc(tx.nav.hire)}</a>${u ? `<a href="#${dash()}">Open Dashboard</a>` : `<a href="#signup">${esc(tx.nav.signup)}</a>`}</div>
-      <div><h4>${esc(tx.footer.help)}</h4><a href="#plans">Plans &amp; Pricing</a><a href="#safety">${esc(tx.nav.safety)}</a><a href="#faq">${esc(tx.footer.faq)}</a><a href="#contact">${esc(tx.footer.contact)}</a></div>
-      <div><h4>${esc(tx.footer.legal)}</h4><a href="#" onclick="terms();return false">${esc(tx.footer.terms)}</a><a href="#" onclick="priv();return false">${esc(tx.footer.privacy)}</a><a href="#about">${esc(tx.nav.about)}</a></div>
+      <div><h4>${esc(tx.footer.students)}</h4>${fl("gigs", esc(tx.nav.find))}${fl("map", esc(tx.nav.map))}${fl("learn", "Learning Corner")}${fl("parents", "For parents")}</div>
+      <div><h4>${esc(tx.footer.employers)}</h4>${fl("hire", esc(tx.nav.hire))}${u ? fl(dash(), "Open Dashboard") : fl("signup", esc(tx.nav.signup))}</div>
+      <div><h4>${esc(tx.footer.help)}</h4>${fl("plans", "Plans &amp; Pricing")}${fl("safety", esc(tx.nav.safety))}${fl("faq", esc(tx.footer.faq))}${fl("contact", esc(tx.footer.contact))}</div>
+      <div><h4>${esc(tx.footer.legal)}</h4><a href="#" onclick="terms();return false">${esc(tx.footer.terms)}</a><a href="#" onclick="priv();return false">${esc(tx.footer.privacy)}</a>${fl("about", esc(tx.nav.about))}</div>
     </div><p class="note" style="margin-top:18px">© ${new Date().getFullYear()} Giglet · South Cotabato, Philippines · ${esc(tx.brand.tagline)}</p></div>`;
   }
 }
@@ -1546,7 +1562,7 @@ const views = {
             <button class="btn coral">${esc(tx.home.findBtn)}</button>
           </form>
           <p class="note hero-anim">${esc(tx.home.popular)}: ${["booth", "tutor", "encoder", "packing"]
-            .map((k) => `<a href="#gigs" onclick="F={q:'${k}'}" style="margin:0 4px">${k}</a>`)
+            .map((k) => `<a href="/gigs" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();F={q:'${k}'};go('gigs');}" style="margin:0 4px">${k}</a>`)
             .join(" · ")}</p>
           <div class="trust hero-anim">
             <span class="good">${ic("shield")} ${esc(tx.home.trust1)}</span>
@@ -1855,7 +1871,7 @@ const views = {
         </div>
         <p style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn sun" onclick="calc()">🧮 Open Gigler pay calculator</button>
-          <a class="btn alt" href="#plans">💎 Open Plans &amp; Gateway</a>
+          <a class="btn alt" href="/plans" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('plans');}">💎 Open Plans &amp; Gateway</a>
         </p>
       </div>
     </section>`;
@@ -1949,6 +1965,15 @@ const views = {
           ${rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td><b>${r[3]}</b></td><td><b>${r[4]}</b></td></tr>`).join("")}
         </table></div>
         <p class="note" style="margin:12px 0 0">💳 Supports instant <b>PayMongo Checkout</b> (GCash, Maya, QR Ph, Online Banking, Card) and <b>Built-In QR Ph / e-Wallet Gateway</b>.</p>
+      </div>
+
+      <div class="card" style="margin-top:20px;background:var(--pale)">
+        <h3 style="margin-top:0">💚 Ethical Freemium Promise — Why Subscriptions Are 100% Optional</h3>
+        <ul style="margin-bottom:0">
+          <li><b>Students Keep 100% of Pay:</b> Giglet never deducts any commission from student wages (₱0 platform cut, always ₱65+/hr minimum).</li>
+          <li><b>Core Accounts Stay Free Forever:</b> Free Hopper students can apply to 5 verified gigs/day (~150/month) and Free Starter employers can keep 5 open gigs active at a time — enough for everyday hiring while preventing spam floods.</li>
+          <li><b>Power Users Fund Safety &amp; Free Access:</b> Optional Weekly, Monthly, and Yearly passes (from ₱19/wk) are purely for convenience boosts and ₱0 employer fee waivers, helping pay for hosting and AI minor safety monitoring so student accounts stay free.</li>
+        </ul>
       </div>
     </section>`;
   },
@@ -2967,7 +2992,7 @@ const views = {
                       <br><span class="note">₱${c.amount} (${esc(c.cycle)})${c.note ? " · " + esc(c.note) : ""}${c.createdAt ? " · " + new Date(c.createdAt).toLocaleString("en-PH") : ""}</span>
                     </span>
                     <span style="display:flex;gap:6px;flex-wrap:wrap">
-                      <button type="button" class="btn sm sun" onclick="activatePlusClaim(${c.id},'${esc(c.uid)}','${esc(c.planRole)}','${esc(c.cycle)}',${c.amount},'${esc(c.ref)}')">✔ Activate Plus (₱${c.amount})</button>
+                      <button type="button" class="btn sm sun" onclick="activatePlusClaim(${c.id},'${escJsAttr(c.uid)}','${escJsAttr(c.planRole)}','${escJsAttr(c.cycle)}',${c.amount},'${escJsAttr(c.ref)}')">✔ Activate Plus (₱${c.amount})</button>
                       <button type="button" class="btn sm alt" onclick="act(sb.from('feedback').update({status:'Done'}).eq('id',${c.id}),'Plus claim dismissed.')">Dismiss</button>
                     </span>
                   </div>`
@@ -3419,8 +3444,8 @@ async function doAuth(e, su) {
               <b>Account not found or wrong password in this Supabase 2.0 database.</b>
               <p class="note" style="margin:4px 0 8px">Fresh Supabase 2.0 projects do not auto-copy old test users. If you haven't created <b>${esc(f.em)}</b> here yet, sign up first or reset your password:</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" class="btn sm sun" onclick="goSignupWithEmail('${esc(f.em)}')">Create account with this email →</button>
-                <button type="button" class="btn sm alt" onclick="goResetWithEmail('${esc(f.em)}')">Reset password</button>
+                <button type="button" class="btn sm sun" onclick="goSignupWithEmail('${escJsAttr(f.em)}')">Create account with this email →</button>
+                <button type="button" class="btn sm alt" onclick="goResetWithEmail('${escJsAttr(f.em)}')">Reset password</button>
               </div>
             </div>`;
           }
@@ -3497,13 +3522,13 @@ function oauthHelpModal(provider = "google") {
       <p><b>1. In ${esc(pm.console)}:</b><br>
       Add this Authorized Callback / Redirect URI:<br>
       <code style="display:inline-block;padding:4px 8px;background:var(--pale);border-radius:8px;word-break:break-all">${esc(cbUrl)}</code>
-      <button type="button" class="btn sm alt" onclick="copyTxt('${esc(cbUrl)}','Callback URL copied!')">Copy</button></p>
+      <button type="button" class="btn sm alt" onclick="copyTxt('${escJsAttr(cbUrl)}','Callback URL copied!')">Copy</button></p>
       <p><b>2. In Supabase Dashboard → Authentication → Providers → ${esc(pm.name)}:</b><br>
       Toggle <b>Enable Sign in with ${esc(pm.name)}</b> ON and paste your Client/App ID + Secret.</p>
       <p><b>3. In Supabase → Authentication → URL Configuration → Redirect URLs:</b><br>
       Add these URLs:<br>
       ${redirectList.map((u) => `<code style="display:inline-block;padding:3px 7px;margin:2px 4px 2px 0;background:var(--pale);border-radius:8px;word-break:break-all">${esc(u)}</code>`).join("")}<br>
-      <button type="button" class="btn sm alt" style="margin-top:4px" onclick="copyTxt('${esc(redirectList.join("\\n"))}','Redirect URLs copied!')">📋 Copy All Redirect URLs</button></p>
+      <button type="button" class="btn sm alt" style="margin-top:4px" onclick="copyTxt('${escJsAttr(redirectList.join("\n"))}','Redirect URLs copied!')">📋 Copy All Redirect URLs</button></p>
     </div>
     <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
       <button type="button" class="btn sun" onclick="retestOAuth('${esc(provider)}')">Check Connection & Sign In</button>
@@ -6609,7 +6634,7 @@ function plusDashboardCard(planRole = "student") {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" class="btn sm ${st.active ? "alt" : "sun"}" onclick="openPlusModal('${planRole}','${cy.id}')">${st.active ? "💎 Manage Plan" : "✨ Compare Tiers (Optional)"}</button>
-        <a class="btn sm alt" href="#plans">Full Plans</a>
+        <a class="btn sm alt" href="/plans" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('plans');}">Full Plans</a>
       </div>
     </div>
     ${st.active && planRole === "student" ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--bd)">
@@ -6804,7 +6829,7 @@ async function payModal(id) {
             <span>Name: <b>${esc(d.name || stuName)}</b></span><br>
             <span>Number: <b style="font-size:1.05rem">${esc(d.number)}</b></span>
           </div>
-          <button type="button" class="btn sm sun" onclick="copyTxt('${esc(d.number)}','Account number copied!')">📋 Copy Number</button>
+          <button type="button" class="btn sm sun" onclick="copyTxt('${escJsAttr(d.number)}','Account number copied!')">📋 Copy Number</button>
         </div>`;
       } else {
         wEl.innerHTML = `<p class="note" style="margin:0">This Gigler hasn't saved a GCash/Maya/MariBank number yet. Ask them in chat or pay in Cash.</p>`;
@@ -7619,7 +7644,7 @@ async function guardianPage(t) {
   $("#app").innerHTML = `<section style="max-width:580px;margin:auto"><div class="card"><h2>👪 Parental Consent &amp; Document Upload</h2>
     <p>Approving <b>${esc(i.student)}</b> for light, non-hazardous, daytime gigs (6:00 AM – 8:00 PM, max 8 hrs/day).</p>
     <p class="note">Attach clear photos or PDFs (max 5 MB each) for: <b>Guardian Valid ID</b>, <b>Guardian Picture</b>, and <b>Guardian Signature</b>.</p>
-    <form id="gform" onsubmit="subG(event,'${t}')">
+    <form id="gform" onsubmit="subG(event,'${escJsAttr(t)}')">
       <label>Guardian full name</label><input name="gname" required minlength="3" maxlength="100">
       <label>Relationship</label><select name="rel"><option>Mother</option><option>Father</option><option>Legal guardian</option><option>Other</option></select>
       <label>Guardian mobile number</label><input name="gphone" required ${PHA}>
@@ -7776,7 +7801,7 @@ async function payTo(sid) {
   $("#pt").innerHTML = d && mNorm === "Cash"
     ? `<p><b>${mMeta?.icon || "💵"} Cash (In-person)</b><br><span class="note">Pay directly at the end of the gig, then record it under Payments.</span></p>`
     : d && d.number
-      ? `<p>Method: <b>${mMeta?.icon || ""} ${esc(mNorm || d.method || "")}</b><br>Account name: <b>${esc(d.name || "")}</b><br>Number: <b>${esc(d.number)}</b></p><button class="btn sm sun" onclick="copyTxt('${esc(d.number)}','Account number copied!')">📋 Copy number</button>`
+      ? `<p>Method: <b>${mMeta?.icon || ""} ${esc(mNorm || d.method || "")}</b><br>Account name: <b>${esc(d.name || "")}</b><br>Number: <b>${esc(d.number)}</b></p><button class="btn sm sun" onclick="copyTxt('${escJsAttr(d.number)}','Account number copied!')">📋 Copy number</button>`
       : '<p class="note">No payout details saved yet. Ask in chat or pay in cash.</p>';
 }
 
@@ -9044,12 +9069,21 @@ async function testCloudflareConnection() {
   }
 }
 function admMsgs() {
-  return `<div class="card"><h3>📬 Messages &amp; Fee Notices from Users</h3>${(S.fbs || []).map((m) => {
+  return `<div class="card"><h3>📬 Messages, Plus Claims &amp; Fee Notices</h3>${(S.fbs || []).map((m) => {
     const fs = parseFeeSettlementNote(m);
+    const pc = !fs ? parsePlusClaimNote(m) : null;
     const bodyHtml = fs
       ? `<span class="chip sun">💳 Fee Settlement</span> <b>₱${fs.amount}</b> (${fs.gigsCount} gig(s)) via <b>${esc(fs.channel)}</b> · Ref <code>${esc(fs.ref)}</code>${fs.note ? ` · ${esc(fs.note)}` : ""}`
-      : esc(m.message);
-    return `<div class="row"><div><b>${esc(m.topic)}</b> · ${esc(m.name)} · <a href="mailto:${esc(m.email)}">${esc(m.email)}</a><br><span class="note">${new Date(m.created_at).toLocaleString("en-PH")}</span><br>${bodyHtml}</div><span style="display:flex;gap:6px;flex-wrap:wrap"><span class="st">${esc(m.status)}</span> ${fs && m.status === "New" ? `<button class="btn sm sun" onclick="TB.a='v';render()">Review in Revenue →</button>` : m.status === "New" ? `<button class="btn sm" onclick="act(sb.from('feedback').update({status:'Done'}).eq('id',${m.id}))">Mark done</button>` : ""}</span></div>`;
+      : pc
+        ? `<span class="plus-badge">💎 Plus Claim (${esc(pc.planRole)})</span> <b>₱${pc.amount}</b> (${esc(pc.cycle)}) via <b>${esc(pc.channel)}</b> · Ref <code>${esc(pc.ref)}</code>${pc.note ? ` · ${esc(pc.note)}` : ""}`
+        : esc(m.message);
+    const actionBtn =
+      (fs || pc) && m.status === "New"
+        ? `<button class="btn sm sun" onclick="TB.a='v';render()">Review in Revenue →</button>`
+        : m.status === "New"
+          ? `<button class="btn sm" onclick="act(sb.from('feedback').update({status:'Done'}).eq('id',${m.id}))">Mark done</button>`
+          : "";
+    return `<div class="row"><div><b>${esc(m.topic)}</b> · ${esc(m.name)} · <a href="mailto:${esc(m.email)}">${esc(m.email)}</a><br><span class="note">${new Date(m.created_at).toLocaleString("en-PH")}</span><br>${bodyHtml}</div><span style="display:flex;gap:6px;flex-wrap:wrap"><span class="st">${esc(m.status)}</span> ${actionBtn}</span></div>`;
   }).join("") || '<p class="note">No messages yet.</p>'}</div>`;
 }
 function admAnn() {
@@ -9295,14 +9329,19 @@ function afterRender(r) {
 
 function syncSeoMeta(r) {
   const [title, desc] = ROUTE_SEO[r] || ROUTE_SEO.home;
+  const canonicalUrl = ROUTE_SEO[r] && r !== "home" ? `https://giglet.site/${r}` : "https://giglet.site/";
   document.title = title;
-  const dm = document.querySelector('meta[name="description"]');
-  if (dm) dm.setAttribute("content", desc);
-  const can = document.querySelector('link[rel="canonical"]');
-  if (can) {
-    const p = ROUTE_SEO[r] && r !== "home" ? `https://giglet.site/${r}` : "https://giglet.site/";
-    can.setAttribute("href", p);
-  }
+  const setAttr = (sel, attr, val) => {
+    const el = document.querySelector(sel);
+    if (el) el.setAttribute(attr, val);
+  };
+  setAttr('meta[name="description"]', "content", desc);
+  setAttr('link[rel="canonical"]', "href", canonicalUrl);
+  setAttr('meta[property="og:url"]', "content", canonicalUrl);
+  setAttr('meta[property="og:title"]', "content", title);
+  setAttr('meta[property="og:description"]', "content", desc);
+  setAttr('meta[name="twitter:title"]', "content", title);
+  setAttr('meta[name="twitter:description"]', "content", desc);
 }
 
 function render() {

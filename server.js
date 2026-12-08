@@ -7,6 +7,7 @@ import { buildNotifyEmailHtml } from "./functions/api/notify.js";
 import { buildGigiSystemPrompt } from "./functions/api/gigi.js";
 import { parseSafetyAiVerdict } from "./functions/api/safety-monitor.js";
 import { isTrustedGigletOrigin } from "./functions/_cors.js";
+import { applySeoToHtml, getSeoMetaForPath } from "./functions/_seo.js";
 import { FEE, analyzeMinorSafetyText, buildGatewayPaymentSummary, calculatePay } from "./js/logic.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -538,15 +539,25 @@ const PUBLIC_FILES = new Map([
 
 app.get("*", (req, res) => {
   const file = PUBLIC_FILES.get(req.path);
-  if (file) {
+  if (file && file !== "index.html") {
     res.setHeader("Cache-Control", "no-cache");
     return res.sendFile(path.join(__dirname, file));
   }
   if (req.path.startsWith("/js/") || req.path.startsWith("/css/") || req.path.startsWith("/assets/")) {
     return res.status(404).send("Not found");
   }
-  res.setHeader("Cache-Control", "no-cache");
-  return res.sendFile(path.join(__dirname, "index.html"));
+  try {
+    const rawHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    const seoMeta = getSeoMetaForPath(req.path);
+    const outHtml = applySeoToHtml(rawHtml, req.path);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("X-Robots-Tag", seoMeta.robots);
+    return res.send(outHtml);
+  } catch {
+    res.setHeader("Cache-Control", "no-cache");
+    return res.sendFile(path.join(__dirname, "index.html"));
+  }
 });
 
 const server = app.listen(PORT, "0.0.0.0", () => {

@@ -199,7 +199,7 @@ nav {
   color: var(--ink); padding: 7px 12px;
   border-radius: 99px; cursor: pointer;
   display: inline-flex; align-items: center; gap: 5px;
-  white-space: nowrap; min-height: 40px;
+  white-space: nowrap; min-height: 40px; text-decoration: none;
   transition: background 0.15s ease, transform 0.12s ease, color 0.15s ease;
 }
 .lk:hover, .lk.on { background: var(--pale); color: var(--forest-deep); font-weight: 800; }
