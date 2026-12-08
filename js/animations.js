@@ -57,7 +57,7 @@ export function runViewAnimations(routeName) {
   const gsap = window.gsap;
 
   try {
-    // Hero entrance stagger
+    // Hero entrance stagger + joyful Gigi welcome hop
     if (routeName === "home") {
       const heroItems = document.querySelectorAll(".hero-anim");
       if (heroItems.length) {
@@ -65,6 +65,14 @@ export function runViewAnimations(routeName) {
           heroItems,
           { y: 18, opacity: 0 },
           { y: 0, opacity: 1, duration: 0.55, stagger: 0.08, ease: "power2.out", clearProps: "transform" }
+        );
+      }
+      const heroStage = document.querySelector(".hero-pond-wrap");
+      if (heroStage) {
+        gsap.fromTo(
+          heroStage,
+          { y: 14, scale: 0.96, opacity: 0 },
+          { y: 0, scale: 1, opacity: 1, duration: 0.65, ease: "back.out(1.45)", clearProps: "transform" }
         );
       }
     }

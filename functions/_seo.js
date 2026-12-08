@@ -160,11 +160,11 @@ export const ROUTE_SEO_META = {
   login: {
     route: "login",
     path: "/login",
-    title: "Sign In – Giglet",
+    title: "Log In – Giglet",
     description:
-      "Sign in to your Giglet student, employer, or admin account to manage gigs, messages, and payouts.",
+      "Log in to your Giglet student, employer, or admin account to manage gigs, messages, and payouts.",
     kicker: "Member Access",
-    h1: "Sign In to Giglet",
+    h1: "Log In to Giglet",
     intro:
       "Access your student Resume Passport, active applications, or employer booth dashboard.",
     robots: "noindex, follow",

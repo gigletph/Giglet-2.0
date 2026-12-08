@@ -376,14 +376,14 @@ export function heroScene() {
           </g>
         </g>
 
-        <!-- 3D Tactile Center Lily Pad Pedestal (Classic V-Notch + Leaf Veins) -->
+        <!-- 3D Tactile Center Lily Pad Pedestal (Classic V-Notch + Symmetrical Leaf Veins) -->
         <g class="hero-pad">
           <path d="M 318 296 A 116 37 0 1 1 304 281 L 238 296 Z" fill="#1D5417" opacity="0.68" transform="translate(0 7)"/>
           <path class="hero-day-only" d="M 318 296 A 116 37 0 1 1 304 281 L 238 296 Z" fill="url(#hs-pad)" stroke="#152C14" stroke-width="3" stroke-linejoin="round"/>
           <path class="hero-night-only" d="M 318 296 A 116 37 0 1 1 304 281 L 238 296 Z" fill="url(#hs-pad-night)" stroke="#152C14" stroke-width="3" stroke-linejoin="round"/>
-          <!-- Delicate Leaf Veins & Rim Gloss -->
-          <path d="M118 294 Q172 288 214 295 M144 274 Q182 282 214 294 M142 315 Q182 305 216 297 M210 266 L216 293" stroke="#DCFFB8" stroke-width="2" fill="none" stroke-linecap="round" opacity="0.52"/>
-          <path d="M108 286 A 106 31 0 0 1 280 274" stroke="#EAFFD0" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.45"/>
+          <!-- Full Symmetrical Radiating Leaf Veins & Rim Gloss -->
+          <path d="M106 295 Q170 289 235 296 M136 274 Q186 283 234 295 M136 316 Q186 306 235 297 M205 264 Q220 279 234 294 M206 327 Q221 312 235 298 M268 267 Q254 281 238 294 M276 319 Q258 308 239 297 M238 296 L300 282" stroke="#DCFFB8" stroke-width="2" fill="none" stroke-linecap="round" opacity="0.58"/>
+          <path d="M104 289 A 109 32 0 0 1 294 277 M109 308 A 109 32 0 0 0 303 308" stroke="#EAFFD0" stroke-width="2.1" fill="none" stroke-linecap="round" opacity="0.44"/>
         </g>
 
         <!-- Cute Detailed Left V-Notch Lily Pad + Layered Sacred Pink Lotus Blossom -->
@@ -437,16 +437,17 @@ export function heroScene() {
           <g class="hero-firefly f4"><circle cx="304" cy="252" r="12" fill="url(#hs-firefly-glow)"/><circle cx="304" cy="252" r="2.8" fill="#FFF9B0"/></g>
         </g>
 
-        <!-- Sparkles around Gigi (Light Mode) -->
+        <!-- Sparkles & Friendly Pond Dragonfly around Gigi (Light Mode) -->
         <g class="hero-day-only hero-spark" fill="#FFF3A1" stroke="#152C14" stroke-width="1.2">
           <path d="M108 164 l3.5 -8.5 3.5 8.5 8.5 3.5 -8.5 3.5 -3.5 8.5 -3.5 -8.5 -8.5 -3.5z"/>
           <path d="M312 146 l2.8 -6.5 2.8 6.5 6.5 2.8 -6.5 2.8 -2.8 6.5 -2.8 -6.5 -6.5 -2.8z"/>
+          <path d="M294 218 l2.4 -5.5 2.4 5.5 5.5 2.4 -5.5 2.4 -2.4 5.5 -2.4 -5.5 -5.5 -2.4z"/>
         </g>
 
         <!-- Dimensional 3D-Shaded Full-Body Gigi Frog -->
         <g class="hero-gigi-bob">
           <!-- Shadow on Lily Pad -->
-          <ellipse cx="210" cy="292" rx="64" ry="12" fill="#153B12" opacity="0.35"/>
+          <ellipse class="hero-gigi-shadow" cx="210" cy="292" rx="64" ry="12" fill="#153B12" opacity="0.35"/>
           <!-- Hind Legs -->
           <path d="M164 236c-25 2-34 24-24 39 6 9 18 12 27 8" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3.2" stroke-linejoin="round"/>
           <path d="M256 236c25 2 34 24 24 39-6 9-18 12-27 8" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3.2" stroke-linejoin="round"/>
@@ -456,11 +457,13 @@ export function heroScene() {
           <!-- Chubby Torso & Warm Cream 3D Belly -->
           <ellipse cx="210" cy="249" rx="46" ry="36" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3.2"/>
           <ellipse cx="210" cy="256" rx="27" ry="23" fill="url(#gz-belly)"/>
-          <!-- Front Arms + Paws -->
+          <!-- Front Arms + Friendly Wave -->
           <path d="M178 232c-4 19-6 36-8 46-5 3-6 9 1 10 4 4 10 4 13 0 5 1 9-3 6-8-2-10-1-25 2-39" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-          <path d="M242 232c4 19 6 36 8 46 5 3 6 9-1 10-4 4-10 4-13 0-5 1-9-3-6-8 2-10 1-25-2-39" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <g class="hero-gigi-wave">
+            <path d="M242 232c4 19 6 36 8 46 5 3 6 9-1 10-4 4-10 4-13 0-5 1-9-3-6-8 2-10 1-25-2-39" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
 
-          <!-- 3D-Claymorphic Head (#frogb) + Direct-DOM Closed Eyelid Overlays (blinks + winks completely close white sclera) -->
+          <!-- 3D-Claymorphic Head (#frogb) + Direct-DOM Closed Eyelid Overlays -->
           <g transform="translate(139 124) scale(1.42)">
             <use href="#frogb" width="100" height="100"/>
             <path d="M38 64q12 11 24 0" stroke="#152C14" stroke-width="3.2" fill="none" stroke-linecap="round"/>
@@ -497,6 +500,7 @@ export function heroScene() {
         <rect x="2" y="2" width="416" height="376" rx="36" fill="none" stroke="#152C14" stroke-width="3.5"/>
       </g>
     </svg>
+    <div class="hero-frog-hint" aria-hidden="true">✨ Tap Gigi!</div>
     <div class="hero-frog-tip" id="hero-frog-tip" aria-live="polite" aria-hidden="true"></div>
     <div class="hero-live-ticker" id="hero-live-ticker" aria-live="polite"></div>
   </div>`;

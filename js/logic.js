@@ -1237,12 +1237,60 @@ export const PLUS_PLANS = {
       "🚀 Apply to 12/day (Sprout Pass) or Unlimited gigs/day (Pond VIP)",
       "👑 Priority VIP badge & Gold Frog Passport website theme",
       "🎯 Monthly earnings goal tracker & South Cotabato pay insights",
-      "⚡ Early-bird gig badge + exclusive Pond VIP frog crown",
+      "⚡ 1.5x–2x Pond Hop XP boost + Early-bird gig alerts",
     ],
     cycles: {
-      weekly: { id: "weekly", name: "Sprout Pass", label: "Weekly", price: 19, days: 7, tag: "7-day pass", dailyLimit: 12 },
-      monthly: { id: "monthly", name: "Pond VIP", label: "Monthly", price: 49, days: 30, tag: "Most popular", dailyLimit: null },
-      yearly: { id: "yearly", name: "Pond VIP Annual", label: "Yearly", price: 399, days: 365, tag: "Save 32%", dailyLimit: null },
+      weekly: {
+        id: "weekly",
+        name: "Sprout Pass",
+        label: "Weekly",
+        price: 19,
+        days: 7,
+        tag: "7-day starter boost",
+        dailyLimit: 12,
+        xpMultiplier: 1.25,
+        badge: "🌱 Sprout",
+        perks: [
+          "🚀 Up to 12 gig applications per day (vs 5 free)",
+          "🌱 Gold Sprout Pass banner & custom monthly goal bar",
+          "📊 Live South Cotabato pay-rate town insights",
+          "🐸 1.25x Pond Hop XP boost + Sprout Leaf frame",
+        ],
+      },
+      monthly: {
+        id: "monthly",
+        name: "Pond VIP",
+        label: "Monthly",
+        price: 49,
+        days: 30,
+        tag: "Most popular",
+        dailyLimit: null,
+        xpMultiplier: 1.5,
+        badge: "👑 Pond VIP",
+        perks: [
+          "∞ Unlimited gig applications every single day",
+          "👑 Priority VIP badge — stand out at the top of Employer lists",
+          "⚡ Early-Bird gig alert + Gold Frog Passport theme",
+          "🐸 1.5x Pond Hop XP boost & exclusive VIP Frog Crown",
+        ],
+      },
+      yearly: {
+        id: "yearly",
+        name: "Pond VIP Annual",
+        label: "Yearly",
+        price: 399,
+        days: 365,
+        tag: "Save 32% · Full School Year",
+        dailyLimit: null,
+        xpMultiplier: 2,
+        badge: "💎 Scholar VIP",
+        perks: [
+          "∞ Unlimited applications + Priority Top-Spot in Employer Compare",
+          "📜 Verified Scholar Honor Seal on printable Resume Passport",
+          "🏆 2x Pond Hop XP multiplier & instant all-hat showcase",
+          "🔔 Priority Smart Gig Match alerts + VIP Support lane",
+        ],
+      },
     },
   },
   employer: {
@@ -1257,9 +1305,54 @@ export const PLUS_PLANS = {
       "💎 Partner Pro gold booth badge, priority compare & 1-tap re-hire",
     ],
     cycles: {
-      weekly: { id: "weekly", name: "Boost Weekly", label: "Weekly", price: 79, days: 7, tag: "Fiesta / event", openLimit: 15 },
-      monthly: { id: "monthly", name: "Pond Partner Pro", label: "Monthly", price: 199, days: 30, tag: "Best value", openLimit: null },
-      yearly: { id: "yearly", name: "Pond Partner Annual", label: "Yearly", price: 1799, days: 365, tag: "Save 25%", openLimit: null },
+      weekly: {
+        id: "weekly",
+        name: "Boost Weekly",
+        label: "Weekly",
+        price: 79,
+        days: 7,
+        tag: "Fiesta / bazaar rush",
+        openLimit: 15,
+        badge: "⭐ Boosted",
+        perks: [
+          "📋 Post up to 15 open gigs during fiesta or bazaar week",
+          "⭐ Auto-Featured ⭐ pin on Find Gigs & Pond Map",
+          "⚡ ₱0 per-completed-gig ₱20 fee waiver all week",
+          "💬 Faster applicant shortlist compare view",
+        ],
+      },
+      monthly: {
+        id: "monthly",
+        name: "Pond Partner Pro",
+        label: "Monthly",
+        price: 199,
+        days: 30,
+        tag: "Best value",
+        openLimit: null,
+        badge: "💎 Partner Pro",
+        perks: [
+          "∞ Unlimited open gigs all month with ₱0 per-gig fees",
+          "💎 Gold Partner Pro booth badge & top-of-feed Featured pins",
+          "🔁 1-Tap Re-Hire Invites for your past 5-star Giglers",
+          "📊 Full Applicant Trust Compare Matrix + instant SMS/email alerts",
+        ],
+      },
+      yearly: {
+        id: "yearly",
+        name: "Pond Partner Annual",
+        label: "Yearly",
+        price: 1799,
+        days: 365,
+        tag: "Save 25% · Multi-Branch",
+        openLimit: null,
+        badge: "🏆 Gold Partner",
+        perks: [
+          "∞ Unlimited gigs + multi-slot hiring across all 11 towns",
+          "🏆 Gold Partner Banner showcase + VIP Verified Employer seal",
+          "📑 Full year CSV Payroll, Attendance & Compliance Audit logs",
+          "🛡️ Priority LGU/School Coordination & dedicated account concierge",
+        ],
+      },
     },
   },
 };
@@ -1499,3 +1592,84 @@ export function buildSouthCotabatoPayInsights(gigs = [], completedApps = [], opt
     topTowns,
   };
 }
+
+export const PRIVATE_VENUE_TAG = "[PRIVATE_VENUE]";
+
+export function parseVenuePrivacy(rawLoc) {
+  const txt = String(rawLoc || "").trim();
+  if (txt.startsWith(PRIVATE_VENUE_TAG)) {
+    return {
+      isPrivate: true,
+      address: txt.slice(PRIVATE_VENUE_TAG.length).trim(),
+    };
+  }
+  return {
+    isPrivate: false,
+    address: txt,
+  };
+}
+
+export function buildLocationStorageValue(address, isPrivate = false) {
+  const clean = String(address || "").replace(/^\[PRIVATE_VENUE\]\s*/i, "").trim();
+  if (!isPrivate) return clean;
+  return clean ? `${PRIVATE_VENUE_TAG} ${clean}` : PRIVATE_VENUE_TAG;
+}
+
+export function formatPublicLocation(gig, unlocked = false) {
+  if (!gig) return "";
+  if (gig.mode === "online") return "Online · Remote (18+ Only)";
+  const parsed = parseVenuePrivacy(gig.loc ?? gig.location_address ?? "");
+  if (parsed.isPrivate && !unlocked) {
+    return `🔒 Private address in ${gig.m || gig.municipality || "South Cotabato"} (shared in chat after acceptance)`;
+  }
+  return parsed.address || `${gig.m || gig.municipality || "South Cotabato"} town area`;
+}
+
+export const DEFAULT_CLASS_SCHEDULE = {
+  enabled: false,
+  days: [1, 2, 3, 4, 5],
+  start: "07:30",
+  end: "15:30",
+  schoolName: "",
+  gradeLevel: "Grade 11 / 12 SHS",
+};
+
+export function checkClassScheduleConflict(gig, schedule = DEFAULT_CLASS_SCHEDULE) {
+  if (!gig || !schedule || !schedule.enabled) {
+    return { conflict: false, reason: "" };
+  }
+  const ds = String(gig.d || gig.work_date || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return { conflict: false, reason: "" };
+  const dow = new Date(`${ds}T00:00:00`).getDay();
+  const classDays = Array.isArray(schedule.days) ? schedule.days.map(Number) : [1, 2, 3, 4, 5];
+  if (!classDays.includes(dow)) {
+    return { conflict: false, reason: "Outside declared school days (weekend / free day)." };
+  }
+  const gStart = parseTimeToken(gig.stt || gig.start_time || "");
+  const gEnd = parseTimeToken(gig.ett || gig.end_time || "");
+  const cStart = parseTimeToken(schedule.start || "07:30");
+  const cEnd = parseTimeToken(schedule.end || "15:30");
+  if (gStart == null || gEnd == null || cStart == null || cEnd == null) {
+    return { conflict: false, reason: "" };
+  }
+  const overlaps = gStart < cEnd && gEnd > cStart;
+  if (!overlaps) {
+    return { conflict: false, reason: "Fits cleanly before/after your declared class hours." };
+  }
+  return {
+    conflict: true,
+    reason: `Overlaps your declared class schedule (${formatClockLabel(schedule.start)}–${formatClockLabel(schedule.end)}). Students work strictly before/after class or on vacant days.`,
+  };
+}
+
+export const TRIAL_PRESETS = [
+  { id: "stu-free", role: "student", cycle: "free", label: "Hopper (Free)", priceLabel: "₱0", icon: "🐸", note: "Free forever core · 5 applies/day · full safety & payouts" },
+  { id: "stu-weekly", role: "student", cycle: "weekly", label: "Sprout Pass", priceLabel: "₱19/wk", icon: "🌱", note: "12 applies/day · pay insights · 1.25x XP" },
+  { id: "stu-monthly", role: "student", cycle: "monthly", label: "Pond VIP", priceLabel: "₱49/mo", icon: "👑", note: "Unlimited applies · VIP highlight · 1.5x XP" },
+  { id: "stu-yearly", role: "student", cycle: "yearly", label: "Pond VIP Annual", priceLabel: "₱399/yr", icon: "💎", note: "Scholar Passport seal · Top Compare · 2x XP" },
+  { id: "emp-free", role: "employer", cycle: "free", label: "Starter Booth (Free)", priceLabel: "₱0", icon: "🏪", note: "Free core · up to 5 open gigs · ₱20/completed gig" },
+  { id: "emp-weekly", role: "employer", cycle: "weekly", label: "Boost Weekly", priceLabel: "₱79/wk", icon: "⭐", note: "15 open gigs · ₱0/gig fee waiver · Auto-Featured" },
+  { id: "emp-monthly", role: "employer", cycle: "monthly", label: "Pond Partner Pro", priceLabel: "₱199/mo", icon: "💎", note: "Unlimited gigs · ₱0 fees · 1-Tap Re-Hire & Gold badge" },
+  { id: "emp-yearly", role: "employer", cycle: "yearly", label: "Pond Partner Annual", priceLabel: "₱1,799/yr", icon: "🏆", note: "Multi-town Partner Banner · full audit CSV exports" },
+];
+
