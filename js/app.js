@@ -54,12 +54,12 @@ import {
   computeSubscriptionRevenue,
   buildGatewayPaymentSummary,
   buildSouthCotabatoPayInsights,
-} from "./logic.js?v=23";
-import { LANGUAGES, getTX } from "./i18n.js?v=23";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=23";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=23";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=23";
-import { mountPondGame, destroyPondGame } from "./game.js?v=23";
+} from "./logic.js?v=24";
+import { LANGUAGES, getTX } from "./i18n.js?v=24";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=24";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=24";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=24";
+import { mountPondGame, destroyPondGame } from "./game.js?v=24";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -413,16 +413,45 @@ const tdy = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+const CLEAN_PATH_ROUTES = new Set([
+  "gigs", "map", "about", "plans", "login", "signup", "reset",
+  "inbox", "notifications", "student", "employer", "admin",
+  "faq", "safety", "parents", "hire", "contact", "play", "learn",
+]);
+
+const ROUTE_SEO = {
+  home: ["Giglet – Small Gigs. Big Opportunities.", "Find safe, verified one-day student gigs across South Cotabato with Giglet. Keep 100% of ₱65+/hr pay, build your Resume Passport, and cash out easily."],
+  gigs: ["Find Student Gigs in South Cotabato – Giglet", "Browse verified one-day student jobs across Koronadal, Polomolok, Tupi, Surallah, and nearby South Cotabato towns."],
+  map: ["South Cotabato Gig Map – Giglet", "Explore open student gigs across South Cotabato on an interactive town map."],
+  hire: ["For Employers – Hire Student Help | Giglet", "Post verified one-day gigs in South Cotabato, review student Giglers, verify 4-digit check-ins, and pay directly."],
+  learn: ["Learning Corner & Pond Hop – Giglet", "Earn Giglet Passport XP and micro-certificates with 3-minute student job readiness lessons and Pond Hop."],
+  plans: ["Plans & Pricing (Free Forever Core) – Giglet", "Keep core Giglet features free forever with 100% wages kept, or choose optional Weekly, Monthly, and Yearly Plus passes."],
+  safety: ["Safety Center & Minor Protection – Giglet", "Learn how Giglet protects students 15+ under RA 9231, RA 11930, and RA 10173 with verified employers and 4-digit check-ins."],
+  parents: ["For Parents & Guardians – Giglet", "How Giglet verifies 15–17 minor guardian consent, restricts shifts to safe daytime hours, and keeps parents informed."],
+  about: ["About Giglet – Mission, Ethics & Model", "Discover how Giglet connects South Cotabato students with verified local businesses safely and sustainably."],
+};
+
 const route = () => {
   const h = location.hash.slice(1);
-  if (!h || h.startsWith("access_token=") || h.startsWith("error=") || h.startsWith("type=")) return "home";
-  return h.split("?")[0];
+  if (h && !h.startsWith("access_token=") && !h.startsWith("error=") && !h.startsWith("type=")) {
+    return h.split("?")[0];
+  }
+  const seg = location.pathname.replace(/^\/+|\/+$/g, "").split("/")[0].toLowerCase();
+  if (CLEAN_PATH_ROUTES.has(seg)) return seg;
+  return "home";
 };
 const go = (r) => {
-  if (location.hash.slice(1) === r) {
+  const clean = String(r || "home").replace(/^#/, "");
+  if (location.pathname !== "/" && location.pathname !== "/index.html") {
+    try { history.replaceState(null, "", `/#${clean}`); } catch {}
+    render();
+    scrollTopSmooth();
+    return;
+  }
+  if (location.hash.slice(1) === clean) {
     render();
   } else {
-    location.hash = r;
+    location.hash = clean;
   }
 };
 
@@ -1791,9 +1820,17 @@ const views = {
       </div>
       <h2 style="margin-top:22px">How Giglet earns &amp; Labor compliance</h2>
       <div class="card">
-        <p>Giglet uses a <b>hybrid freemium model</b>: core accounts, applying, posting, chat, map, and 100% wage Cash Out stay <b>completely free</b> for every student and employer.</p>
-        <p>Pay-as-you-go employers pay a flat <b>₱${FEE} service fee per completed gig</b> (₱0 to post, ₱0 cut from Giglers). Employers or students can also pick an <b>optional Weekly, Monthly, or Yearly Giglet Plus pass</b> for upgraded perks.</p>
+        <p>Giglet uses an <b>Ethical Freemium Model</b>: core accounts, applying, posting, chat, map, safety check-ins, and 100% wage Cash Out stay <b>completely free</b> for every student and employer.</p>
+        <p>Pay-as-you-go employers pay a flat <b>₱${FEE} service fee per completed gig</b> (₱0 to post, ₱0 cut from Giglers). Employers or students can also pick an <b>optional Weekly, Monthly, or Yearly Giglet Plus pass</b> for convenience upgrades.</p>
         <p>Minimum pay is set at <b>₱${MIN_RATE}/hr</b> to respect Region XII (SOCCSKSARGEN) daily minimum wage standards.</p>
+      </div>
+      <h2 style="margin-top:22px">💚 Why Subscriptions Are Optional (Ethical Freemium — Never Paywalled)</h2>
+      <div class="card">
+        <ul>
+          <li><b>₱0 Commission from Students:</b> Giglet never takes a cut from student wages. Students keep 100% of every peso earned.</li>
+          <li><b>Free Core Forever:</b> Students get 5 free applications/day (~150/month) and Employers get 5 active gigs at a time — plenty for normal use while preventing spam floods.</li>
+          <li><b>Power-User Convenience Only:</b> Optional Plus passes (starting at ₱19/wk) serve busy businesses and high-frequency applicants who want unlimited volume, Auto-Featured pins, and ₱0 per-gig fee waivers — which helps fund hosting and AI safety monitoring so free accounts stay free.</li>
+        </ul>
       </div>
       <h2 style="margin-top:22px">Optional Giglet Plus Plans (Weekly · Monthly · Yearly)</h2>
       <div class="card">
@@ -9256,10 +9293,23 @@ function afterRender(r) {
   runViewAnimations(r);
 }
 
+function syncSeoMeta(r) {
+  const [title, desc] = ROUTE_SEO[r] || ROUTE_SEO.home;
+  document.title = title;
+  const dm = document.querySelector('meta[name="description"]');
+  if (dm) dm.setAttribute("content", desc);
+  const can = document.querySelector('link[rel="canonical"]');
+  if (can) {
+    const p = ROUTE_SEO[r] && r !== "home" ? `https://giglet.site/${r}` : "https://giglet.site/";
+    can.setAttribute("href", p);
+  }
+}
+
 function render() {
   try {
     chrome();
     const r = route();
+    syncSeoMeta(r);
     if (r.startsWith("passport-")) {
       passPub(r.slice(9));
       return;
@@ -9555,6 +9605,9 @@ async function boot() {
 
   // Surface any OAuth error returned in URL query/hash and clean OAuth tokens once parsed
   const urlParams = new URLSearchParams(location.search);
+  if (urlParams.get("q") && !F.q) {
+    F.q = String(urlParams.get("q") || "").slice(0, 80);
+  }
   const hashParams = new URLSearchParams(location.hash.startsWith("#") ? location.hash.slice(1) : "");
   const oauthErr = urlParams.get("error_description") || hashParams.get("error_description");
   if (oauthErr) {
@@ -9703,7 +9756,7 @@ async function boot() {
     }, 0);
   });
 
-  addEventListener("hashchange", async () => {
+  const onRouteChange = async () => {
     const alreadyReady = S.ready;
     render();
     scrollTopSmooth();
@@ -9712,7 +9765,9 @@ async function boot() {
       const onGame = route() === "play" || (route() === "learn" && LEARN_TAB === "game");
       if (!$("#mod") && !dirty() && !(alreadyReady && onGame) && !wasGamePlaying()) render();
     }
-  });
+  };
+  addEventListener("hashchange", onRouteChange);
+  addEventListener("popstate", onRouteChange);
 }
 
 boot();

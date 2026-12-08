@@ -22,6 +22,9 @@
       "js/*.test.js",
       "logic.test.js"
     ],
+    "rewrites": [
+      { "source": "**", "destination": "/index.html" }
+    ],
     "headers": [
       {
         "source": "**",
