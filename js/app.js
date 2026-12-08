@@ -54,12 +54,12 @@ import {
   computeSubscriptionRevenue,
   buildGatewayPaymentSummary,
   buildSouthCotabatoPayInsights,
-} from "./logic.js?v=25";
-import { LANGUAGES, getTX } from "./i18n.js?v=25";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=25";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=25";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=25";
-import { mountPondGame, destroyPondGame } from "./game.js?v=25";
+} from "./logic.js?v=26";
+import { LANGUAGES, getTX } from "./i18n.js?v=26";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=26";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=26";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=26";
+import { mountPondGame, destroyPondGame } from "./game.js?v=26";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -1243,7 +1243,7 @@ function chrome() {
   const myPlus = u ? getUserPlus(S.p) : { active: false };
   document.body.classList.toggle("vip-mode", !!myPlus.active);
   const plusNavChip = myPlus.active
-    ? `<button type="button" class="plus-badge dk" onclick="openPlusModal('${userRole === "employer" ? "employer" : "student"}','${esc(myPlus.cycle)}')" title="Active Giglet Plus Plan">💎 ${esc(getTierDisplayName(userRole === "employer" ? "employer" : "student", myPlus))}</button>`
+    ? `<button type="button" class="plus-badge dk" onclick="openPlusModal('${userRole === "employer" ? "employer" : "student"}','${escJsAttr(myPlus.cycle)}')" title="Active Giglet Plus Plan">💎 ${esc(getTierDisplayName(userRole === "employer" ? "employer" : "student", myPlus))}</button>`
     : "";
   $("#nav").innerHTML = `
     <div class="logo" role="link" tabindex="0" aria-label="Giglet home" onclick="go('home')" onkeydown="if(event.key==='Enter')go('home')">
@@ -1662,7 +1662,7 @@ const views = {
           ${towns
             .map(
               ([m, n]) =>
-                `<button class="card cat interactive-card anim-card" onclick="F={m:'${m.replace("'", "\\'")}'};go('gigs')"><span class="ibox ${ICOL[m.length % 4]}">${ic("pin")}</span><span class="cat-title" style="font-size:1.05rem">${m}</span><span class="cat-cnt">${n} ${esc(tx.home.gigSuffix)}</span></button>`
+                `<button class="card cat interactive-card anim-card" onclick="F={m:'${escJsAttr(m)}'};go('gigs')"><span class="ibox ${ICOL[m.length % 4]}">${ic("pin")}</span><span class="cat-title" style="font-size:1.05rem">${esc(m)}</span><span class="cat-cnt">${n} ${esc(tx.home.gigSuffix)}</span></button>`
             )
             .join("")}
         </div>
@@ -1920,7 +1920,7 @@ const views = {
       ${isMyRoleActive ? `<div class="plus-card" style="margin-bottom:16px">
         <div class="plus-head">
           <div><span class="plus-badge">👑 Active: ${esc(getTierDisplayName(rk, myP))}</span><h3 style="margin:6px 0 2px">Active until ${fmt(myP.expiresAt?.slice(0, 10) || tdy())} (${myP.daysLeft} days left)</h3><p class="note" style="margin:0">Gold VIP theme and priority subscriber perks are active on your account.</p></div>
-          <button type="button" class="btn sm alt" onclick="openPlusModal('${rk}','${esc(myP.cycle)}')">Manage / Renew</button>
+          <button type="button" class="btn sm alt" onclick="openPlusModal('${rk}','${escJsAttr(myP.cycle)}')">Manage / Renew</button>
         </div>
       </div>` : ""}
 
@@ -3019,7 +3019,7 @@ const views = {
                       <br><span class="note">Submitted ₱${s.amount || collectAmt} for ${s.gigsCount || liveDue} gig(s)${s.note ? " · " + esc(s.note) : ""}${s.createdAt ? " · " + new Date(s.createdAt).toLocaleString("en-PH") : ""}</span>
                     </span>
                     <span style="display:flex;gap:6px;flex-wrap:wrap">
-                      ${targetEmpId && liveDue > 0 ? `<button type="button" class="btn sm sun" onclick="confirmFeeSettlement(${s.id},'${esc(targetEmpId)}',${liveDue})">✔ Confirm &amp; Collect ₱${liveDue * FEE}</button>` : `<button type="button" class="btn sm sun" onclick="act(sb.from('feedback').update({status:'Done'}).eq('id',${s.id}),'Settlement verified.')">✔ Mark Verified</button>`}
+                      ${targetEmpId && liveDue > 0 ? `<button type="button" class="btn sm sun" onclick="confirmFeeSettlement(${s.id},'${escJsAttr(targetEmpId)}',${liveDue})">✔ Confirm &amp; Collect ₱${liveDue * FEE}</button>` : `<button type="button" class="btn sm sun" onclick="act(sb.from('feedback').update({status:'Done'}).eq('id',${s.id}),'Settlement verified.')">✔ Mark Verified</button>`}
                       <button type="button" class="btn sm alt" onclick="act(sb.from('feedback').update({status:'Done'}).eq('id',${s.id}),'Claim dismissed.')">Dismiss</button>
                     </span>
                   </div>`;
@@ -3467,7 +3467,7 @@ function verifyModal(em, again) {
   modal(`<h2>📧 ${again ? "Please verify your email" : "Check your email"}</h2>
     <p>${again ? "Your email isn't verified yet. " : ""}We sent a confirmation link to <b>${esc(em)}</b>. Click the link to verify your account, then log in.</p>
     <p class="note">Tip: Check your Spam or Promotions folder if you don't see it within a minute.</p>
-    <p><button class="btn sun" onclick="resend('${esc(em)}')">Resend email</button> <button class="btn alt" onclick="closeM();go('login')">OK</button></p>`);
+    <p><button class="btn sun" onclick="resend('${escJsAttr(em)}')">Resend email</button> <button class="btn alt" onclick="closeM();go('login')">OK</button></p>`);
 }
 
 async function resend(em) {
@@ -3531,7 +3531,7 @@ function oauthHelpModal(provider = "google") {
       <button type="button" class="btn sm alt" style="margin-top:4px" onclick="copyTxt('${escJsAttr(redirectList.join("\n"))}','Redirect URLs copied!')">📋 Copy All Redirect URLs</button></p>
     </div>
     <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
-      <button type="button" class="btn sun" onclick="retestOAuth('${esc(provider)}')">Check Connection & Sign In</button>
+      <button type="button" class="btn sun" onclick="retestOAuth('${escJsAttr(provider)}')">Check Connection & Sign In</button>
       <button type="button" class="btn alt" onclick="closeM()">Use Email Instead</button>
     </p>`);
 }
@@ -4414,7 +4414,7 @@ function empOv() {
     pastStudents.length
       ? `<div class="card" style="margin-top:16px"><h3>🔁 Re-hire past Giglers</h3><p class="note">Invite reliable Giglers who already completed shifts for your business:</p>${pastStudents
           .slice(0, 5)
-          .map((s) => `<div class="row"><span><b>${esc(s.full_name)}</b>${s.is_plus ? ' <span class="plus-badge">👑 VIP</span>' : ""} · ${s.done || 1} completed${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}/5` : ""}</span><span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm sun" onclick="invitePastStudent('${s.id}','${esc(s.full_name || "Gigler")}')">🔁 Invite</button><button class="btn sm alt" onclick="viewS('${s.id}')">View profile</button></span></div>`)
+          .map((s) => `<div class="row"><span><b>${esc(s.full_name)}</b>${s.is_plus ? ' <span class="plus-badge">👑 VIP</span>' : ""} · ${s.done || 1} completed${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}/5` : ""}</span><span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm sun" onclick="invitePastStudent('${escJsAttr(s.id)}','${escJsAttr(s.full_name || "Gigler")}')">🔁 Invite</button><button class="btn sm alt" onclick="viewS('${escJsAttr(s.id)}')">View profile</button></span></div>`)
           .join("")}</div>`
       : ""
   }`;
@@ -4609,7 +4609,7 @@ function renderConvs() {
         : l.deleted_for_all || l.body === "__UNSENT__"
           ? "🚫 Message unsent"
           : (l.sender_id === S.user?.id ? "You: " : "") + esc(l.body);
-      return `<button class="conv ${c.k === SEL ? "on" : ""}" onclick="openThread('${c.k}')">
+      return `<button class="conv ${c.k === SEL ? "on" : ""}" onclick="openThread('${escJsAttr(c.k)}')">
         <span class="av">${esc((cvName(c.k)[0] || "?").toUpperCase())}</span>
         <span class="tx">
           <b>${esc(cvName(c.k))}</b>
@@ -4694,7 +4694,7 @@ function renderThread() {
       .filter(([, users]) => Array.isArray(users) && users.length > 0)
       .map(([em, users]) => {
         const mine = S.user && users.map(String).includes(String(S.user.id));
-        return `<button type="button" class="msg-react-pill ${mine ? "mine" : ""}" onclick="reactMsg(${x.id},'${esc(em)}')" title="Toggle reaction">${esc(em)} <span>${users.length}</span></button>`;
+        return `<button type="button" class="msg-react-pill ${mine ? "mine" : ""}" onclick="reactMsg(${x.id},'${escJsAttr(em)}')" title="Toggle reaction">${esc(em)} <span>${users.length}</span></button>`;
       })
       .join("");
     const bubBody = isUnsent
@@ -5893,7 +5893,7 @@ const LAW_DOCS = {
 function lawLink(code, label = "") {
   const doc = LAW_DOCS[String(code)] || LAW_DOCS["10173"];
   const text = label || `RA ${code}`;
-  return `<a href="#law-${esc(code)}" class="law-link" title="${esc(doc.title)}" onclick="event.preventDefault();event.stopPropagation();openLawInfo('${esc(code)}');return false">${esc(text)}</a>`;
+  return `<a href="#law-${esc(code)}" class="law-link" title="${esc(doc.title)}" onclick="event.preventDefault();event.stopPropagation();openLawInfo('${escJsAttr(code)}');return false">${esc(text)}</a>`;
 }
 
 function openLawInfo(code = "10173") {
@@ -6871,7 +6871,7 @@ async function savePay(id) {
 
 const confPay = (id) => act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payout confirmed! Counter updated 💚");
 const payChip = (a) =>
-  `<span class="st ${pst(a) === "confirmed" ? "Completed" : ""}">${pst(a) === "unpaid" ? "Unpaid" : pst(a) === "paid" ? "Paid · tap confirm" : "Pay confirmed"}</span>${a.pay_proof_path && role() === "student" ? ` <button class="btn sm alt" onclick="viewC('${esc(a.pay_proof_path)}')">🧾 Proof</button>` : ""}`;
+  `<span class="st ${pst(a) === "confirmed" ? "Completed" : ""}">${pst(a) === "unpaid" ? "Unpaid" : pst(a) === "paid" ? "Paid · tap confirm" : "Pay confirmed"}</span>${a.pay_proof_path && role() === "student" ? ` <button class="btn sm alt" onclick="viewC('${escJsAttr(a.pay_proof_path)}')">🧾 Proof</button>` : ""}`;
 
 async function fillPD(id, ok) {
   if (!ok) return;
@@ -7297,7 +7297,7 @@ function studentIdVerifyCard() {
       <span class="chip ${idVerified ? "v" : hasDoc ? "sun" : ""}">${idVerified ? "✔ ID & Age Verified" : hasDoc ? "⏳ Pending Admin Check" : "Optional / Recommended"}</span>
     </div>
     <p class="note" style="margin:6px 0 10px">Upload a photo or PDF of your <b>School ID, PhilSys National ID, or PSA Birth Certificate</b> to prove you are truly 15+ and earn your ✔ ID Verified badge. Stored privately for <b>Admin moderators only</b> under ${lawLink("10173", "RA 10173 (Data Privacy Act)")} — employers never see your ID file.</p>
-    ${hasDoc ? `<p style="margin:0 0 10px"><button type="button" class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">👁️ View My Submitted ID</button></p>` : ""}
+    ${hasDoc ? `<p style="margin:0 0 10px"><button type="button" class="btn sm alt" onclick="viewC('${escJsAttr(p.verification_path)}')">👁️ View My Submitted ID</button></p>` : ""}
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       <input type="file" class="stu-id-file" accept="image/*,.pdf" aria-label="Upload School ID or Proof of Age">
       <button type="button" class="btn sm sun" onclick="upStuId()">${hasDoc ? "Replace ID Doc" : "📤 Submit ID for Age Check"}</button>
@@ -8416,11 +8416,11 @@ function openAvatarStudio(ctx = "profile") {
     <div class="ava-footer">
       <label class="ava-sec-btn" style="margin:0;cursor:pointer">
         📷 Upload Real Photo Instead
-        <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'${esc(ctx)}')">
+        <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'${escJsAttr(ctx)}')">
       </label>
       <div class="ava-footer-actions">
         <button type="button" class="ava-sec-btn" onclick="${ctx === "profile" ? "profile()" : ctx === "resume" ? "printPassport()" : "closeM()"}">Cancel</button>
-        <button type="button" class="btn sun" onclick="applyCustomAvatar('${esc(ctx)}')">🐸 Save Frog Avatar</button>
+        <button type="button" class="btn sun" onclick="applyCustomAvatar('${escJsAttr(ctx)}')">🐸 Save Frog Avatar</button>
       </div>
     </div>
   `);
@@ -8511,12 +8511,12 @@ function photoUploadWidget(ctx = "profile") {
       <b style="display:block;font-size:0.92rem">${ava ? "Student Avatar / Resume Photo" : "Choose a Custom Frog Avatar or Real Photo"}</b>
       <span class="note" style="display:block;margin-bottom:8px">Optional under ${lawLink("10173", "RA 10173")}: customize a cute Knowunity-style frog avatar (100% private) or upload a real photo for your Resume PDF.</span>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <button type="button" class="btn sm sun" onclick="openAvatarStudio('${esc(ctx)}')">🎨 Customize Frog Avatar</button>
+        <button type="button" class="btn sm sun" onclick="openAvatarStudio('${escJsAttr(ctx)}')">🎨 Customize Frog Avatar</button>
         <label class="btn sm alt" style="margin:0;cursor:pointer">
           ${ava ? "📷 Change Real Photo" : "📷 Upload Real Photo"}
-          <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'${esc(ctx)}')">
+          <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="uploadProfilePhoto(this,'${escJsAttr(ctx)}')">
         </label>
-        ${ava ? `<button type="button" class="btn sm bad" onclick="removeProfilePhoto('${esc(ctx)}')">🗑️ Remove</button>` : ""}
+        ${ava ? `<button type="button" class="btn sm bad" onclick="removeProfilePhoto('${escJsAttr(ctx)}')">🗑️ Remove</button>` : ""}
       </div>
     </div>
   </div>`;
@@ -9038,9 +9038,9 @@ function admQueue() {
   return `<div class="card" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">${gigi(tot ? "wow" : "happy", "shield", 74)}<div style="flex:1;min-width:200px"><h3>Review queue</h3><p class="note">${tot ? `${tot} item(s) need review.` : "🎉 All clear! Nothing needs moderation right now."}</p></div><span class="chip ${AUTOV ? "v" : ""}">Auto-verify employers: ${AUTOV ? "On" : "Off"}</span> <button class="btn sm alt" onclick="rpc('admin_set_config',{k:'auto_verify',v:'${AUTOV ? "off" : "on"}'});AUTOV=!AUTOV">Turn ${AUTOV ? "off" : "on"}</button></div><div style="margin-top:16px"></div>
     ${sec("🛡️ AI Minor Safety Alerts", sa.length, sa.map((a) => `<div class="row"><div><span class="chip sun">${esc((a.severity || a.risk_level || "alert").toUpperCase())}</span> <b>${esc(a.kind || a.category || "safety_alert")}</b><br><span class="note">${esc(a.detail || a.reason || a.excerpt || "")}</span></div><span><button class="btn sm" onclick="rpc('admin_resolve_safety_alert',{p_id:${a.id},p_status:'Resolved'})">Resolve</button> <button class="btn sm alt" onclick="TB.a='mprot';render()">Open Minors Hub</button></span></div>`).join(""))}
     ${sec("🚩 Flagged gigs", fg.length, fg.map((g) => `<div class="row"><div><b>${esc(g.t)}</b> · ${esc(en(g))}<br><span class="note">Why: ${esc(g.rn || "flagged")}</span></div><div><button class="btn sm" onclick="gset(${g.id},'approved',null)">Approve</button> <button class="btn sm bad" onclick="admReject(${g.id})">Reject</button> <button class="btn sm alt" onclick="aiReview(${g.id})">🤖 AI opinion</button></div></div>`).join(""))}
-    ${sec("🪪 Students awaiting Age / School ID verification", ps.length, ps.map((p) => `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · Age ${ageOf(p.birthdate) ?? "—"} · ${esc(p.school || p.municipality || "")}</span><span><button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View ID Doc</button> <button class="btn sm sun" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">✔ Verify Age/ID</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend Fake</button></span></div>`).join(""))}
-    ${sec("🏢 Employers awaiting verification", pe.length, pe.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span><button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> <button class="btn sm sun" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Approve</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend</button></span></div>`).join(""))}
-    ${sec("🏢 Employers to spot-check (no doc / auto-verified)", au.length, au.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View doc</button> ` : '<span class="chip sun">No doc uploaded</span> '}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Keep</button> <button class="btn sm bad" onclick="rpc('admin_verify',{u:'${p.id}',v:false})">Revoke</button></span></div>`).join(""))}
+    ${sec("🪪 Students awaiting Age / School ID verification", ps.length, ps.map((p) => `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · Age ${ageOf(p.birthdate) ?? "—"} · ${esc(p.school || p.municipality || "")}</span><span><button class="btn sm alt" onclick="viewC('${escJsAttr(p.verification_path)}')">View ID Doc</button> <button class="btn sm sun" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">✔ Verify Age/ID</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend Fake</button></span></div>`).join(""))}
+    ${sec("🏢 Employers awaiting verification", pe.length, pe.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span><button class="btn sm alt" onclick="viewC('${escJsAttr(p.verification_path)}')">View doc</button> <button class="btn sm sun" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Approve</button> <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:true})">Suspend</button></span></div>`).join(""))}
+    ${sec("🏢 Employers to spot-check (no doc / auto-verified)", au.length, au.map((p) => `<div class="row"><span><b>${esc(p.business_name || p.full_name)}</b> · ${esc(p.municipality || "")}</span><span>${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${escJsAttr(p.verification_path)}')">View doc</button> ` : '<span class="chip sun">No doc uploaded</span> '}<button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:true})">Keep</button> <button class="btn sm bad" onclick="rpc('admin_verify',{u:'${p.id}',v:false})">Revoke</button></span></div>`).join(""))}
     ${sec("🚨 Minor consents missing docs", am.length, am.map((p) => `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · age ${ageOf(p.birthdate)}<br><span class="note">Marked verified without complete 3 guardian documents</span></span><span><button class="btn sm bad" onclick="admRevoke('${p.id}')">Revoke consent</button></span></div>`).join(""))}
     ${sec("👪 Parental consents", cs.length, cs.map((c) => { const p = S.profs.find((x) => x.id === c.student_id) || {}; const okDocs = hasAllConsentDocs(c); return `<div class="row"><span><b>${esc(p.full_name || "Gigler")}</b> · guardian ${esc(c.guardian_name || "—")}<br><span class="note">${c.id_path ? "✔ ID" : "✖ ID"} · ${c.photo_path ? "✔ Picture" : "✖ Picture"} · ${c.signature_path ? "✔ Signature" : "✖ Signature"}</span></span><span><button class="btn sm alt" onclick="viewDocs(${c.id})">View docs</button> ${okDocs ? `<button class="btn sm sun" onclick="rpc('admin_consent_ok',{i:${c.id}})">Approve</button> ` : '<span class="chip sun">Incomplete docs</span> '}<button class="btn sm bad" onclick="admRevoke('${c.student_id}')">Revoke</button></span></div>`; }).join(""))}
     ${sec("📣 Open reports", rp.length, rp.map((r) => `<div class="row"><span>🚩 <b>${esc(gg(r.gig_id)?.t || "Removed gig")}</b>: ${esc(r.reason)}</span><span><button class="btn sm" onclick="act(sb.from('reports').update({status:'Resolved'}).eq('id',${r.id}))">Resolve</button></span></div>`).join(""))}
@@ -9434,7 +9434,7 @@ function admEmployersList() {
             ${rk.feeLocked ? `<span class="chip warn">⛔ ₱${rk.pendingFees} Overdue Lock</span>` : rk.pendingFees ? `<span class="chip">₱${rk.pendingFees} Due</span>` : ""}
           </span>
           <span style="display:flex;gap:6px;flex-wrap:wrap">
-            ${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View document</button>` : ""}
+            ${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${escJsAttr(p.verification_path)}')">View document</button>` : ""}
             <button class="btn sm" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify" : "Verify"}</button>
             <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button>
           </span>
@@ -9549,7 +9549,7 @@ function admStudentsList() {
             ${p.suspended ? '<span class="chip warn">Suspended</span>' : ""}
           </span>
           <span style="display:flex;gap:6px;flex-wrap:wrap">
-            ${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${esc(p.verification_path)}')">View ID</button> <button class="btn sm ${p.verified ? "alt" : "sun"}" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify ID" : "Verify ID"}</button>` : ""}
+            ${p.verification_path ? `<button class="btn sm alt" onclick="viewC('${escJsAttr(p.verification_path)}')">View ID</button> <button class="btn sm ${p.verified ? "alt" : "sun"}" onclick="rpc('admin_verify',{u:'${p.id}',v:${!p.verified}})">${p.verified ? "Unverify ID" : "Verify ID"}</button>` : ""}
             ${docMismatch ? `<button class="btn sm alt" onclick="admRevoke('${p.id}')">Revoke consent</button>` : ""}
             <button class="btn sm bad" onclick="rpc('admin_suspend',{u:'${p.id}',s:${!p.suspended}})">${p.suspended ? "Restore" : "Suspend"}</button>
           </span>
@@ -9654,7 +9654,7 @@ async function boot() {
   }
 
   const hashQuery = location.hash.includes("?") ? location.hash.slice(location.hash.indexOf("?") + 1) : "";
-  const hq = new URLSearchParams(hashQuery);
+  const hq = new URLSearchParams(hashQuery || location.search.slice(1));
   const paidReturnId = Number(hq.get("paid") || 0);
   const plusPaidFlag = hq.get("plus_paid") === "1";
   const plusRoleReturn = hq.get("role") === "employer" ? "employer" : "student";
@@ -9672,7 +9672,9 @@ async function boot() {
   S.user = sessionData?.session?.user || null;
 
   if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=") || paidReturnId || plusPaidFlag || feePaidFlag) {
-    try { history.replaceState(null, "", `${location.pathname}${route() === "home" ? "" : "#" + route()}`); } catch {}
+    const cleanR = route();
+    const cleanTarget = cleanR === "home" ? "/" : CLEAN_PATH_ROUTES.has(cleanR) ? `/${cleanR}` : `/#${cleanR}`;
+    try { history.replaceState(null, "", cleanTarget); } catch {}
   }
 
   const wasGamePlaying = () => {
@@ -9682,7 +9684,7 @@ async function boot() {
 
   await load();
   if (S.user && role() === "admin" && ["student", "employer", "login", "signup"].includes(route())) {
-    history.replaceState(null, "", "#admin");
+    history.replaceState(null, "", "/admin");
   }
   if (!wasGamePlaying()) render();
 

@@ -533,6 +533,7 @@ const PUBLIC_FILES = new Map([
   ["/favicon.svg", "favicon.svg"],
   ["/icon-192.png", "icon-192.png"],
   ["/icon-512.png", "icon-512.png"],
+  ["/og-image.png", "og-image.png"],
   ["/commercial.html", "commercial.html"],
   ["/commercial", "commercial.html"],
 ]);
