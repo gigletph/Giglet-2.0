@@ -11,6 +11,7 @@ import {
   trustScore,
   explainTrustScore,
   distanceBetweenTowns,
+  distanceToGig,
   hasScheduleConflict,
   scoreSmartMatch,
   formatRating,
@@ -21,8 +22,42 @@ import {
   normalizePayoutMethod,
   isPayoutConfigured,
   computePayoutSummary,
+  POND_REWARDS,
+  computePondRewards,
+  computePassportRank,
+  hasAllConsentDocs,
+  isMinorConsentVerified,
+  isStudentEligibleToApply,
+  classifyAccountAge,
+  checkMinorGigSafety,
+  analyzeMinorSafetyText,
+  GIG_REWARDS,
+  computeGigRewards,
+  formatCashOutRef,
+  parseFeeSettlementNote,
+  computeAdminRevenueSummary,
+  detectTrollOrFakeGig,
+  computeEmployerRiskProfile,
+  computePlatformUnitEconomics,
+  CHAT_EDIT_WINDOW_MS,
+  CHAT_REACTION_EMOJIS,
+  canModifyChatMessage,
+  toggleReactionMap,
+  maskPayoutAccount,
+  formatClockLabel,
+  formatDateChipLabel,
+  PLUS_PLANS,
+  getTierDisplayName,
+  checkPlusQuota,
+  getActivePlusState,
+  parsePlusClaimNote,
+  computeSubscriptionRevenue,
+  buildGatewayPaymentSummary,
+  buildSouthCotabatoPayInsights,
 } from "./logic.js";
 import { TX } from "./i18n.js";
+import { getSeoMetaForPath, applySeoToHtml } from "../functions/_seo.js";
+import { buildGigiSystemPrompt } from "../functions/api/gigi.js";
 
 test("parseHoursFromText parses Flyer Helper 9AM-12NN as 3 hours", () => {
   assert.equal(parseTimeToken("9AM"), 9 * 60);
@@ -83,10 +118,17 @@ test("trustScore & explainTrustScore calculate bounded 0-100 score with breakdow
   assert.equal(exp.donePts, 8);
 });
 
-test("distanceBetweenTowns calculates approximate distance in South Cotabato", () => {
+test("distanceBetweenTowns & distanceToGig compute exact coordinate and fallback town distances", () => {
   assert.equal(distanceBetweenTowns("Koronadal City", "Koronadal City"), 0);
   const km = distanceBetweenTowns("Koronadal City", "Polomolok");
   assert.ok(km > 30 && km < 48);
+
+  const exactGig = { m: "Koronadal City", lat: 6.493, lng: 124.857 };
+  const exactKm = distanceToGig("Koronadal City", exactGig);
+  assert.ok(exactKm > 0 && exactKm < 4);
+
+  const legacyGig = { m: "Polomolok" };
+  assert.equal(distanceToGig("Koronadal City", legacyGig), km);
 });
 
 test("hasScheduleConflict detects overlapping time shifts on the same date", () => {
@@ -163,6 +205,103 @@ test("payout channels include GCash, Maya (PayMaya), MariBank, Bank transfer, Ca
   assert.equal(s.byMethod.MariBank.amount, 360);
 });
 
+test("computePondRewards & computePassportRank unlock tangible perks and advance rank", () => {
+  assert.equal(POND_REWARDS.length, 4);
+
+  const starter = computePondRewards({ best: 0, coins: 0, xp: 0 });
+  assert.equal(starter.unlocked.length, 0);
+  assert.equal(starter.scamSpotterReady, false);
+  assert.equal(starter.next.id, "lily_hopper");
+
+  const mid = computePondRewards({ best: 140, coins: 40, xp: 25, hat: "cap" });
+  assert.ok(mid.unlockedIds.includes("lily_hopper"));
+  assert.ok(mid.unlockedIds.includes("scam_spotter"));
+  assert.equal(mid.scamSpotterReady, true);
+  assert.equal(mid.bonusXp, 40);
+  assert.equal(mid.equippedHat, "cap");
+
+  const top = computePassportRank(0, 1, { best: 320, coins: 150, xp: 260 });
+  assert.equal(top.rank, "Pond Legend 🌟");
+  assert.equal(top.rewards.unlocked.length, 4);
+  assert.equal(top.rewards.equippedHat, "star");
+});
+
+test("isMinorConsentVerified & isStudentEligibleToApply reject minor accounts without submitted 3-doc approval", () => {
+  const minorNoDocs = { role: "student", birthdate: "2010-05-01", consent_status: "verified" };
+  assert.equal(hasAllConsentDocs(null), false);
+  assert.equal(isMinorConsentVerified(minorNoDocs, null), false);
+  assert.equal(isStudentEligibleToApply(minorNoDocs, null), false);
+
+  const partialDocs = { status: "approved", revoked: false, id_path: "a", photo_path: "b", signature_path: "" };
+  assert.equal(isMinorConsentVerified(minorNoDocs, partialDocs), false);
+
+  const revokedDocs = { status: "approved", revoked: true, id_path: "a", photo_path: "b", signature_path: "c" };
+  assert.equal(isMinorConsentVerified(minorNoDocs, revokedDocs), false);
+
+  const unreviewedDocs = { status: "submitted", revoked: false, id_path: "a", photo_path: "b", signature_path: "c" };
+  assert.equal(isMinorConsentVerified(minorNoDocs, unreviewedDocs), false);
+
+  const approvedDocs = { status: "approved", revoked: false, id_path: "a", photo_path: "b", signature_path: "c" };
+  assert.equal(isMinorConsentVerified(minorNoDocs, approvedDocs), true);
+  assert.equal(isStudentEligibleToApply(minorNoDocs, approvedDocs), true);
+
+  const missingDob = { role: "student", birthdate: null, consent_status: "verified" };
+  assert.equal(isMinorConsentVerified(missingDob, null), false);
+
+  const adult = { role: "student", birthdate: "2002-01-01", consent_status: "verified" };
+  assert.equal(isMinorConsentVerified(adult, null), true);
+  assert.equal(isStudentEligibleToApply({ ...adult, suspended: true }, null), false);
+});
+
+test("classifyAccountAge & checkMinorGigSafety enforce strict minor vs adult boundaries", () => {
+  const minor = { role: "student", birthdate: "2010-05-01" };
+  const adult = { role: "student", birthdate: "2001-05-01" };
+  const unverified = { role: "student", birthdate: null };
+
+  assert.equal(classifyAccountAge(minor).kind, "minor");
+  assert.equal(classifyAccountAge(minor).isMinor, true);
+  assert.equal(classifyAccountAge(adult).kind, "adult");
+  assert.equal(classifyAccountAge(adult).isAdult, true);
+  assert.equal(classifyAccountAge(unverified).kind, "unverified");
+
+  const onlineGig = { mode: "online", stt: "09:00", ett: "12:00", hr: 3, t: "Data Entry" };
+  assert.equal(checkMinorGigSafety(onlineGig, minor).allowed, false);
+  assert.equal(checkMinorGigSafety(onlineGig, adult).allowed, true);
+
+  const lateGig = { mode: "physical", stt: "18:00", ett: "21:30", hr: 3.5, t: "Event Crew" };
+  assert.equal(checkMinorGigSafety(lateGig, minor).allowed, false);
+
+  const safeDayGig = { mode: "physical", stt: "09:00", ett: "13:00", hr: 4, t: "Booth Assistant" };
+  assert.equal(checkMinorGigSafety(safeDayGig, minor, 2).allowed, true);
+  assert.equal(checkMinorGigSafety(safeDayGig, minor, 5).allowed, false);
+
+  assert.equal(analyzeMinorSafetyText("Please send ₱200 registration fee on GCash first").risk, "block");
+  assert.equal(analyzeMinorSafetyText("Don't tell your mom, send a selfie tonight").risk, "block");
+  assert.equal(analyzeMinorSafetyText("Message me on Telegram 09171234567").risk, "caution");
+  assert.equal(analyzeMinorSafetyText("See you at Koronadal City Hall booth at 9 AM!").risk, "safe");
+});
+
+test("computeGigRewards tracks completed gig milestones and bonus perks", () => {
+  assert.equal(GIG_REWARDS.length, 5);
+  const zero = computeGigRewards([], 0);
+  assert.equal(zero.unlocked.length, 0);
+  assert.equal(zero.next.id, "first_hop");
+
+  const three = computeGigRewards(
+    [
+      { rating_quality: 5, rating_punctuality: 5, rating_attitude: 5 },
+      { rating_quality: 4, rating_punctuality: 4, rating_attitude: 4 },
+      { rating_quality: 5, rating_punctuality: 4, rating_attitude: 5 },
+    ],
+    2
+  );
+  assert.ok(three.unlockedIds.includes("first_hop"));
+  assert.ok(three.unlockedIds.includes("triple_hopper"));
+  assert.ok(three.unlockedIds.includes("five_star"));
+  assert.ok(three.unlockedIds.includes("scholar_earner"));
+  assert.equal(three.unlockedIds.includes("five_pro"), false);
+});
+
 test("i18n translations have full key parity across en, fil, ceb, hil", () => {
   const baseSections = Object.keys(TX.en);
   for (const lang of ["fil", "ceb", "hil"]) {
@@ -177,4 +316,340 @@ test("i18n translations have full key parity across en, fil, ceb, hil", () => {
       }
     }
   }
+});
+
+test("parseFeeSettlementNote & computeAdminRevenueSummary accurately track revenue, GMV, and settlements", () => {
+  assert.match(formatCashOutRef(1234), /^CO-\d{4}$/);
+
+  const parsed = parseFeeSettlementNote({
+    id: 55,
+    name: "Mang Ben Bakery",
+    email: "ben@bakery.ph",
+    topic: "Platform Fee Settlement",
+    status: "New",
+    message: "[FEE_SETTLEMENT] emp:emp-1 | gigs:3 | amount:60 | channel:GCash | ref:GC-998811 | note:Paid via Express Send",
+    created_at: "2026-12-01T08:00:00Z",
+  });
+  assert.equal(parsed.empId, "emp-1");
+  assert.equal(parsed.gigsCount, 3);
+  assert.equal(parsed.amount, 60);
+  assert.equal(parsed.channel, "GCash");
+  assert.equal(parsed.ref, "GC-998811");
+  assert.equal(parseFeeSettlementNote({ topic: "Bug", message: "hello" }), null);
+
+  const rev = computeAdminRevenueSummary(
+    [
+      { id: 1, gig_id: 10, status: "Completed", fee_paid: true },
+      { id: 2, gig_id: 11, status: "Completed", fee_paid: false },
+      { id: 3, gig_id: 12, status: "Completed", fee_paid: false },
+      { id: 4, gig_id: 13, status: "Accepted", fee_paid: false },
+    ],
+    [
+      { id: 10, eid: "emp-1", r: 100, hr: 4, stt: "08:00", ett: "12:00" }, // 400
+      { id: 11, eid: "emp-1", r: 100, hr: 3, stt: "09:00", ett: "12:00" }, // 300
+      { id: 12, eid: "emp-2", r: 150, hr: 4, stt: "13:00", ett: "17:00" }, // 600
+      { id: 13, eid: "emp-2", r: 100, hr: 4, stt: "08:00", ett: "12:00" }, // ignored (not completed)
+    ],
+    [
+      { id: "emp-1", business_name: "Mang Ben Bakery", municipality: "Surallah", verified: true },
+      { id: "emp-2", business_name: "Koronadal Print", municipality: "Koronadal City", verified: true },
+    ],
+    20
+  );
+
+  assert.equal(rev.completedCount, 3);
+  assert.equal(rev.collectedCount, 1);
+  assert.equal(rev.pendingCount, 2);
+  assert.equal(rev.collectedFees, 20);
+  assert.equal(rev.pendingFees, 40);
+  assert.equal(rev.totalFees, 60);
+  assert.equal(rev.totalGmv, 1300);
+  assert.equal(rev.collectionRate, 33);
+  assert.equal(rev.perEmployer[0].empId, "emp-1"); // both have 20 pending, emp-1 has 700 GMV > 600 GMV
+  assert.equal(rev.perEmployer[0].feesPaid, 20);
+  assert.equal(rev.perEmployer[0].feesPending, 20);
+});
+
+test("detectTrollOrFakeGig blocks scams/duplicates/spam and flags vague or gibberish booth posts", () => {
+  const empVerified = { id: "e1", verified: true, verification_path: "doc.jpg" };
+  const empUnverified = { id: "e2", verified: false, verification_path: "" };
+
+  const clean = detectTrollOrFakeGig(
+    {
+      title: "Weekend Bakery Booth Crew",
+      description: "Assist customers and pack bread boxes at Koronadal Public Market.",
+      mode: "physical",
+      location_address: "Koronadal Public Market Stall 14",
+      rate: 90,
+      work_date: "2026-12-20",
+      employer_id: "e1",
+    },
+    empVerified,
+    []
+  );
+  assert.equal(clean.risk, "safe");
+  assert.equal(clean.autoReviewStatus, "approved");
+
+  const scam = detectTrollOrFakeGig(
+    {
+      title: "Easy Money Encoder",
+      description: "Send GCash ₱200 registration fee first to activate your account.",
+      mode: "online",
+      rate: 150,
+      work_date: "2026-12-20",
+      employer_id: "e2",
+    },
+    empUnverified,
+    []
+  );
+  assert.equal(scam.risk, "block");
+  assert.equal(scam.autoReviewStatus, "flagged");
+
+  const troll = detectTrollOrFakeGig(
+    {
+      title: "asdfg qwert booth",
+      description: "haha sample test gigggggg at anywhere",
+      mode: "physical",
+      location_address: "anywhere",
+      rate: 5000,
+      work_date: "2026-12-20",
+      employer_id: "e2",
+    },
+    empUnverified,
+    []
+  );
+  assert.equal(troll.risk, "flag");
+  assert.equal(troll.autoReviewStatus, "flagged");
+  assert.ok(troll.reasons.length >= 3);
+
+  const unverifiedFlood = detectTrollOrFakeGig(
+    {
+      title: "Booth Helper 3",
+      description: "Help set up drinks stall for weekend school bazaar.",
+      mode: "physical",
+      location_address: "Gensan Drive Booth 3",
+      rate: 80,
+      work_date: "2026-12-22",
+      employer_id: "e2",
+    },
+    empUnverified,
+    [
+      { id: 1, eid: "e2", t: "Booth 1", d: "2026-12-20", st: "open" },
+      { id: 2, eid: "e2", t: "Booth 2", d: "2026-12-21", st: "open" },
+    ]
+  );
+  assert.equal(unverifiedFlood.risk, "block");
+});
+
+test("computeEmployerRiskProfile & computePlatformUnitEconomics compute break-even & fee debt", () => {
+  const risk = computeEmployerRiskProfile(
+    { id: "e1", verified: false },
+    [{ id: 1, st: "open", rs: "flagged" }],
+    [
+      { gig_id: 1, status: "Completed", fee_paid: false },
+      { gig_id: 1, status: "Completed", fee_paid: false },
+      { gig_id: 1, status: "Completed", fee_paid: false },
+      { gig_id: 1, status: "Completed", fee_paid: false },
+      { gig_id: 1, status: "Completed", fee_paid: false },
+    ],
+    [{ gig_id: 1, status: "Open" }],
+    20
+  );
+  assert.equal(risk.unpaidCount, 5);
+  assert.equal(risk.pendingFees, 100);
+  assert.equal(risk.feeLocked, true);
+  assert.equal(risk.riskLevel, "high");
+
+  const econ = computePlatformUnitEconomics({ completedGigsMonth: 1000, feePerGig: 20, fixedMonthlyCostPhp: 1500 });
+  assert.equal(econ.grossRevenue, 20000);
+  assert.equal(econ.estimatedTax, 600);
+  assert.equal(econ.netProfit, 17900);
+  assert.equal(econ.breakEvenGigs, 78);
+  assert.ok(econ.profitMarginPct >= 85);
+});
+
+test("canModifyChatMessage enforces 15-minute integrity lock for Edit & Unsend for Everyone while allowing Remove for You", () => {
+  const baseMs = Date.parse("2026-12-06T10:00:00.000Z");
+  const msg = { id: 1, sender_id: "u1", body: "Meet at KCC atrium", created_at: new Date(baseMs).toISOString(), deleted_for_all: false };
+
+  const fresh = canModifyChatMessage(msg, "u1", baseMs + 5 * 60 * 1000);
+  assert.equal(fresh.canEdit, true);
+  assert.equal(fresh.canUnsendAll, true);
+  assert.equal(fresh.canHideForMe, true);
+  assert.equal(fresh.remainingMins, 10);
+
+  const expired = canModifyChatMessage(msg, "u1", baseMs + CHAT_EDIT_WINDOW_MS + 1000);
+  assert.equal(expired.canEdit, false);
+  assert.equal(expired.canUnsendAll, false);
+  assert.equal(expired.canHideForMe, true);
+  assert.match(expired.reason, /15 minutes/);
+
+  const recipient = canModifyChatMessage(msg, "u2", baseMs + 1000);
+  assert.equal(recipient.canEdit, false);
+  assert.equal(recipient.canUnsendAll, false);
+  assert.equal(recipient.canHideForMe, true);
+
+  assert.equal(canModifyChatMessage({ ...msg, deleted_for_all: true }, "u1", baseMs + 1000).canEdit, false);
+});
+
+test("toggleReactionMap, maskPayoutAccount, formatClockLabel, and formatDateChipLabel behave accurately", () => {
+  assert.ok(CHAT_REACTION_EMOJIS.includes("🐸"));
+  const r1 = toggleReactionMap({}, "❤️", "stu-1");
+  assert.deepEqual(r1, { "❤️": ["stu-1"] });
+  const r2 = toggleReactionMap(r1, "❤️", "emp-1");
+  assert.deepEqual(r2, { "❤️": ["stu-1", "emp-1"] });
+  const r3 = toggleReactionMap(r2, "❤️", "stu-1");
+  assert.deepEqual(r3, { "❤️": ["emp-1"] });
+
+  const masked = maskPayoutAccount("GCash", "09171234567");
+  assert.equal(masked, "••••4567");
+  assert.equal(/09\d{9}/.test(masked), false);
+  assert.equal(maskPayoutAccount("Cash", ""), "Cash (in-person)");
+
+  assert.equal(formatClockLabel("09:05"), "9:05 AM");
+  assert.equal(formatClockLabel("14:30"), "2:30 PM");
+  assert.match(formatDateChipLabel("2026-12-20"), /Dec 20, 2026/);
+});
+
+test("PLUS_PLANS, getActivePlusState, parsePlusClaimNote, and computeSubscriptionRevenue handle optional weekly/monthly/yearly plans", () => {
+  assert.equal(PLUS_PLANS.student.cycles.weekly.price, 19);
+  assert.equal(PLUS_PLANS.student.cycles.monthly.price, 49);
+  assert.equal(PLUS_PLANS.student.cycles.yearly.price, 399);
+  assert.equal(PLUS_PLANS.employer.cycles.weekly.price, 79);
+  assert.equal(PLUS_PLANS.employer.cycles.monthly.price, 199);
+  assert.equal(PLUS_PLANS.employer.cycles.yearly.price, 1799);
+
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  assert.equal(getActivePlusState({}, now).active, false);
+  const activeState = getActivePlusState(
+    { plus: { status: "active", cycle: "monthly", planRole: "employer", amount: 199, expiresAt: "2027-01-06T00:00:00Z", ref: "GIGPLUS-1234" } },
+    now
+  );
+  assert.equal(activeState.active, true);
+  assert.equal(activeState.daysLeft, 30);
+  const expiredState = getActivePlusState(
+    { plus: { status: "active", cycle: "weekly", expiresAt: "2026-12-01T00:00:00Z" } },
+    now
+  );
+  assert.equal(expiredState.active, false);
+  assert.equal(expiredState.expired, true);
+
+  const fbs = [
+    {
+      id: 101,
+      name: "Bean Leaf Cafe",
+      email: "cafe@giglet.site",
+      topic: "Giglet Plus Subscription",
+      status: "PlusActive",
+      message: "[PLUS_CLAIM] uid:emp-1 | role:employer | cycle:monthly | amount:199 | channel:GCash | ref:GIGPLUS-1100",
+    },
+    {
+      id: 102,
+      name: "Ana Cruz",
+      email: "ana@giglet.site",
+      topic: "Giglet Plus Subscription",
+      status: "New",
+      message: "[PLUS_CLAIM] uid:stu-1 | role:student | cycle:weekly | amount:19 | channel:Maya | ref:GIGPLUS-2200",
+    },
+  ];
+  const parsed = parsePlusClaimNote(fbs[0]);
+  assert.equal(parsed.planRole, "employer");
+  assert.equal(parsed.cycle, "monthly");
+  assert.equal(parsed.amount, 199);
+
+  const rev = computeSubscriptionRevenue(fbs);
+  assert.equal(rev.totalPhp, 199);
+  assert.equal(rev.activeCount, 1);
+  assert.equal(rev.pendingCount, 1);
+  assert.equal(rev.byCycle.monthly, 199);
+
+  assert.equal(getTierDisplayName("student", { active: false }), "Hopper (Free)");
+  assert.equal(getTierDisplayName("student", { active: true, cycle: "weekly" }), "Sprout Pass");
+  assert.equal(getTierDisplayName("student", { active: true, cycle: "monthly" }), "Pond VIP");
+  assert.equal(getTierDisplayName("employer", { active: true, cycle: "monthly" }), "Pond Partner Pro");
+
+  const today = "2026-12-07";
+  const fiveApps = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, status: "Pending", created_at: `${today}T08:00:00Z` }));
+  const freeStu = checkPlusQuota("student_daily_apply", fiveApps, { active: false }, { todayKey: today });
+  assert.equal(freeStu.limit, 5);
+  assert.equal(freeStu.allowed, false);
+  const wkStu = checkPlusQuota("student_daily_apply", fiveApps, { active: true, cycle: "weekly" }, { todayKey: today });
+  assert.equal(wkStu.limit, 12);
+  assert.equal(wkStu.allowed, true);
+  const vipStu = checkPlusQuota("student_daily_apply", fiveApps, { active: true, cycle: "monthly" }, { todayKey: today });
+  assert.equal(vipStu.isUnlimited, true);
+  assert.equal(vipStu.allowed, true);
+
+  const fiveGigs = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, st: "open" }));
+  const freeEmp = checkPlusQuota("employer_open_gigs", fiveGigs, { active: false }, { verified: true });
+  assert.equal(freeEmp.limit, 5);
+  assert.equal(freeEmp.allowed, false);
+  const proEmp = checkPlusQuota("employer_open_gigs", fiveGigs, { active: true, cycle: "monthly" }, { verified: true });
+  assert.equal(proEmp.allowed, true);
+  assert.equal(proEmp.isUnlimited, true);
+});
+
+test("buildGatewayPaymentSummary and buildSouthCotabatoPayInsights compute authoritative gateway prices and live benchmarks", () => {
+  const stuWk = buildGatewayPaymentSummary("subscription", { planRole: "student", cycle: "weekly" });
+  assert.equal(stuWk.amountPhp, 19);
+  assert.equal(stuWk.supportsPayMongo, false);
+  assert.equal(stuWk.refPrefix, "GIGPLUS-STU");
+
+  const empMo = buildGatewayPaymentSummary("subscription", { planRole: "employer", cycle: "monthly" });
+  assert.equal(empMo.amountPhp, 199);
+  assert.equal(empMo.supportsPayMongo, true);
+  assert.equal(empMo.refPrefix, "GIGPLUS-EMP");
+
+  const feeSum = buildGatewayPaymentSummary("fee_settlement", { gigsCount: 4, feePerGig: 20 });
+  assert.equal(feeSum.amountPhp, 80);
+  assert.equal(feeSum.supportsPayMongo, true);
+  assert.equal(feeSum.refPrefix, "GIGFEE");
+
+  const gigs = [
+    { id: 1, st: "open", c: "Events & Ushering", m: "Koronadal City", r: 90, hr: 4 },
+    { id: 2, st: "open", c: "Tutoring", m: "Polomolok", r: 120, hr: 5 },
+    { id: 3, st: "open", c: "Tutoring", m: "Koronadal City", r: 100, hr: 4 },
+  ];
+  const apps = [{ id: 10, gig_id: 2, status: "Completed" }];
+  const insights = buildSouthCotabatoPayInsights(gigs, apps, { goalPhp: 3000 });
+  assert.equal(insights.earnedPhp, 600);
+  assert.equal(insights.goalPhp, 3000);
+  assert.equal(insights.goalPct, 20);
+  assert.equal(insights.avgMarketRate, 103);
+  assert.equal(insights.topCategories[0].category, "Tutoring");
+  assert.equal(insights.topCategories[0].avgRate, 110);
+  assert.equal(insights.topTowns[0].town, "Koronadal City");
+});
+
+test("matchGigiGigs ignores casual greeting filler words like hellooo/did/missed", () => {
+  const gigs = [
+    { id: 1, t: "Booth assistant", c: "Events & Bazaars", m: "Norala", r: 100, x: "Friendly candidate needed to guide guests.", q: "18+ only" },
+  ];
+  assert.deepEqual(matchGigiGigs("hellooo gigi i missed u did u miss me", gigs, { 1: { verified: true } }), []);
+  assert.equal(matchGigiGigs("booth assistant in Norala", gigs, { 1: { verified: true } }).length, 1);
+});
+
+test("getSeoMetaForPath & applySeoToHtml render unique titles, canonicals, OpenGraph tags, and SSR headings per route", () => {
+  const plans = getSeoMetaForPath("/plans/");
+  assert.equal(plans.route, "plans");
+  assert.equal(plans.canonical, "https://giglet.site/plans");
+  assert.match(plans.title, /Plans/i);
+  assert.equal(plans.robots, "index, follow");
+
+  const priv = getSeoMetaForPath("/student");
+  assert.equal(priv.robots, "noindex, nofollow");
+
+  const sampleHtml = `<html><head><title>Old</title><meta name="description" content="OldDesc"><meta name="robots" content="index, follow"><link rel="canonical" href="https://giglet.site/"><meta property="og:url" content="https://giglet.site/"><meta property="og:title" content="Old"><meta property="og:description" content="OldDesc"><meta name="twitter:title" content="Old"><meta name="twitter:description" content="OldDesc"></head><body><span id="ssr-kicker">K</span><h1 id="ssr-h1">H1</h1><p id="ssr-desc">P</p></body></html>`;
+  const rendered = applySeoToHtml(sampleHtml, "/gigs");
+  assert.match(rendered, /<title>Find Student Gigs in South Cotabato – Giglet<\/title>/);
+  assert.match(rendered, /<link rel="canonical" href="https:\/\/giglet\.site\/gigs">/);
+  assert.match(rendered, /<meta property="og:url" content="https:\/\/giglet\.site\/gigs">/);
+  assert.match(rendered, /<h1 id="ssr-h1">Find Verified Student Gigs<\/h1>/);
+});
+
+test("buildGigiSystemPrompt enforces South Cotabato spelling, free-forever core, and PayMongo/QR Ph rules", () => {
+  const prompt = buildGigiSystemPrompt({ role: "student", town: "Koronadal City", lang: "en" });
+  assert.match(prompt, /Always spell "South Cotabato"/);
+  assert.match(prompt, /100% FREE forever/);
+  assert.match(prompt, /PayMongo/);
 });
