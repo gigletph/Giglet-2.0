@@ -52,6 +52,8 @@ import {
   getActivePlusState,
   parsePlusClaimNote,
   computeSubscriptionRevenue,
+  buildGatewayPaymentSummary,
+  buildSouthCotabatoPayInsights,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 
@@ -585,3 +587,42 @@ test("PLUS_PLANS, getActivePlusState, parsePlusClaimNote, and computeSubscriptio
   assert.equal(proEmp.isUnlimited, true);
 });
 
+test("buildGatewayPaymentSummary and buildSouthCotabatoPayInsights compute authoritative gateway prices and live benchmarks", () => {
+  const stuWk = buildGatewayPaymentSummary("subscription", { planRole: "student", cycle: "weekly" });
+  assert.equal(stuWk.amountPhp, 19);
+  assert.equal(stuWk.supportsPayMongo, false);
+  assert.equal(stuWk.refPrefix, "GIGPLUS-STU");
+
+  const empMo = buildGatewayPaymentSummary("subscription", { planRole: "employer", cycle: "monthly" });
+  assert.equal(empMo.amountPhp, 199);
+  assert.equal(empMo.supportsPayMongo, true);
+  assert.equal(empMo.refPrefix, "GIGPLUS-EMP");
+
+  const feeSum = buildGatewayPaymentSummary("fee_settlement", { gigsCount: 4, feePerGig: 20 });
+  assert.equal(feeSum.amountPhp, 80);
+  assert.equal(feeSum.supportsPayMongo, true);
+  assert.equal(feeSum.refPrefix, "GIGFEE");
+
+  const gigs = [
+    { id: 1, st: "open", c: "Events & Ushering", m: "Koronadal City", r: 90, hr: 4 },
+    { id: 2, st: "open", c: "Tutoring", m: "Polomolok", r: 120, hr: 5 },
+    { id: 3, st: "open", c: "Tutoring", m: "Koronadal City", r: 100, hr: 4 },
+  ];
+  const apps = [{ id: 10, gig_id: 2, status: "Completed" }];
+  const insights = buildSouthCotabatoPayInsights(gigs, apps, { goalPhp: 3000 });
+  assert.equal(insights.earnedPhp, 600);
+  assert.equal(insights.goalPhp, 3000);
+  assert.equal(insights.goalPct, 20);
+  assert.equal(insights.avgMarketRate, 103);
+  assert.equal(insights.topCategories[0].category, "Tutoring");
+  assert.equal(insights.topCategories[0].avgRate, 110);
+  assert.equal(insights.topTowns[0].town, "Koronadal City");
+});
+
+test("matchGigiGigs ignores casual greeting filler words like hellooo/did/missed", () => {
+  const gigs = [
+    { id: 1, t: "Booth assistant", c: "Events & Bazaars", m: "Norala", r: 100, x: "Friendly candidate needed to guide guests.", q: "18+ only" },
+  ];
+  assert.deepEqual(matchGigiGigs("hellooo gigi i missed u did u miss me", gigs, { 1: { verified: true } }), []);
+  assert.equal(matchGigiGigs("booth assistant in Norala", gigs, { 1: { verified: true } }).length, 1);
+});

@@ -3758,3 +3758,94 @@ body.vip-mode .passport-rank-pill {
   box-shadow: 0 0 12px rgba(246, 196, 83, 0.55);
 }
 
+/* #plans Page & QR Ph / e-Wallet Payment Gateway UI */
+.plans-hero {
+  border-radius: 26px;
+  padding: 24px;
+  background: linear-gradient(135deg, var(--forest) 0%, #244F32 100%);
+  color: #FFFFFF;
+  border: 2px solid #152C14;
+  border-bottom-width: 4px;
+  margin-bottom: 18px;
+}
+.plans-hero h1, .plans-hero p {
+  color: #FFFFFF;
+}
+.plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+.plans-tier {
+  border: 2px solid var(--bd);
+  border-radius: 22px;
+  padding: 18px;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+.plans-tier.popular {
+  border-color: #D49514;
+  box-shadow: 0 10px 26px rgba(212, 149, 20, 0.18);
+  background: linear-gradient(180deg, var(--card) 0%, color-mix(in srgb, var(--sun) 9%, var(--card)) 100%);
+}
+.qr-gw-card {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 14px;
+  border-radius: 18px;
+  border: 2px solid var(--forest);
+  background: var(--pale);
+  margin: 12px 0;
+}
+.qr-gw-svg {
+  width: 112px;
+  height: 112px;
+  flex: none;
+  border-radius: 14px;
+  background: #FFFFFF;
+  padding: 8px;
+  border: 2px solid #192619;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+.qr-gw-meta {
+  flex: 1;
+  min-width: 210px;
+}
+.gw-method-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+.gw-method-chip {
+  font: 800 0.72rem "Plus Jakarta Sans", sans-serif;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: var(--card);
+  border: 1.5px solid var(--bd);
+  color: var(--ink);
+}
+.insights-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+.insight-pill-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--bd);
+  font-size: 0.86rem;
+}
+.insight-pill-row:last-child {
+  border-bottom: 0;
+}

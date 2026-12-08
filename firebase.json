@@ -21,6 +21,14 @@
       "*.sql",
       "js/*.test.js",
       "logic.test.js"
+    ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+        ]
+      }
     ]
   }
 }

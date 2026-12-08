@@ -1000,6 +1000,11 @@ create view employer_public as
     p.municipality,
     p.verified,
     p.suspended,
+    coalesce(
+      (p.app_state->'plus'->>'status') = 'active'
+      and (nullif(p.app_state->'plus'->>'expiresAt','') is null or (p.app_state->'plus'->>'expiresAt')::timestamptz > now()),
+      false
+    ) as is_plus,
     (
       select avg(a.employer_rating)::numeric(3, 2)
       from applications a
@@ -1048,6 +1053,11 @@ create view student_public as
     coalesce((p.app_state->'game'->>'coins')::int, 0) as game_coins,
     coalesce((p.app_state->'game'->>'xp')::int, 0) as game_xp,
     coalesce(p.app_state->'certs', '[]'::jsonb) as certs,
+    coalesce(
+      (p.app_state->'plus'->>'status') = 'active'
+      and (nullif(p.app_state->'plus'->>'expiresAt','') is null or (p.app_state->'plus'->>'expiresAt')::timestamptz > now()),
+      false
+    ) as is_plus,
     (
       select coalesce(jsonb_object_agg(k, c), '{}'::jsonb)
       from (select unnest(a.endorsed) as k, count(*) as c from applications a where a.student_id = p.id group by 1) t

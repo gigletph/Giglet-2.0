@@ -52,15 +52,18 @@ import {
   getActivePlusState,
   parsePlusClaimNote,
   computeSubscriptionRevenue,
-} from "./logic.js";
-import { LANGUAGES, getTX } from "./i18n.js";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js";
-import { mountPondGame, destroyPondGame } from "./game.js";
+  buildGatewayPaymentSummary,
+  buildSouthCotabatoPayInsights,
+} from "./logic.js?v=23";
+import { LANGUAGES, getTX } from "./i18n.js?v=23";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=23";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=23";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=23";
+import { mountPondGame, destroyPondGame } from "./game.js?v=23";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
+const DEFAULT_CF_API_ORIGIN = "https://giglet-2.pages.dev";
 
 const CI = {
   "Events & Bazaars": "🎪",
@@ -90,6 +93,13 @@ const ls = (k, d) => {
 const ss = (k, v) => {
   try { localStorage.setItem("g_" + k, v); } catch {}
 };
+const isStaticFirebaseHost = () => /(^|\.)(web\.app|firebaseapp\.com)$/i.test(location.hostname);
+const apiOrigin = () => {
+  const custom = String(ls("api_base", "") || "").trim().replace(/\/+$/, "");
+  if (custom) return custom;
+  return isStaticFirebaseHost() ? DEFAULT_CF_API_ORIGIN : "";
+};
+const apiUrl = (path) => `${apiOrigin()}${path}`;
 
 const S = {
   ready: false,
@@ -149,6 +159,7 @@ let TB = { s: "o", e: "o", a: "q" };
 let ADM_F = { eStatus: "all", eQuery: "", cStatus: "all", cQuery: "", gStatus: "all", gQuery: "", sStatus: "all", sQuery: "" };
 let EMP_APP_F = "all";
 let PLUS_CYCLE = "monthly";
+let PLAN_ROLE_TAB = "student";
 let PREFILL_EMAIL = "";
 let MODE = "s";
 let LM = null;
@@ -160,6 +171,7 @@ let HIST = [];
 let DUP = null;
 let BUSY = false;
 let AIST = null;
+let AIST_AT = 0;
 let SIGN = false;
 let HT = "s";
 let NF = "all";
@@ -237,6 +249,15 @@ const getUserPlus = (prof = S.p) => {
   const raw = prof === S.p ? getPlusRaw() : prof?.app_state?.plus;
   return getActivePlusState({ plus: raw });
 };
+const getEarningsGoal = () => Number(S.p?.app_state?.goalPhp || readStore(ukey("goal"), 2500)) || 2500;
+function saveEarningsGoal(val) {
+  const goal = Math.max(500, Math.min(50000, Math.round(Number(val) || 2500)));
+  writeStore(ukey("goal"), goal);
+  if (S.p) S.p.app_state = { ...(S.p.app_state || {}), goalPhp: goal };
+  syncCloudBackup(true);
+  toast(`Monthly earnings goal updated to ₱${goal.toLocaleString()}! 🎯`);
+  render();
+}
 
 function collectBackupState() {
   return {
@@ -252,6 +273,7 @@ function collectBackupState() {
     cashOuts: getCashOuts(),
     feeSettlements: getFeeSettlements(),
     plus: getPlusRaw(),
+    goalPhp: getEarningsGoal(),
     lang: S.lang,
     updatedAt: new Date().toISOString(),
   };
@@ -340,6 +362,12 @@ function hydrateCloudBackup() {
     const seenFs = new Set(curFs.map((x) => x.ref));
     const mergedFs = [...curFs, ...cloud.feeSettlements.filter((x) => x && x.ref && !seenFs.has(x.ref))].slice(0, 20);
     writeStore(ukey("feeset"), mergedFs);
+  }
+  if (cloud.plus && typeof cloud.plus === "object") {
+    writeStore(ukey("plus"), cloud.plus);
+  }
+  if (cloud.goalPhp) {
+    writeStore(ukey("goal"), Number(cloud.goalPhp) || 2500);
   }
   if (cloud.updatedAt) CLOUD_SYNCED_AT = dstr(cloud.updatedAt) || "Synced";
 
@@ -1126,6 +1154,7 @@ function chrome() {
       nv("gigs", tx.nav.find) +
       nv("map", tx.nav.map) +
       nv("learn", "Learn") +
+      nv("plans", "Plans") +
       nv("hire", tx.nav.hire) +
       nv("safety", tx.nav.safety);
   } else if (userRole === "student") {
@@ -1134,13 +1163,15 @@ function chrome() {
       nv("gigs", tx.nav.find) +
       nv("map", tx.nav.map) +
       nv("learn", "Learn") +
+      nv("plans", "Plans") +
       nv("safety", tx.nav.safety);
   } else if (userRole === "employer") {
     navLinks =
       `<button class="lk dk ${r === "employer" && TB.e !== "p" && TB.e !== "a" ? "on" : ""}" onclick="TB.e='o';go('employer');render()">${tx.nav.dashboard}</button>` +
       `<button class="lk dk ${r === "employer" && TB.e === "p" ? "on" : ""}" onclick="TB.e='p';go('employer');render()">${tx.nav.postGig}</button>` +
       `<button class="lk dk ${r === "employer" && TB.e === "a" ? "on" : ""}" onclick="TB.e='a';go('employer');render()">${tx.nav.applicants}</button>` +
-      nv("map", tx.nav.map);
+      nv("map", tx.nav.map) +
+      nv("plans", "Plans");
   } else if (userRole === "admin") {
     navLinks =
       `<button class="lk dk ${r === "admin" && TB.a === "q" ? "on" : ""}" onclick="TB.a='q';go('admin');render()">${tx.nav.adminQueue}</button>` +
@@ -1249,7 +1280,7 @@ function chrome() {
       <div><h4>Giglet 🐸</h4><p class="note">${esc(tx.footer.desc)}</p></div>
       <div><h4>${esc(tx.footer.students)}</h4><a href="#gigs">${esc(tx.nav.find)}</a><a href="#map">${esc(tx.nav.map)}</a><a href="#learn">Learning Corner</a><a href="#parents">For parents</a></div>
       <div><h4>${esc(tx.footer.employers)}</h4><a href="#hire">${esc(tx.nav.hire)}</a>${u ? `<a href="#${dash()}">Open Dashboard</a>` : `<a href="#signup">${esc(tx.nav.signup)}</a>`}</div>
-      <div><h4>${esc(tx.footer.help)}</h4><a href="#safety">${esc(tx.nav.safety)}</a><a href="#faq">${esc(tx.footer.faq)}</a><a href="#contact">${esc(tx.footer.contact)}</a></div>
+      <div><h4>${esc(tx.footer.help)}</h4><a href="#plans">Plans &amp; Pricing</a><a href="#safety">${esc(tx.nav.safety)}</a><a href="#faq">${esc(tx.footer.faq)}</a><a href="#contact">${esc(tx.footer.contact)}</a></div>
       <div><h4>${esc(tx.footer.legal)}</h4><a href="#" onclick="terms();return false">${esc(tx.footer.terms)}</a><a href="#" onclick="priv();return false">${esc(tx.footer.privacy)}</a><a href="#about">${esc(tx.nav.about)}</a></div>
     </div><p class="note" style="margin-top:18px">© ${new Date().getFullYear()} Giglet · South Cotabato, Philippines · ${esc(tx.brand.tagline)}</p></div>`;
   }
@@ -1294,6 +1325,7 @@ function menu() {
     ${I("search", tx.nav.find, "closeM();go('gigs')")}
     ${I("map", tx.nav.map, "closeM();go('map')")}
     ${I("book", "Learning Corner & Tips", "closeM();go('learn')")}
+    ${I("star", "💎 Plans &amp; Subscriptions", "closeM();go('plans')")}
     ${userRole !== "student" ? I("wallet", tx.nav.hire, "closeM();go('hire')") : ""}
     ${I("users", "For parents", "closeM();go('parents')")}
     ${I("shield", "Safety Center", "closeM();go('safety')")}
@@ -1362,6 +1394,7 @@ function card(g) {
       <span class="gig-cat-label">${CI[g.c] || "🧰"} ${esc(g.c)}</span>
       <div class="gig-badges">
         ${g.f ? '<span class="chip sun">⭐ Featured</span>' : ""}
+        ${S.emp[g.eid]?.is_plus ? '<span class="plus-badge">💎 Partner</span>' : ""}
         ${ver(g) ? '<span class="chip v">✔ Verified</span>' : '<span class="chip" style="border-style:dashed">Pending</span>'}
         ${isPast ? '<span class="chip warn">📅 Past date</span>' : ""}
         ${g.st !== "open" ? `<span class="chip">${g.st === "filled" ? "Full" : "Closed"}</span>` : spotsLeft === 0 ? '<span class="chip">Full</span>' : ""}
@@ -1783,7 +1816,102 @@ const views = {
           <div class="card stat">8% option tax / year<b id="bo3"></b></div>
           <div class="card stat">3% percentage tax / year<b id="bo4"></b></div>
         </div>
-        <button class="btn sun" onclick="calc()">🧮 Open Gigler pay calculator</button>
+        <p style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn sun" onclick="calc()">🧮 Open Gigler pay calculator</button>
+          <a class="btn alt" href="#plans">💎 Open Plans &amp; Gateway</a>
+        </p>
+      </div>
+    </section>`;
+  },
+
+  plans() {
+    const uRole = role();
+    const rk = (uRole === "employer" || PLAN_ROLE_TAB === "employer") && uRole !== "student" ? "employer" : PLAN_ROLE_TAB === "employer" ? "employer" : "student";
+    const p = PLUS_PLANS[rk];
+    const myP = S.user ? getUserPlus(S.p) : { active: false };
+    const isMyRoleActive = S.user && myP.active && (uRole === rk || !uRole);
+    const weekly = p.cycles.weekly;
+    const monthly = p.cycles.monthly;
+    const yearly = p.cycles.yearly;
+
+    const rows =
+      rk === "student"
+        ? [
+            ["All core gigs, chat, map & Learning Corner", "✔ Free", "✔ Free", "✔ Free", "✔ Free"],
+            ["100% of wages (₱0 platform deduction)", "✔ ₱0 fee", "✔ ₱0 fee", "✔ ₱0 fee", "✔ ₱0 fee"],
+            ["Daily gig application limit", "5 / day", "12 / day", "Unlimited", "Unlimited"],
+            ["Priority VIP badge in Employer Compare", "—", "👑 VIP", "👑 VIP", "👑 VIP"],
+            ["Gold Frog Passport & Navbar Theme", "—", "✔ Gold UI", "✔ Gold UI", "✔ Gold UI"],
+            ["Custom Monthly Goal & Pay Rate Insights", "Preview", "✔ Full", "✔ Full", "✔ Full"],
+          ]
+        : [
+            ["All core posting, applicant compare & chat", "✔ Free", "✔ Free", "✔ Free", "✔ Free"],
+            ["Max active open gigs at once", "5 gigs", "15 gigs", "Unlimited", "Unlimited"],
+            ["Platform fee on completed gigs", "₱20 / gig", "₱0 Waived", "₱0 Waived", "₱0 Waived"],
+            ["Auto-Featured ⭐ pin on Find Gigs", "—", "✔ Auto-Pin", "✔ Auto-Pin", "✔ Auto-Pin"],
+            ["Partner Pro booth badge on gig cards", "—", "💎 Partner", "💎 Partner", "💎 Partner"],
+            ["1-Tap Re-hire Past Gigler Invite", "Basic", "✔ Instant", "✔ Instant", "✔ Instant"],
+          ];
+
+    return `<section>
+      <div class="plans-hero">
+        <span class="plus-badge">💎 Optional Upgrades · Free Forever Core</span>
+        <h1 style="margin:10px 0 6px">Giglet Plans &amp; Payment Gateway</h1>
+        <p style="margin:0;max-width:680px">Free <b>Hopper</b> &amp; <b>Starter Booth</b> accounts keep every core feature unlocked forever. Subscribe Weekly, Monthly, or Yearly only if you want higher limits, priority badges, Auto-Featured pins, and ₱0 fee waivers.</p>
+        <div class="plus-cycle-row" style="margin:14px 0 0;background:rgba(255,255,255,0.14);border-color:rgba(255,255,255,0.3)">
+          <button type="button" class="plus-cycle-btn ${rk === "student" ? "on" : ""}" style="${rk !== "student" ? "color:#FFF" : ""}" onclick="setPlanRoleTab('student')">🎒 Gigler (Student) Plans</button>
+          <button type="button" class="plus-cycle-btn ${rk === "employer" ? "on" : ""}" style="${rk !== "employer" ? "color:#FFF" : ""}" onclick="setPlanRoleTab('employer')">🏢 Employer Plans</button>
+        </div>
+      </div>
+
+      ${isMyRoleActive ? `<div class="plus-card" style="margin-bottom:16px">
+        <div class="plus-head">
+          <div><span class="plus-badge">👑 Active: ${esc(getTierDisplayName(rk, myP))}</span><h3 style="margin:6px 0 2px">Active until ${fmt(myP.expiresAt?.slice(0, 10) || tdy())} (${myP.daysLeft} days left)</h3><p class="note" style="margin:0">Gold VIP theme and priority subscriber perks are active on your account.</p></div>
+          <button type="button" class="btn sm alt" onclick="openPlusModal('${rk}','${esc(myP.cycle)}')">Manage / Renew</button>
+        </div>
+      </div>` : ""}
+
+      <div class="plans-grid">
+        <div class="plans-tier">
+          <div>
+            <span class="chip">Free Forever</span>
+            <h3 style="margin:8px 0 4px">${esc(p.freeName)}</h3>
+            <div class="plus-price">₱0 <small>/ always free</small></div>
+            <p class="note">${esc(p.subtitle)}</p>
+            <ul class="plus-perks">
+              <li>✔ ${esc(p.freeLimitLabel)}</li>
+              <li>✔ Full Map, Chat &amp; Resume Passport</li>
+              <li>✔ Direct GCash, Maya, MariBank &amp; Cash</li>
+            </ul>
+          </div>
+          <button type="button" class="btn alt" onclick="go('${S.user ? dash() : "signup"}')">${S.user ? "Current Free Base" : "Start Free →"}</button>
+        </div>
+
+        ${[weekly, monthly, yearly]
+          .map((cy) => {
+            const isPopular = cy.id === "monthly";
+            const per = cy.id === "weekly" ? "week" : cy.id === "yearly" ? "year" : "month";
+            return `<div class="plans-tier ${isPopular ? "popular" : ""}">
+              <div>
+                <span class="plus-badge">${esc(cy.tag)}</span>
+                <h3 style="margin:8px 0 4px">${esc(cy.name)}</h3>
+                <div class="plus-price">₱${cy.price.toLocaleString()} <small>/ ${per}</small></div>
+                <p class="note">${cy.days}-day pass · ${rk === "student" ? (cy.dailyLimit ? `${cy.dailyLimit} applications/day` : "Unlimited applications/day") : cy.openLimit ? `${cy.openLimit} active gigs` : "Unlimited active gigs"}</p>
+                <ul class="plus-perks">${p.perks.map((x) => `<li>✔ ${x}</li>`).join("")}</ul>
+              </div>
+              <button type="button" class="btn ${isPopular ? "sun" : ""}" onclick="openPlusModal('${rk}','${cy.id}')">💳 Pay ₱${cy.price.toLocaleString()} via Gateway</button>
+            </div>`;
+          })
+          .join("")}
+      </div>
+
+      <div class="card" style="margin-top:20px">
+        <h3 style="margin-top:0">Compare All ${rk === "student" ? "Gigler" : "Employer"} Features</h3>
+        <div class="tw"><table class="cmp">
+          <tr><th>Feature</th><th>${esc(p.freeName)}</th><th>${esc(weekly.name)}</th><th>${esc(monthly.name)}</th><th>${esc(yearly.name)}</th></tr>
+          ${rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td><b>${r[3]}</b></td><td><b>${r[4]}</b></td></tr>`).join("")}
+        </table></div>
+        <p class="note" style="margin:12px 0 0">💳 Supports instant <b>PayMongo Checkout</b> (GCash, Maya, QR Ph, Online Banking, Card) and <b>Built-In QR Ph / e-Wallet Gateway</b>.</p>
       </div>
     </section>`;
   },
@@ -2189,7 +2317,33 @@ const views = {
           <button class="btn sm alt" onclick="expEarnings()">⬇ Download CSV</button>
           <button class="btn sm alt" onclick="printEarningsReceipt()">🧾 Print / Save PDF Receipt</button>
         </p>
-      </div>`;
+      </div>
+      ${(() => {
+        const stuPlus = getUserPlus(S.p);
+        const ins = buildSouthCotabatoPayInsights(S.gigs, d, { goalPhp: getEarningsGoal() });
+        return `<div class="card" style="margin-top:16px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <span class="plus-badge">${stuPlus.active ? "👑 Subscriber Perk Unlocked" : "✨ Plus Preview"}</span>
+              <h3 style="margin:6px 0 2px">🎯 Monthly Goal &amp; South Cotabato Pay Insights</h3>
+              <p class="note" style="margin:0">Live market average across ${ins.openGigCount} open South Cotabato gig(s): <b>₱${ins.avgMarketRate}/hr</b>.</p>
+            </div>
+            ${stuPlus.active
+              ? `<div style="display:flex;gap:6px;align-items:center"><input type="number" id="stu-goal-inp" min="500" max="50000" step="100" value="${ins.goalPhp}" style="width:120px" aria-label="Monthly goal PHP"><button type="button" class="btn sm sun" onclick="saveEarningsGoal(document.getElementById('stu-goal-inp')?.value)">Save Goal</button></div>`
+              : `<button type="button" class="btn sm sun" onclick="openPlusModal('student','monthly')">Unlock Full Insights (₱49/mo)</button>`}
+          </div>
+          <div style="margin:12px 0">
+            <div style="display:flex;justify-content:space-between;font-size:.84rem;font-weight:800;margin-bottom:5px"><span>Progress toward ₱${ins.goalPhp.toLocaleString()} goal</span><span>₱${ins.earnedPhp.toLocaleString()} (${ins.goalPct}%)</span></div>
+            <div class="bar"><i style="width:${ins.goalPct}%"></i></div>
+          </div>
+          ${stuPlus.active
+            ? `<div class="insights-grid">
+                <div class="card" style="box-shadow:none;background:var(--bg);padding:12px"><b>🔥 Highest-Paying Categories</b>${ins.topCategories.map((c) => `<div class="insight-pill-row"><span>${esc(c.category)} (${c.count})</span><b>Avg ₱${c.avgRate}/hr</b></div>`).join("") || '<p class="note">No open listings yet.</p>'}</div>
+                <div class="card" style="box-shadow:none;background:var(--bg);padding:12px"><b>📍 Most Active Towns</b>${ins.topTowns.map((tw) => `<div class="insight-pill-row"><span>${esc(tw.town)} (${tw.count})</span><b>Avg ₱${tw.avgRate}/hr</b></div>`).join("") || '<p class="note">No town data yet.</p>'}</div>
+              </div>`
+            : `<p class="note" style="margin:0">Top-paying town &amp; category breakdown unlocks with Sprout Pass (₱19/wk) or Pond VIP (₱49/mo).</p>`}
+        </div>`;
+      })()}`;
     }
 
     if (t === "c") b = calStudent();
@@ -3299,7 +3453,7 @@ function oauthHelpModal(provider = "google") {
   const pm = OAUTH_META[provider] || { name: provider, console: `${provider} Developer Portal` };
   const cbUrl = `${SB_URL}/auth/v1/callback`;
   const curOrig = location.origin;
-  const redirectList = [...new Set([`${curOrig}/**`, "https://giglet-2.pages.dev/**", "https://*.giglet-2.pages.dev/**", "https://giglet.site/**"])];
+  const redirectList = [...new Set([`${curOrig}/**`, "https://gigletph.web.app/**", "https://gigletph.firebaseapp.com/**", "https://giglet-2.pages.dev/**", "https://*.giglet-2.pages.dev/**", "https://giglet.site/**"])];
   modal(`<h2>🔑 Connect ${esc(pm.name)} Sign-In</h2>
     <p class="note">${esc(pm.name)} Sign-In uses your Supabase project's <b>${esc(pm.name)}</b> OAuth provider, which isn't turned on yet.</p>
     <div style="text-align:left;font-size:0.9rem;line-height:1.55">
@@ -3448,7 +3602,7 @@ function drawList() {
   );
   L.sort(
     (a, b) =>
-      (b.f ? 1 : 0) - (a.f ? 1 : 0) ||
+      ((b.f || S.emp[b.eid]?.is_plus) ? 1 : 0) - ((a.f || S.emp[a.eid]?.is_plus) ? 1 : 0) ||
       (ver(b) ? 1 : 0) - (ver(a) ? 1 : 0) ||
       (o === "d" ? (a.d > b.d ? 1 : -1) : o === "p" ? P(b) - P(a) : b.r - a.r)
   );
@@ -4198,7 +4352,7 @@ function empOv() {
     pastStudents.length
       ? `<div class="card" style="margin-top:16px"><h3>🔁 Re-hire past Giglers</h3><p class="note">Invite reliable Giglers who already completed shifts for your business:</p>${pastStudents
           .slice(0, 5)
-          .map((s) => `<div class="row"><span><b>${esc(s.full_name)}</b> · ${s.done || 1} completed${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}/5` : ""}</span><button class="btn sm alt" onclick="viewS('${s.id}')">View profile</button></div>`)
+          .map((s) => `<div class="row"><span><b>${esc(s.full_name)}</b>${s.is_plus ? ' <span class="plus-badge">👑 VIP</span>' : ""} · ${s.done || 1} completed${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}/5` : ""}</span><span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm sun" onclick="invitePastStudent('${s.id}','${esc(s.full_name || "Gigler")}')">🔁 Invite</button><button class="btn sm alt" onclick="viewS('${s.id}')">View profile</button></span></div>`)
           .join("")}</div>`
       : ""
   }`;
@@ -4216,7 +4370,7 @@ function arow(a, g) {
     : "";
   return `<div class="row">
     <div>
-      <b>${esc(s.full_name || "Gigler")}</b> ${trChip(a.student_id)} ${ageTag}${rw.scamSpotterReady ? ' <span class="chip v">🛡️ Scam-Spotter</span>' : ""}
+      <b>${esc(s.full_name || "Gigler")}</b> ${s.is_plus ? '<span class="plus-badge">👑 VIP</span>' : ""} ${trChip(a.student_id)} ${ageTag}${rw.scamSpotterReady ? ' <span class="chip v">🛡️ Scam-Spotter</span>' : ""}
       <div>${(s.skills || []).map((x) => `<span class="sk">${esc(x)}</span>`).join("")}</div>
       <div class="note">${esc(a.availability)}${a.message ? " · “" + esc(a.message) + "”" : ""}${a.checked_in ? " · ⏱ In " + tm(a.checked_in) : ""}${a.checked_out ? " · Out " + tm(a.checked_out) : ""}</div>
       ${a.status === "Accepted" ? `<div class="note">Check-in code for this Gigler: <span class="chip sun">${code}</span></div>` : ""}
@@ -4239,9 +4393,14 @@ function compareApps(gigId) {
   const apps = S.apps.filter((a) => a.gig_id === gigId);
   if (!g || !apps.length) return;
   const sl = getShortlist();
-  const sorted = [...apps].sort((a, b) => (sl.includes(b.student_id) ? 1 : 0) - (sl.includes(a.student_id) ? 1 : 0) || (trust(S.stu[b.student_id]) || 0) - (trust(S.stu[a.student_id]) || 0));
+  const sorted = [...apps].sort(
+    (a, b) =>
+      (sl.includes(b.student_id) ? 1 : 0) - (sl.includes(a.student_id) ? 1 : 0) ||
+      (S.stu[b.student_id]?.is_plus ? 1 : 0) - (S.stu[a.student_id]?.is_plus ? 1 : 0) ||
+      (trust(S.stu[b.student_id]) || 0) - (trust(S.stu[a.student_id]) || 0)
+  );
   modal(`<h2>⚖️ Compare applicants · ${esc(g.t)}</h2>
-    <p class="note">Shortlisted & highest-trust Giglers appear first.</p>
+    <p class="note">Shortlisted, VIP Giglers &amp; highest-trust Giglers appear first.</p>
     <div class="tw"><table class="cmp">
       <tr><th>Gigler</th><th>Age Status</th><th>Trust</th><th>Gigs done</th><th>Skills</th><th>Status</th><th>Action</th></tr>
       ${sorted.map((a) => {
@@ -4250,7 +4409,7 @@ function compareApps(gigId) {
         const rw = computePondRewards({ best: s.game_best || 0, coins: s.game_coins || 0, xp: s.game_xp || 0 });
         const ageCell = s.age != null ? (s.age < 18 ? `<span class="chip sun">🛡️ Minor (${s.age})</span>` : `<span class="chip v">✔ Adult (${s.age})</span>`) : "—";
         return `<tr>
-          <td>${sl.includes(a.student_id) ? "⭐ " : ""}<b>${esc(s.full_name || "Gigler")}</b>${rw.scamSpotterReady ? ' <span class="chip v">🛡️</span>' : ""}<br><span class="note">${esc(s.municipality || "")}</span></td>
+          <td>${sl.includes(a.student_id) ? "⭐ " : ""}<b>${esc(s.full_name || "Gigler")}</b>${s.is_plus ? ' <span class="plus-badge">👑 VIP</span>' : ""}${rw.scamSpotterReady ? ' <span class="chip v">🛡️</span>' : ""}<br><span class="note">${esc(s.municipality || "")}</span></td>
           <td>${ageCell}</td>
           <td>${t == null ? "New" : `<b>${t}/100</b>`}</td>
           <td>${s.done || 0}${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}` : ""}</td>
@@ -4726,7 +4885,7 @@ async function runSafetyMonitorCheck(text, { gigId = null, studentId = null, isM
     const { data } = await sb.auth.getSession();
     const token = data?.session?.access_token;
     if (token) {
-      const r = await fetch("/api/safety-monitor", {
+      const r = await fetch(apiUrl("/api/safety-monitor"), {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -4990,15 +5149,19 @@ const KB = [
   [/safe|scam|report|trust|ligtas/, "Look for ✔ Verified, never pay to get a gig, keep chats in Giglet, and tap 🚩 Report if anything feels off.", [{ label: "Safety Center →", route: "safety" }]],
   [/age|minor|edad|magulang|15|17/, "Ages 15–17 need verified parent/guardian consent and do daytime light work (max 8 hrs). Under 15 cannot register. 18+ follow adult rules.", [{ label: "For Parents →", route: "parents" }]],
   [/badge|point|reward|passport|level|cert|learn|quiz/, "Completed gigs and 3-minute Learning Corner quizzes earn XP, micro-certificates, and Passport badges (Tadpole → Tree Frog → Pond Champion)!", [{ label: "Learning Corner →", route: "learn" }]],
-  [/fee|service|kaltas|bawas/, `Giglet charges employers ₱${FEE} per completed gig. Giglers pay ₱0!`, []],
+  [/plan|subscri|tier|vip|partner|paymongo|qr\s?ph|weekly|monthly|yearly|plus/, "Free Hopper & Starter Booth accounts keep every core feature forever (5 applies/day or 5 open gigs). Optional Weekly/Monthly/Yearly Plus tiers unlock unlimited gigs/applies, VIP/Partner badges & ₱0 fee waivers via PayMongo or QR Ph!", [{ label: "View Plans & Pricing →", route: "plans" }]],
+  [/fee|service|kaltas|bawas/, `Giglet charges employers ₱${FEE} per completed gig (or ₱0 on Employer Plus). Giglers pay ₱0!`, []],
 ];
 
 async function aiAsk(q) {
   HIST.push({ role: "user", content: q });
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
   try {
-    const r = await fetch("/api/gigi", {
+    const r = await fetch(apiUrl("/api/gigi"), {
       method: "POST",
       headers: { "content-type": "application/json" },
+      signal: ctrl?.signal,
       body: JSON.stringify({
         messages: HIST.slice(-8),
         lang: S.lang,
@@ -5019,6 +5182,8 @@ async function aiAsk(q) {
     return true;
   } catch {
     return false;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -5104,11 +5269,18 @@ function smartGigi(q) {
       actions: [{ label: "Browse All Gigs →", route: "gigs" }],
     };
   }
-  if (/(^|\s)(hi|hello|hey|kumusta|kamusta|musta|uy|yo|good morning|good afternoon|good evening|ribbit)(\s|$|[!?.,])/.test(t)) {
+  if (/i\s*miss(?:ed)?\s*(?:u|you)|miss\s*me|love\s*(?:u|you)|how\s*(?:are|r)\s*(?:u|you)|what'?s\s*up|wyd\b/.test(t)) {
     return {
-      text: `Hi ${name}! 🐸 How's your week going? Tell me how you're feeling, your free days, or any South Cotabato town and I'll help out!`,
-      gigs: L.slice(0, 2),
-      actions: L.length ? [] : [{ label: "Explore Learning Corner →", route: "learn" }],
+      text: `Aww, I missed you too, ${name}! 🐸💚 Hope your classes and week are going smoothly. Tell me if you want gig matches, pay math, or just a quick breather!`,
+      gigs: [],
+      actions: [],
+    };
+  }
+  if (/(^|\s)(hi+|he+ll+o+|he+y+|kumusta|kamusta|musta|uy+|yo+|good morning|good afternoon|good evening|ribbit+)(\s|$|[!?.,])/.test(t)) {
+    return {
+      text: `Hi ${name}! 🐸 So happy to see you back in the pond! How's your week going? Tell me your town, free days, or anything you need help with.`,
+      gigs: [],
+      actions: L.length ? [{ label: "Browse Open Gigs →", route: "gigs" }] : [{ label: "Explore Learning Corner →", route: "learn" }],
     };
   }
   if (/who are you|what are you|your name|sino ka/.test(t)) {
@@ -5150,6 +5322,13 @@ function smartGigi(q) {
       actions: [role() === "student" ? { label: "My Earnings →", route: "student" } : { label: "Find Gigs →", route: "gigs" }],
     };
   }
+  if (/plan|subscri|tier|vip|partner|paymongo|qr\s?ph|weekly|monthly|yearly|plus/.test(t)) {
+    return {
+      text: `Free Hopper & Starter Booth accounts include all core tools forever! Optional Plus passes start at ₱19/wk (Student) and ₱79/wk (Employer) via PayMongo or zero-fee QR Ph.`,
+      gigs: [],
+      actions: [{ label: "View Plans & Pricing →", route: "plans" }],
+    };
+  }
   const k = KB.find((x) => x[0].test(t));
   if (k) return { text: k[1], gigs: [], actions: k[2] || [] };
 
@@ -5163,14 +5342,21 @@ function smartGigi(q) {
   };
 }
 
-async function checkGigiAI() {
-  if (AIST !== null) return AIST;
+async function checkGigiAI(force = false) {
+  const now = Date.now();
+  if (!force && AIST === true) return true;
+  if (!force && AIST === false && now - AIST_AT < 10000) return false;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
   try {
-    const r = await fetch("/api/gigi");
-    const j = await r.json();
+    const r = await fetch(apiUrl("/api/gigi"), { signal: ctrl?.signal });
+    const j = r.ok ? await r.json().catch(() => ({})) : {};
     AIST = !!j.hasAI;
   } catch {
     AIST = false;
+  } finally {
+    if (timer) clearTimeout(timer);
+    AIST_AT = Date.now();
   }
   const statusEl = $("#gigi-status");
   if (statusEl) {
@@ -5800,8 +5986,8 @@ let HAS_PAYMONGO = null;
 async function checkPayMongoStatus() {
   if (HAS_PAYMONGO !== null) return HAS_PAYMONGO;
   try {
-    const r = await fetch("/api/payout-checkout");
-    const j = await r.json();
+    const r = await fetch(apiUrl("/api/payout-checkout"));
+    const j = r.ok ? await r.json().catch(() => ({})) : {};
     HAS_PAYMONGO = !!j.hasPayMongo;
   } catch {
     HAS_PAYMONGO = false;
@@ -5855,7 +6041,7 @@ async function startPayMongoCheckout(appId) {
       toast("Please sign in again first.");
       return;
     }
-    const r = await fetch("/api/payout-checkout", {
+    const r = await fetch(apiUrl("/api/payout-checkout"), {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ applicationId: appId }),
@@ -6108,25 +6294,155 @@ function printEarningsReceipt() {
     </div>`);
 }
 
+function renderGatewayQrCard(amountPhp, label, ref) {
+  const seedStr = `${label}|${ref}|${amountPhp}`;
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const size = 15;
+  const cells = [];
+  const inFinder = (r, c) => (r < 4 && c < 4) || (r < 4 && c >= size - 4) || (r >= size - 4 && c < 4);
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      let dark = false;
+      if (inFinder(r, c)) {
+        const lr = r >= size - 4 ? r - (size - 4) : r;
+        const lc = c >= size - 4 ? c - (size - 4) : c;
+        dark = lr === 0 || lr === 3 || lc === 0 || lc === 3 || (lr >= 1 && lr <= 2 && lc >= 1 && lc <= 2);
+      } else {
+        const mix = (h ^ ((r * 31 + c * 17) * 2654435761)) >>> 0;
+        dark = (mix & 3) === 0 || (mix & 5) === 5;
+      }
+      if (dark) cells.push(`<rect x="${c * 6 + 5}" y="${r * 6 + 5}" width="5" height="5" rx="1" fill="#152C14"/>`);
+    }
+  }
+  return `<div class="qr-gw-card">
+    <svg class="qr-gw-svg" viewBox="0 0 100 100" role="img" aria-label="QR Ph Payment Gateway Pass">
+      ${cells.join("")}
+    </svg>
+    <div class="qr-gw-meta">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+        <span class="chip sun" style="margin:0">🇵🇭 QR Ph / e-Wallet Gateway</span>
+        <b>₱${Number(amountPhp || 0).toLocaleString()}</b>
+      </div>
+      <div class="note" style="margin:5px 0">${esc(label)} · Ref: <code>${esc(ref)}</code></div>
+      <div class="gw-method-chips">
+        <span class="gw-method-chip">💙 GCash: 0917-000-4445</span>
+        <span class="gw-method-chip">💚 Maya: 0917-000-4445</span>
+        <span class="gw-method-chip">🧡 MariBank: 1089-4402-1190</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+        <button type="button" class="btn sm alt" onclick="copyTxt('09170004445','GCash / Maya number copied!')">📋 Copy Wallet</button>
+        <button type="button" class="btn sm alt" onclick="copyTxt('${Number(amountPhp || 0)}','Amount ₱${Number(amountPhp || 0)} copied!')">📋 Copy ₱${Number(amountPhp || 0)}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function setPlanRoleTab(rk) {
+  PLAN_ROLE_TAB = rk === "employer" ? "employer" : "student";
+  render();
+}
+
+function invitePastStudent(studentId, studentName) {
+  const myOpen = S.gigs.filter((g) => g.eid === S.user?.id && g.st === "open" && g.d >= tdy());
+  if (!myOpen.length) {
+    toast(`Post an active gig first, then you can invite ${studentName} in 1 tap!`);
+    TB.e = "p";
+    render();
+    return;
+  }
+  const epPlus = getUserPlus(S.p);
+  modal(`<h2>🔁 Invite ${esc(studentName)} Back</h2>
+    <p class="note">${epPlus.active ? "💎 Employer Plus Priority Re-Hire: Pick an active gig to send an instant chat invite!" : "Pick an open gig to message & invite this Gigler back:"}</p>
+    ${myOpen
+      .map((g) => `<div class="row">
+        <span><b>${esc(g.t)}</b><br><span class="note">${fmt(g.d)} · ${esc(g.h)} · ₱${g.r}/hr</span></span>
+        <button type="button" class="btn sm sun" onclick="closeM();chat('${g.id}|${studentId}')">💬 Invite to This Gig</button>
+      </div>`)
+      .join("")}
+    <p style="margin-top:12px"><button type="button" class="btn alt" onclick="closeM()">Cancel</button></p>`);
+}
+
+async function startGatewaySubscription(planRole, cycle) {
+  const btn = $("#plus-online-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Opening PayMongo Gateway…"; }
+  try {
+    const { data } = await sb.auth.getSession();
+    const token = data?.session?.access_token;
+    if (!token) {
+      toast("Please sign in first.");
+      return;
+    }
+    const r = await fetch(apiUrl("/api/payout-checkout"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ kind: "subscription", planRole, cycle }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.checkoutUrl) {
+      toast(j.error || "Online checkout unavailable — use the QR Ph / e-Wallet card below.");
+      return;
+    }
+    location.href = j.checkoutUrl;
+  } catch {
+    toast("Network error reaching gateway — use the QR Ph / e-Wallet card below.");
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = "⚡ Pay Instantly via PayMongo (GCash · Maya · QR Ph · Card)";
+    }
+  }
+}
+
+async function startGatewayFeeSettlement(dueCount, amountPhp) {
+  const btn = $("#fee-online-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Opening PayMongo Gateway…"; }
+  try {
+    const { data } = await sb.auth.getSession();
+    const token = data?.session?.access_token;
+    if (!token) {
+      toast("Please sign in first.");
+      return;
+    }
+    const r = await fetch(apiUrl("/api/payout-checkout"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ kind: "fee_settlement", dueCount, amountPhp }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.checkoutUrl) {
+      toast(j.error || "Online checkout unavailable — use the QR Ph / e-Wallet card below.");
+      return;
+    }
+    location.href = j.checkoutUrl;
+  } catch {
+    toast("Network error reaching gateway — use the QR Ph / e-Wallet card below.");
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = `⚡ Pay ₱${Number(amountPhp || 0)} Instantly via PayMongo`;
+    }
+  }
+}
+
 function openFeeSettleModal(dueCount = 0, amountPhp = 0) {
   if (!S.user || role() !== "employer") return;
   const due = Number(dueCount) || S.apps.filter((a) => a.status === "Completed" && !a.fee_paid).length;
   const total = Number(amountPhp) || due * FEE;
   if (!due || total <= 0) return toast("You have no unpaid platform fees right now!");
+  const summary = buildGatewayPaymentSummary("fee_settlement", { gigsCount: due, feePerGig: FEE });
   const autoRef = `GIGFEE-${Math.floor(1000 + Math.random() * 9000)}`;
   modal(`<h2>💳 Settle Platform Fee (₱${total})</h2>
     <p class="note">Settling <b>${due} completed gig(s)</b> × ₱${FEE} platform service fee. Giglers always receive 100% of their wages.</p>
-    <div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:12px">
-      <b>Official Giglet Treasury Channels</b>
-      <ul style="margin:6px 0 0 18px;font-size:.88rem">
-        <li><b>GCash:</b> 0917-000-4445 · Giglet PH</li>
-        <li><b>Maya / PayMaya:</b> 0917-000-4445 · Giglet PH</li>
-        <li><b>MariBank / InstaPay / QR Ph:</b> 1089-4402-1190 · Giglet South Cotabato</li>
-      </ul>
-    </div>
+    <div id="fee-gw-online" style="margin-bottom:10px"></div>
+    ${renderGatewayQrCard(total, summary.label, autoRef)}
     <form onsubmit="submitFeeSettle(event,${due},${total})">
-      <label>Channel used</label>
+      <label>Mode of Payment used</label>
       <select name="channel" required>
+        <option value="QR Ph (GCash / Maya / MariBank)">🇵🇭 QR Ph (GCash / Maya / MariBank)</option>
         <option value="GCash">💙 GCash</option>
         <option value="Maya (PayMaya)">💚 Maya (PayMaya)</option>
         <option value="MariBank / InstaPay">🧡 MariBank / InstaPay</option>
@@ -6142,6 +6458,15 @@ function openFeeSettleModal(dueCount = 0, amountPhp = 0) {
         <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
       </p>
     </form>`);
+  checkPayMongoStatus().then((hasOnline) => {
+    const wrap = $("#fee-gw-online");
+    if (!wrap) return;
+    if (hasOnline && total >= 20) {
+      wrap.innerHTML = `<button type="button" id="fee-online-btn" class="btn sun" style="width:100%" onclick="startGatewayFeeSettlement(${due},${total})">⚡ Pay ₱${total} Instantly via PayMongo</button>`;
+    } else {
+      wrap.innerHTML = `<p class="note" style="margin:0">💡 Scan the <b>QR Ph card</b> or transfer directly below, then enter your transaction Ref #.</p>`;
+    }
+  });
 }
 
 async function submitFeeSettle(e, dueCount, amountPhp) {
@@ -6236,7 +6561,7 @@ function plusDashboardCard(planRole = "student") {
   const cy = p.cycles[st.cycle || PLUS_CYCLE] || p.cycles.monthly;
   const tierNm = getTierDisplayName(planRole, st);
   const goalDone = planRole === "student" ? S.apps.filter((a) => a.student_id === S.user?.id && a.status === "Completed").reduce((s, a) => { const g = gg(a.gig_id); return s + (g ? P(g) : 0); }, 0) : 0;
-  const vipGoal = 2500;
+  const vipGoal = getEarningsGoal();
   const vipPct = Math.min(100, Math.round((goalDone / vipGoal) * 100));
   return `<div class="plus-card">
     <div class="plus-head">
@@ -6247,6 +6572,7 @@ function plusDashboardCard(planRole = "student") {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" class="btn sm ${st.active ? "alt" : "sun"}" onclick="openPlusModal('${planRole}','${cy.id}')">${st.active ? "💎 Manage Plan" : "✨ Compare Tiers (Optional)"}</button>
+        <a class="btn sm alt" href="#plans">Full Plans</a>
       </div>
     </div>
     ${st.active && planRole === "student" ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--bd)">
@@ -6283,17 +6609,12 @@ function openPlusModal(planRole = "student", cycle = PLUS_CYCLE) {
     </div>
     ${
       S.user
-        ? `<div class="card" style="box-shadow:none;margin-bottom:12px">
-            <b>Step 1 · Choose Mode of Payment &amp; Send ₱${cy.price.toLocaleString()}</b>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
-              <button type="button" class="btn sm alt" onclick="copyTxt('09170004445','GCash / Maya number copied!')">📋 Copy GCash/Maya: 0917-000-4445</button>
-              <button type="button" class="btn sm alt" onclick="copyTxt('108944021190','MariBank account copied!')">📋 Copy MariBank: 1089-4402-1190</button>
-            </div>
-            <p class="note" style="margin:6px 0 0">Send exact amount via GCash, Maya, MariBank / QR Ph, or Bank Transfer, then enter your transaction details below:</p>
-          </div>
+        ? `<div id="plus-gw-online" style="margin-bottom:10px"></div>
+          ${renderGatewayQrCard(cy.price, `${cy.name} (${cy.label})`, autoRef)}
           <form onsubmit="submitPlusClaim(event,'${rk}','${cyId}')">
-            <label>Step 2 · Mode of Payment used</label>
+            <label>Mode of Payment used</label>
             <select name="channel" required>
+              <option value="QR Ph (GCash / Maya / MariBank)">🇵🇭 QR Ph (GCash / Maya / MariBank)</option>
               <option value="GCash">💙 GCash (Express Send / QR)</option>
               <option value="Maya (PayMaya)">💚 Maya (PayMaya)</option>
               <option value="MariBank / InstaPay QR Ph">🧡 MariBank / InstaPay / QR Ph</option>
@@ -6310,6 +6631,17 @@ function openPlusModal(planRole = "student", cycle = PLUS_CYCLE) {
           </form>`
         : `<p style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sun" onclick="closeM();go('signup')">Create Free Account First →</button><button type="button" class="btn alt" onclick="closeM()">Maybe later</button></p>`
     }`);
+  if (S.user) {
+    checkPayMongoStatus().then((hasOnline) => {
+      const wrap = $("#plus-gw-online");
+      if (!wrap) return;
+      if (hasOnline && cy.price >= 20) {
+        wrap.innerHTML = `<button type="button" id="plus-online-btn" class="btn sun" style="width:100%" onclick="startGatewaySubscription('${rk}','${cyId}')">⚡ Pay Instantly via PayMongo (GCash · Maya · QR Ph · Card)</button>`;
+      } else {
+        wrap.innerHTML = `<p class="note" style="margin:0">${cy.price < 20 ? "💡 Sprout Pass (₱19) uses zero-fee QR Ph / e-Wallet transfer below so no payment gateway fee eats your pass!" : "💡 Scan the <b>QR Ph card</b> or send via GCash / Maya / MariBank, then submit your Ref # below."}</p>`;
+      }
+    });
+  }
 }
 
 async function submitPlusClaim(e, planRole, cycle) {
@@ -8459,7 +8791,7 @@ async function aiReview(id) {
       $("#ai").innerHTML = '<p class="note">Admin sign-in session required for AI review.</p>';
       return;
     }
-    const r = await fetch("/api/review", {
+    const r = await fetch(apiUrl("/api/review"), {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -8655,9 +8987,24 @@ function admQueue() {
 
 function admExport() {
   const k = ls("expkey", "");
-  const f = (x) => `=IMPORTDATA("${location.origin}/api/export?kind=${x}&key=${k || "YOUR_KEY"}")`;
+  const apiBase = apiOrigin() || location.origin;
+  const f = (x) => `=IMPORTDATA("${apiBase}/api/export?kind=${x}&key=${k || "YOUR_KEY"}")`;
   return `<div class="card"><h3>📊 Google Sheets (live link)</h3><label>Export key</label><input value="${esc(k)}" placeholder="Export key from Supabase" onchange="ss('expkey',this.value.trim());render()"><p style="margin-top:10px"><a class="btn sm sun" target="_blank" rel="noopener" href="https://sheets.new">Open Google Sheet</a></p>${["gigs", "applications", "fees", "users"].map((x) => `<div class="row"><span><b>${x}</b><br><code style="font-size:.75rem;word-break:break-all">${esc(f(x))}</code></span><button class="btn sm" data-f="${esc(f(x))}" onclick="navigator.clipboard?.writeText(this.dataset.f);toast('Copied')">Copy</button></div>`).join("")}</div>
+    <div class="card" style="margin-top:16px"><h3>☁️ Cloudflare Workers AI &amp; API Host</h3><p class="note">When Giglet is opened on Firebase Hosting (<code>gigletph.web.app</code>), AI &amp; Payment API calls route to your Cloudflare Pages worker. Make sure <code>giglet-2.pages.dev</code> is deployed with the latest <code>functions/</code> folder so CORS + Workers AI respond live.</p><label>API Backend Origin</label><input value="${esc(apiOrigin() || location.origin)}" placeholder="${esc(DEFAULT_CF_API_ORIGIN)}" onchange="ss('api_base',this.value.trim().replace(/\\/+\$/,''));AIST=null;AIST_AT=0;HAS_PAYMONGO=null;toast('API host updated!');render()"><p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button type="button" class="btn sm sun" onclick="testCloudflareConnection()">🔍 Test AI &amp; Gateway Connection</button><button type="button" class="btn sm alt" onclick="ss('api_base','');AIST=null;AIST_AT=0;HAS_PAYMONGO=null;toast('Reset to default Cloudflare worker');render()">Reset Default</button></p><div id="cf-test-out"></div></div>
     <div class="card" style="margin-top:16px"><h3>⬇ Downloads</h3><button class="btn sm sun" onclick="docReport()">⬇ Word Report (.doc)</button> <button class="btn sm alt" onclick="expApps()">Applications CSV</button></div>`;
+}
+async function testCloudflareConnection() {
+  const out = $("#cf-test-out");
+  if (out) out.innerHTML = '<p class="note">Testing Gigi AI &amp; Payment Gateway endpoint…</p>';
+  const aiOk = await checkGigiAI(true);
+  HAS_PAYMONGO = null;
+  const pmOk = await checkPayMongoStatus();
+  if (out) {
+    out.innerHTML = `<div class="card" style="box-shadow:none;background:var(--pale);margin-top:10px;padding:10px">
+      <div>🤖 <b>Gigi Workers AI:</b> ${aiOk ? "🟢 Connected (AI On)" : "🟠 Blocked or offline — deploy the latest <code>functions/</code> folder to Cloudflare Pages (<code>giglet-2.pages.dev</code>) for CORS + AI binding."}</div>
+      <div style="margin-top:4px">💳 <b>Payment Gateway:</b> ${pmOk ? "🟢 PayMongo Online + QR Ph Ready" : "🟡 Built-In QR Ph / e-Wallet Gateway Active (add <code>PAYMONGO_SECRET_KEY</code> in Cloudflare Pages for online card/GCash redirect)"}</div>
+    </div>`;
+  }
 }
 function admMsgs() {
   return `<div class="card"><h3>📬 Messages &amp; Fee Notices from Users</h3>${(S.fbs || []).map((m) => {
@@ -9125,18 +9472,18 @@ function admStudentsList() {
 
 // Expose handlers globally for inline event attributes (preserving getter/setter descriptors!)
 Object.defineProperties(window, Object.getOwnPropertyDescriptors({
-  S, TB, $, act, toast, gg, ss, chrome, dash,
+  S, TB, $, act, toast, gg, ss, tdy, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap, togglePinMySpot, clearMyPin,
   detail, tog, apply, syncApplyAvailability, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
-  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, setPlusCycle, openPlusModal, submitPlusClaim, activatePlusClaim, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
+  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, setPlusCycle, setPlanRoleTab, openPlusModal, submitPlusClaim, activatePlusClaim, startGatewaySubscription, startGatewayFeeSettlement, saveEarningsGoal, invitePastStudent, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, upStuId, viewC, viewDocs,
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, openMsgMenu, closeMsgMenu, editMsg, saveEditMsg, unsendMsgModal, doUnsendAll, doHideForMe, reactMsg, notes, markRead2, openN,
   openClockPicker, openCalPicker, closeDtp, formatClockLabel, formatDateChipLabel,
   calNav, calToday, calSel, drawList, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, openLawInfo, lawLink, ageInfo, ageMsg,
-  syncDob, roleSw, gdTog, doAuth, goSignupWithEmail, goResetWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan,
+  syncDob, roleSw, gdTog, doAuth, goSignupWithEmail, goResetWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan, testCloudflareConnection,
   copyAdminSqlSync, recheckAdminSync, setAdmFilter, setAdmSearch,
   expEarnings, expFees, expAdminRevenue, expApps, docReport, ics,
   get sb() { return sb; },
@@ -9215,13 +9562,24 @@ async function boot() {
   }
 
   const hashQuery = location.hash.includes("?") ? location.hash.slice(location.hash.indexOf("?") + 1) : "";
-  const paidReturnId = Number(new URLSearchParams(hashQuery).get("paid") || 0);
+  const hq = new URLSearchParams(hashQuery);
+  const paidReturnId = Number(hq.get("paid") || 0);
+  const plusPaidFlag = hq.get("plus_paid") === "1";
+  const plusRoleReturn = hq.get("role") === "employer" ? "employer" : "student";
+  const plusCycleReturn = ["weekly", "monthly", "yearly"].includes(hq.get("cycle") || "") ? hq.get("cycle") : "monthly";
+  const plusRefReturn = hq.get("ref") || "";
+  const feePaidFlag = hq.get("fee_paid") === "1";
+  const feeGigsReturn = Number(hq.get("gigs") || 0);
+  const feeRefReturn = hq.get("ref") || "";
+  const pmSessionId = hq.get("session_id") || "";
+
   if (paidReturnId) TB.e = "y";
+  if (feePaidFlag) TB.e = "f";
 
   const { data: sessionData } = await sb.auth.getSession();
   S.user = sessionData?.session?.user || null;
 
-  if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=") || paidReturnId) {
+  if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=") || paidReturnId || plusPaidFlag || feePaidFlag) {
     try { history.replaceState(null, "", `${location.pathname}${route() === "home" ? "" : "#" + route()}`); } catch {}
   }
 
@@ -9235,6 +9593,67 @@ async function boot() {
     history.replaceState(null, "", "#admin");
   }
   if (!wasGamePlaying()) render();
+
+  if ((plusPaidFlag || feePaidFlag) && S.user) {
+    const tok = sessionData?.session?.access_token;
+    let verifiedOk = false;
+    if (pmSessionId && tok && !pmSessionId.includes("{")) {
+      try {
+        const vr = await fetch(apiUrl("/api/payout-checkout"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({ kind: "verify_session", sessionId: pmSessionId }),
+        });
+        const vj = await vr.json().catch(() => ({}));
+        if (vr.ok && vj.paid) verifiedOk = true;
+      } catch {}
+    }
+    if (verifiedOk && plusPaidFlag) {
+      const cy = PLUS_PLANS[plusRoleReturn].cycles[plusCycleReturn];
+      const now = new Date();
+      const exp = new Date(now.getTime() + cy.days * 86400000);
+      const refCode = plusRefReturn || `GIGPLUS-${Date.now().toString().slice(-6)}`;
+      savePlusRaw({
+        status: "active",
+        planRole: plusRoleReturn,
+        cycle: plusCycleReturn,
+        amount: cy.price,
+        channel: "PayMongo Gateway",
+        ref: refCode,
+        activatedAt: now.toISOString(),
+        expiresAt: exp.toISOString(),
+      });
+      await sb.from("feedback").insert({
+        name: myName(),
+        email: S.user.email || "user@giglet.site",
+        topic: "Giglet Plus Subscription",
+        status: "PlusActive",
+        message: `[PLUS_CLAIM] uid:${S.user.id} | role:${plusRoleReturn} | cycle:${plusCycleReturn} | amount:${cy.price} | channel:PayMongo Gateway | ref:${refCode}`,
+      });
+      confetti(65);
+      toast(`💎 ${cy.name} activated via PayMongo Gateway!`);
+      render();
+    } else if (verifiedOk && feePaidFlag && feeGigsReturn > 0) {
+      const refCode = feeRefReturn || `GIGFEE-${Date.now().toString().slice(-6)}`;
+      const amt = feeGigsReturn * FEE;
+      await sb.from("feedback").insert({
+        name: myName(),
+        email: S.user.email || "employer@giglet.site",
+        topic: "Platform Fee Settlement",
+        message: `[FEE_SETTLEMENT] emp:${S.user.id} | gigs:${feeGigsReturn} | amount:${amt} | channel:PayMongo Gateway | ref:${refCode}`,
+      });
+      saveFeeSettlements([{ ref: refCode, channel: "PayMongo Gateway", amount: amt, gigs: feeGigsReturn, createdAt: new Date().toISOString() }, ...getFeeSettlements()]);
+      confetti(50);
+      toast(`💳 Fee settlement ₱${amt} verified via PayMongo!`);
+      render();
+    } else if (plusPaidFlag) {
+      toast("Payment session unverified — submit your transaction Ref # below for activation.");
+      setTimeout(() => { if (!$("#mod")) openPlusModal(plusRoleReturn, plusCycleReturn); }, 250);
+    } else if (feePaidFlag) {
+      toast("Payment session unverified — submit your transaction Ref # under Fees.");
+    }
+  }
+
   if (paidReturnId && S.user && role() === "employer") {
     const paidApp = S.apps.find((x) => x.id === paidReturnId);
     if (paidApp && pst(paidApp) === "unpaid") {

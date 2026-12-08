@@ -247,10 +247,17 @@ export function matchGigiGigs(query, gigs, empMap = {}) {
   const wantsOnline = /\bonline\b|\bremote\b|\bwfh\b/.test(q);
   const wantsWeekend = /\bweekend\b|\bsaturday\b|\bsunday\b|\bsabado\b|\blinggo\b/.test(q);
 
+  const STOP_WORDS = new Set([
+    "gig", "gigs", "find", "free", "need", "near", "what", "when", "can", "the", "for", "with", "this", "that", "any",
+    "show", "suggest", "recommend", "hello", "hellooo", "hey", "gigi", "did", "miss", "missed", "you", "your", "are",
+    "was", "were", "have", "has", "had", "not", "but", "just", "really", "very", "too", "much", "more", "how", "who",
+    "why", "please", "pls", "po", "naman", "lang", "ako", "ikaw", "ka", "din", "rin", "nga", "ba", "like", "love",
+    "cute", "nice", "good", "great", "day", "today", "there", "here", "about", "from", "into", "some", "want",
+  ]);
   const keywords = q
     .replace(/[^\w\s]/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !["gig", "gigs", "find", "free", "need", "near", "what", "when", "can", "the", "for", "with", "this", "that", "any", "show", "suggest", "recommend"].includes(w));
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !/^(.)\1+$/.test(w));
 
   const scored = gigs.map((g) => {
     let score = 0;
@@ -265,7 +272,8 @@ export function matchGigiGigs(query, gigs, empMap = {}) {
       if (day === 0 || day === 6) score += 25;
     }
     for (const kw of keywords) {
-      if (text.includes(kw)) score += 15;
+      const safeKw = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`\\b${safeKw}`, "i").test(text)) score += 15;
     }
     if (empMap[g.eid]?.verified) score += 5;
     return { gig: g, score };
@@ -275,7 +283,7 @@ export function matchGigiGigs(query, gigs, empMap = {}) {
   if (filtered.length) return filtered.slice(0, 3).map((x) => x.gig);
 
   // If user asked generally for top/best/available gigs, return top 3
-  if (/recommend|suggest|best|top|open|available|find|hanap|pangita|mangita|gig/.test(q)) {
+  if (/recommend|suggest|best|top|open|available|find|hanap|pangita|mangita|\bgigs?\b/.test(q)) {
     return [...gigs]
       .sort((a, b) => (empMap[b.eid]?.verified ? 1 : 0) - (empMap[a.eid]?.verified ? 1 : 0) || b.r - a.r)
       .slice(0, 3);
@@ -1391,3 +1399,103 @@ export function computeSubscriptionRevenue(fbs = []) {
   return { totalPhp, activeCount, pendingCount, byCycle, claims };
 }
 
+export function buildGatewayPaymentSummary(kind = "subscription", opts = {}) {
+  if (kind === "subscription") {
+    const rk = opts.planRole === "employer" ? "employer" : "student";
+    const cyId = ["weekly", "monthly", "yearly"].includes(opts.cycle) ? opts.cycle : "monthly";
+    const cy = PLUS_PLANS[rk].cycles[cyId];
+    return {
+      kind: "subscription",
+      planRole: rk,
+      cycle: cyId,
+      tierName: cy.name,
+      days: cy.days,
+      amountPhp: cy.price,
+      label: `Giglet ${PLUS_PLANS[rk].title} — ${cy.name} (${cy.label})`,
+      refPrefix: rk === "employer" ? "GIGPLUS-EMP" : "GIGPLUS-STU",
+      supportsPayMongo: cy.price >= 20,
+    };
+  }
+  if (kind === "fee_settlement") {
+    const gigsCount = Math.max(0, Number(opts.gigsCount) || 0);
+    const feePerGig = Math.max(1, Number(opts.feePerGig) || FEE);
+    const amountPhp = Math.round(gigsCount * feePerGig);
+    return {
+      kind: "fee_settlement",
+      gigsCount,
+      feePerGig,
+      amountPhp,
+      label: `Giglet Platform Fee Settlement (${gigsCount} completed gig${gigsCount === 1 ? "" : "s"})`,
+      refPrefix: "GIGFEE",
+      supportsPayMongo: amountPhp >= 20,
+    };
+  }
+  const amountPhp = Math.max(0, Math.round(Number(opts.amountPhp) || 0));
+  return {
+    kind: "payout",
+    amountPhp,
+    label: String(opts.label || "Giglet Payout"),
+    refPrefix: "GIGLET",
+    supportsPayMongo: amountPhp >= 20,
+  };
+}
+
+export function buildSouthCotabatoPayInsights(gigs = [], completedApps = [], opts = {}) {
+  const gigList = Array.isArray(gigs) ? gigs : [];
+  const apps = Array.isArray(completedApps) ? completedApps : [];
+  const goalPhp = Math.max(500, Math.min(50000, Number(opts.goalPhp) || 2500));
+
+  const openGigs = gigList.filter((g) => g && (g.st || g.status) === "open");
+  const byCategory = new Map();
+  const byTown = new Map();
+  let totalRates = 0;
+  let rateCount = 0;
+
+  for (const g of openGigs) {
+    const rate = Number(g.r ?? g.rate ?? 0) || 0;
+    if (rate <= 0) continue;
+    rateCount += 1;
+    totalRates += rate;
+    const cat = String(g.c || g.category || "Other");
+    const town = String(g.m || g.municipality || "South Cotabato");
+    const cRec = byCategory.get(cat) || { category: cat, count: 0, sumRate: 0, maxRate: 0 };
+    cRec.count += 1;
+    cRec.sumRate += rate;
+    cRec.maxRate = Math.max(cRec.maxRate, rate);
+    byCategory.set(cat, cRec);
+
+    const tRec = byTown.get(town) || { town, count: 0, sumRate: 0 };
+    tRec.count += 1;
+    tRec.sumRate += rate;
+    byTown.set(town, tRec);
+  }
+
+  const topCategories = Array.from(byCategory.values())
+    .map((x) => ({ ...x, avgRate: Math.round(x.sumRate / x.count) }))
+    .sort((a, b) => b.avgRate - a.avgRate || b.count - a.count)
+    .slice(0, 4);
+
+  const topTowns = Array.from(byTown.values())
+    .map((x) => ({ ...x, avgRate: Math.round(x.sumRate / x.count) }))
+    .sort((a, b) => b.count - a.count || b.avgRate - a.avgRate)
+    .slice(0, 4);
+
+  const gigMap = new Map(gigList.filter(Boolean).map((g) => [g.id, g]));
+  let earnedPhp = 0;
+  for (const a of apps) {
+    if (!a || a.status !== "Completed") continue;
+    const g = gigMap.get(a.gig_id);
+    if (g) earnedPhp += calculatePay(g);
+  }
+
+  return {
+    goalPhp,
+    earnedPhp,
+    goalPct: Math.min(100, Math.round((earnedPhp / goalPhp) * 100)),
+    remainingToGoal: Math.max(0, goalPhp - earnedPhp),
+    avgMarketRate: rateCount ? Math.round(totalRates / rateCount) : MIN_RATE,
+    openGigCount: openGigs.length,
+    topCategories,
+    topTowns,
+  };
+}
