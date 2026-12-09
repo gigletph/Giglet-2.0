@@ -1,18 +1,18 @@
 // Giglet service worker: network-first, so deploys always show immediately; cached copy only when offline.
-const V = "giglet-v30";
+const V = "giglet-v31";
 const CORE = [
   "/",
   "/index.html",
-  "/css/app.css?v=30",
-  "/js/app.js?v=30",
-  "/js/logic.js?v=30",
-  "/js/learn.js?v=30",
-  "/js/i18n.js?v=30",
-  "/js/mascot.js?v=30",
-  "/js/animations.js?v=30",
-  "/js/game.js?v=30",
-  "/js/qr.js?v=30",
-  "/assets/gigi-logo.png?v=30",
+  "/css/app.css?v=31",
+  "/js/app.js?v=31",
+  "/js/logic.js?v=31",
+  "/js/learn.js?v=31",
+  "/js/i18n.js?v=31",
+  "/js/mascot.js?v=31",
+  "/js/animations.js?v=31",
+  "/js/game.js?v=31",
+  "/js/qr.js?v=31",
+  "/assets/gigi-logo.png?v=31",
   "/favicon.ico",
   "/favicon-48x48.png",
   "/favicon-96x96.png",
@@ -20,7 +20,7 @@ const CORE = [
   "/favicon.svg",
   "/icon-192.png",
   "/icon-512.png",
-  "/og-image.png?v=30",
+  "/og-image.png?v=31",
   "/manifest.webmanifest",
 ];
 

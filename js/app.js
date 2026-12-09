@@ -65,13 +65,13 @@ import {
   SITE_THEME_PRESETS,
   normalizeSiteTheme,
   computeReadableThemeVars,
-} from "./logic.js?v=30";
-import { LANGUAGES, getTX } from "./i18n.js?v=30";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=30";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=30";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=30";
-import { mountPondGame, destroyPondGame } from "./game.js?v=30";
-import { encodeQrMatrix, renderQrSvg, drawQrToCanvas } from "./qr.js?v=30";
+} from "./logic.js?v=31";
+import { LANGUAGES, getTX } from "./i18n.js?v=31";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=31";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=31";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=31";
+import { mountPondGame, destroyPondGame } from "./game.js?v=31";
+import { encodeQrMatrix, renderQrSvg, drawQrToCanvas } from "./qr.js?v=31";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -1373,7 +1373,7 @@ function chrome() {
     : "";
   $("#nav").innerHTML = `
     <div class="logo" role="link" tabindex="0" aria-label="Giglet home" onclick="go('home')" onkeydown="if(event.key==='Enter')go('home')">
-      <img class="logo-img" src="/assets/gigi-logo.png?v=30" alt="Giglet 3D Gigi mascot" width="38" height="38">
+      <img class="logo-img" src="/assets/gigi-logo.png?v=31" alt="Giglet 3D Gigi mascot" width="38" height="38">
       <span>Giglet</span>
       <button class="age" onclick="event.stopPropagation();ageInfo()" aria-label="Age requirements 15+">15+</button>
     </div>
@@ -1451,7 +1451,7 @@ function chrome() {
     ft.className = "foot";
     ft.innerHTML = `<div class="wrap"><div class="cols">
       <div>
-        <h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=30" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4>
+        <h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=31" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4>
         <p class="note">${esc(tx.footer.desc)}</p>
         <button type="button" class="foot-qr-card" onclick="openShareQrModal()">
           <span class="foot-qr-mini">${miniQrSvg}</span>
@@ -1564,7 +1564,7 @@ function renderShareQrModal() {
     <div class="qr-share-stage" id="qr-poster-area">
       <div class="qr-frame">${svgHtml}</div>
       <div class="qr-crest">
-        <img src="/assets/gigi-logo.png?v=30" alt="" width="22" height="22" style="border-radius:6px;background:#fff;padding:1px">
+        <img src="/assets/gigi-logo.png?v=31" alt="" width="22" height="22" style="border-radius:6px">
         <span>Giglet · South Cotabato 15+</span>
       </div>
       <div class="qr-url-pill">${esc(url)}</div>
@@ -3583,7 +3583,7 @@ function openSchoolCompliancePacket() {
     <div class="packet-sheet">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid #1E4427;padding-bottom:12px;margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="/assets/gigi-logo.png?v=30" alt="Giglet" width="44" height="44" style="border-radius:12px">
+          <img src="/assets/gigi-logo.png?v=31" alt="Giglet" width="44" height="44" style="border-radius:12px">
           <div>
             <h2 style="margin:0">Giglet Student Employment &amp; School Coordination Certificate</h2>
             <p class="note" style="margin:2px 0 0">South Cotabato Micro-Employment Platform · DOLE DO 149-16 · RA 9231 · RA 11930 · RA 10173</p>
@@ -3646,7 +3646,7 @@ function auth(su) {
   return `<section class="auth-shell">
     <div class="card auth-card">
       <div class="auth-brand">
-        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=30" alt="Giglet 3D Gigi logo" width="44" height="44">
+        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=31" alt="Giglet 3D Gigi logo" width="44" height="44">
         <span>Giglet</span>
       </div>
       <div class="auth-seg" role="tablist" aria-label="Authentication mode">
@@ -5561,7 +5561,7 @@ function setGigiHeadMood(mood = "happy", pop = false) {
   const el = $("#gigi-head-ava");
   if (!el) return;
   el.innerHTML = mood === "happy"
-    ? '<img src="/assets/gigi-logo.png?v=30" alt="Gigi" class="logo-img" width="28" height="28">'
+    ? '<img src="/assets/gigi-logo.png?v=31" alt="Gigi" class="logo-img" width="28" height="28">'
     : gigi(mood, "", 26);
   if (pop) {
     el.classList.remove("pop");
