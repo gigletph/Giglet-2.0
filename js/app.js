@@ -65,12 +65,13 @@ import {
   SITE_THEME_PRESETS,
   normalizeSiteTheme,
   computeReadableThemeVars,
-} from "./logic.js?v=28";
-import { LANGUAGES, getTX } from "./i18n.js?v=28";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=28";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=28";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=28";
-import { mountPondGame, destroyPondGame } from "./game.js?v=28";
+} from "./logic.js?v=30";
+import { LANGUAGES, getTX } from "./i18n.js?v=30";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=30";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=30";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=30";
+import { mountPondGame, destroyPondGame } from "./game.js?v=30";
+import { encodeQrMatrix, renderQrSvg, drawQrToCanvas } from "./qr.js?v=30";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -1372,7 +1373,7 @@ function chrome() {
     : "";
   $("#nav").innerHTML = `
     <div class="logo" role="link" tabindex="0" aria-label="Giglet home" onclick="go('home')" onkeydown="if(event.key==='Enter')go('home')">
-      <img class="logo-img" src="/assets/gigi-logo.png?v=28" alt="Giglet 3D Gigi mascot" width="38" height="38">
+      <img class="logo-img" src="/assets/gigi-logo.png?v=30" alt="Giglet 3D Gigi mascot" width="38" height="38">
       <span>Giglet</span>
       <button class="age" onclick="event.stopPropagation();ageInfo()" aria-label="Age requirements 15+">15+</button>
     </div>
@@ -1440,18 +1441,27 @@ function chrome() {
     }
   }
 
-  // Localized footer with clean crawlable URLs for sitelinks
+  // Localized footer with clean crawlable URLs for sitelinks + Website QR card
   const ft = document.querySelector("footer");
   if (ft) {
     const fl = (k, label) =>
       `<a href="/${k}" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('${k}');}">${label}</a>`;
+    const qrSiteUrl = /^https:\/\/giglet\.site$/i.test(location.origin) ? "https://giglet.site" : location.origin;
+    const miniQrSvg = renderQrSvg(qrSiteUrl, { size: 56, quiet: 2, dark: "#152C14", light: "#FFFFFF" });
     ft.className = "foot";
     ft.innerHTML = `<div class="wrap"><div class="cols">
-      <div><h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=28" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4><p class="note">${esc(tx.footer.desc)}</p></div>
+      <div>
+        <h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=30" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4>
+        <p class="note">${esc(tx.footer.desc)}</p>
+        <button type="button" class="foot-qr-card" onclick="openShareQrModal()">
+          <span class="foot-qr-mini">${miniQrSvg}</span>
+          <span><b style="display:block;font-size:.9rem">📱 Website QR Code</b><small style="opacity:.88;font-size:.76rem">Tap to scan, download PNG, or print poster</small></span>
+        </button>
+      </div>
       <div><h4>${esc(tx.footer.students)}</h4>${fl("gigs", esc(tx.nav.find))}${fl("map", esc(tx.nav.map))}${fl("learn", "Learning Corner")}${fl("parents", "For parents")}</div>
       <div><h4>${esc(tx.footer.employers)}</h4>${fl("hire", esc(tx.nav.hire))}${u ? fl(dash(), "Open Dashboard") : fl("signup", esc(tx.nav.signup))}</div>
       <div><h4>${esc(tx.footer.help)}</h4>${fl("plans", "Plans &amp; Pricing")}${fl("safety", esc(tx.nav.safety))}${fl("faq", esc(tx.footer.faq))}${fl("contact", esc(tx.footer.contact))}</div>
-      <div><h4>${esc(tx.footer.legal)}</h4><a href="#" onclick="terms();return false">${esc(tx.footer.terms)}</a><a href="#" onclick="priv();return false">${esc(tx.footer.privacy)}</a>${fl("about", esc(tx.nav.about))}</div>
+      <div><h4>${esc(tx.footer.legal)}</h4><a href="#" onclick="terms();return false">${esc(tx.footer.terms)}</a><a href="#" onclick="priv();return false">${esc(tx.footer.privacy)}</a>${fl("about", esc(tx.nav.about))}<a href="#" onclick="openShareQrModal();return false">📱 Website QR Code</a></div>
     </div><p class="note" style="margin-top:18px">© ${new Date().getFullYear()} Giglet · South Cotabato, Philippines · ${esc(tx.brand.tagline)}</p></div>`;
   }
 }
@@ -1502,6 +1512,7 @@ function menu() {
     ${I("shield", "Safety Center", "closeM();go('safety')")}
     ${I("info", "FAQ & help", "closeM();go('faq')")}
     ${I("mail", "Contact us", "closeM();go('contact')")}
+    ${I("star", "📱 Website QR Code", "openShareQrModal()")}
     <div class="row" style="border:0">
       <span>${ic("globe")} Language</span>
       <select aria-label="Language" style="width:auto" onchange="setLang(this.value)">
@@ -1515,6 +1526,99 @@ function menu() {
     ${u ? `<div class="row" style="border:0"><span>✉️ Email alerts</span><button class="btn sm alt" onclick="togEmail()">${u.email_notifs === false ? "Off · turn on" : "On · turn off"}</button></div>` : ""}
     ${u ? `<button class="btn bad" style="width:100%;margin-top:12px" onclick="logout()">${ic("out")} ${esc(tx.nav.out)}</button>` : ""}
   `);
+}
+
+let QR_MODAL_STATE = { url: "", title: "Share Giglet Website QR", sub: "Scan with any phone camera to open Giglet." };
+
+function openShareQrModal(customUrl = "", customTitle = "", customSub = "") {
+  const defaultLive = location.origin && !/127\.0\.0\.1|localhost/i.test(location.hostname) ? location.origin : "https://giglet.site";
+  QR_MODAL_STATE = {
+    url: String(customUrl || defaultLive).trim(),
+    title: customTitle || "📱 Giglet Website QR Code",
+    sub: customSub || "Scan with any smartphone camera to open Giglet instantly.",
+    hasCustom: !!customUrl,
+  };
+  renderShareQrModal();
+}
+
+function setQrTarget(targetUrl) {
+  QR_MODAL_STATE.url = String(targetUrl || "https://giglet.site").trim();
+  renderShareQrModal();
+}
+
+function renderShareQrModal() {
+  const url = QR_MODAL_STATE.url || "https://giglet.site";
+  const svgHtml = renderQrSvg(url, { size: 210, quiet: 3, dark: "#152C14", light: "#FFFFFF" });
+  const curOrigin = location.origin || "https://giglet.site";
+  const showToggle = !QR_MODAL_STATE.hasCustom && curOrigin !== "https://giglet.site";
+  modal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <h2 style="margin:0">${esc(QR_MODAL_STATE.title)}</h2>
+      <button type="button" class="btn sm alt" onclick="closeM()" aria-label="Close">×</button>
+    </div>
+    <p class="note" style="margin:4px 0 8px">${esc(QR_MODAL_STATE.sub)}</p>
+    ${showToggle ? `<div style="text-align:center"><div class="qr-toggle-row" role="group" aria-label="Choose QR destination">
+      <button type="button" class="${url === "https://giglet.site" ? "on" : ""}" onclick="setQrTarget('https://giglet.site')">🌐 giglet.site</button>
+      <button type="button" class="${url === curOrigin ? "on" : ""}" onclick="setQrTarget('${escJsAttr(curOrigin)}')">⚡ This Live Link</button>
+    </div></div>` : ""}
+    <div class="qr-share-stage" id="qr-poster-area">
+      <div class="qr-frame">${svgHtml}</div>
+      <div class="qr-crest">
+        <img src="/assets/gigi-logo.png?v=30" alt="" width="22" height="22" style="border-radius:6px;background:#fff;padding:1px">
+        <span>Giglet · South Cotabato 15+</span>
+      </div>
+      <div class="qr-url-pill">${esc(url)}</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+      <button type="button" class="btn sun" onclick="downloadWebsiteQrPng()">⬇ Download QR PNG</button>
+      <button type="button" class="btn alt" onclick="copyTxt('${escJsAttr(url)}','Website link copied!')">🔗 Copy Link</button>
+      <button type="button" class="btn alt" onclick="printWebsiteQrPoster()">🖨️ Print QR Poster</button>
+    </div>
+  `);
+}
+
+function downloadWebsiteQrPng() {
+  const url = QR_MODAL_STATE.url || "https://giglet.site";
+  const qrCanvas = document.createElement("canvas");
+  drawQrToCanvas(qrCanvas, url, { size: 520, quiet: 4, dark: "#152C14", light: "#FFFFFF" });
+  const out = document.createElement("canvas");
+  out.width = 760;
+  out.height = 900;
+  const ctx = out.getContext("2d");
+  // Dark forest poster card
+  ctx.fillStyle = "#1B462B";
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.strokeStyle = "#F6C453";
+  ctx.lineWidth = 8;
+  ctx.strokeRect(20, 20, out.width - 40, out.height - 40);
+  // White QR container
+  ctx.fillStyle = "#FFFFFF";
+  ctx.beginPath();
+  ctx.roundRect(100, 145, 560, 560, 32);
+  ctx.fill();
+  ctx.drawImage(qrCanvas, 120, 165, 520, 520);
+  // Title & URL footer
+  ctx.fillStyle = "#F6C453";
+  ctx.font = "800 44px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("Giglet · South Cotabato", out.width / 2, 92);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = "700 26px sans-serif";
+  ctx.fillText("Scan for Safe One-Day Student Gigs (15+)", out.width / 2, 765);
+  ctx.fillStyle = "#CBE7C4";
+  ctx.font = "600 22px monospace";
+  ctx.fillText(url.slice(0, 52), out.width / 2, 815);
+  const a = document.createElement("a");
+  a.href = out.toDataURL("image/png");
+  a.download = "giglet-qr-code.png";
+  a.click();
+  toast("Downloaded giglet-qr-code.png! 📱");
+}
+
+function printWebsiteQrPoster() {
+  document.body.classList.remove("printing-resume");
+  document.body.classList.add("printing-packet");
+  window.print();
 }
 
 function setLang(lang) {
@@ -1703,6 +1807,7 @@ const views = {
             <span class="good">${ic("shield")} ${esc(tx.home.trust1)}</span>
             <span class="good">${ic("users")} ${esc(tx.home.trust2)}</span>
             <span class="good">${ic("wallet")} ${esc(tx.home.trust3)}</span>
+            <button type="button" class="btn sm alt" style="padding:4px 12px;min-height:32px" onclick="openShareQrModal()">📱 Website QR Code</button>
           </div>
         </div>
         <div class="hero-anim">${heroScene()}</div>
@@ -1829,7 +1934,7 @@ const views = {
       </section>
 
       <section>
-        <div class="band anim-card" style="display:grid;gap:16px;grid-template-columns:auto 1fr;align-items:center">
+        <div class="band band-split anim-card">
           ${gigi("happy", "shield", 90)}
           <div>
             <h2 style="margin:0 0 6px">${esc(tx.home.safetyTitle)}</h2>
@@ -2697,7 +2802,7 @@ const views = {
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hidePhoto ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hidePhoto:this.checked});toast('Privacy updated');render()"> Hide profile photo on public Passport link</label>
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hideSchool ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hideSchool:this.checked});toast('Privacy updated')"> Hide school name on Passport preview</label>
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${prv.hideTown ? "checked" : ""} onchange="savePrivacy({...getPrivacy(),hideTown:this.checked});toast('Privacy updated')"> Hide home town on Passport preview</label>
-          ${S.p?.share_passport ? `<input readonly value="${location.origin}/#passport-${S.user.id}" onclick="this.select()"><p><button class="btn sm sun" onclick="navigator.clipboard?.writeText('${location.origin}/#passport-${S.user.id}');toast('Link copied')">Copy link</button> <button class="btn sm alt" onclick="go('passport-${S.user.id}')">Preview public Passport</button></p>` : ""}
+          ${S.p?.share_passport ? `<input readonly value="${location.origin}/#passport-${S.user.id}" onclick="this.select()"><p style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm sun" onclick="navigator.clipboard?.writeText('${location.origin}/#passport-${S.user.id}');toast('Link copied')">Copy link</button> <button class="btn sm alt" onclick="openShareQrModal('${location.origin}/#passport-${S.user.id}','🪪 My Giglet Passport QR','Employers can scan this QR code to verify your work stamps &amp; skills.')">📱 Passport QR</button> <button class="btn sm alt" onclick="go('passport-${S.user.id}')">Preview public Passport</button></p>` : ""}
         </div>
         <h3 style="margin-top:18px">🏆 Passport Quests & Achievements (${unlockedCnt}/${quests.length})</h3>
         <div class="g4">
@@ -2966,6 +3071,7 @@ const views = {
       </div>
       <div class="cmd-hero-actions">
         <button type="button" class="btn sm sun" onclick="TB.e='p';render()">➕ Post &amp; Pin Gig</button>
+        <button type="button" class="btn sm alt" onclick="openShareQrModal('','','Employers &amp; schools: print or display this QR poster at your booth or shop.')">📱 Booth QR Poster</button>
         <button type="button" class="btn sm alt" onclick="profile()">✏️ Business Profile</button>
       </div>
     </div>`;
@@ -3424,7 +3530,7 @@ const views = {
 };
 
 function schoolRegistrarComplianceCard() {
-  return `<div class="card" style="margin-top:18px;border:2px solid var(--forest);background:linear-gradient(135deg,#F2FAEE 0%,#FFFDF7 100%)">
+  return `<div class="card school-gov-card">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
       <div>
         <span class="chip v" style="margin:0 0 6px">🏫 School, Principal, Registrar &amp; Gov Governance</span>
@@ -3477,7 +3583,7 @@ function openSchoolCompliancePacket() {
     <div class="packet-sheet">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid #1E4427;padding-bottom:12px;margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="/assets/gigi-logo.png?v=28" alt="Giglet" width="44" height="44" style="border-radius:12px">
+          <img src="/assets/gigi-logo.png?v=30" alt="Giglet" width="44" height="44" style="border-radius:12px">
           <div>
             <h2 style="margin:0">Giglet Student Employment &amp; School Coordination Certificate</h2>
             <p class="note" style="margin:2px 0 0">South Cotabato Micro-Employment Platform · DOLE DO 149-16 · RA 9231 · RA 11930 · RA 10173</p>
@@ -3540,7 +3646,7 @@ function auth(su) {
   return `<section class="auth-shell">
     <div class="card auth-card">
       <div class="auth-brand">
-        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=28" alt="Giglet 3D Gigi logo" width="44" height="44">
+        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=30" alt="Giglet 3D Gigi logo" width="44" height="44">
         <span>Giglet</span>
       </div>
       <div class="auth-seg" role="tablist" aria-label="Authentication mode">
@@ -3608,7 +3714,7 @@ function auth(su) {
                   <span>I agree to the <a href="#" onclick="event.preventDefault();event.stopPropagation();priv();return false">Privacy Notice (RA 10173)</a> and the <a href="#" onclick="event.preventDefault();event.stopPropagation();terms();return false">Terms of Use</a>.</span>
                 </label>
               </div>`
-            : `<p style="text-align:right;margin:10px 4px 0"><a href="#reset" onclick="go('reset');return false" style="font-size:.86rem;font-weight:700">${esc(tx.forgot)}</a></p>`
+            : `<p style="text-align:right;margin:10px 4px 0"><a href="/reset" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('reset');}" style="font-size:.86rem;font-weight:700">${esc(tx.forgot)}</a></p>`
         }
         ${renderCaptchaBox()}
         <button type="submit" class="btn sun auth-submit">${esc(su ? tx.signUpBtn : tx.logInBtn || "Log in")}</button>
@@ -5455,7 +5561,7 @@ function setGigiHeadMood(mood = "happy", pop = false) {
   const el = $("#gigi-head-ava");
   if (!el) return;
   el.innerHTML = mood === "happy"
-    ? '<img src="/assets/gigi-logo.png?v=28" alt="Gigi" class="logo-img" width="28" height="28">'
+    ? '<img src="/assets/gigi-logo.png?v=30" alt="Gigi" class="logo-img" width="28" height="28">'
     : gigi(mood, "", 26);
   if (pop) {
     el.classList.remove("pop");
@@ -10179,7 +10285,7 @@ function admStudentsList() {
 // Expose handlers globally for inline event attributes (preserving getter/setter descriptors!)
 Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   S, TB, $, act, toast, gg, ss, tdy, chrome, dash,
-  go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
+  go, render, menu, openShareQrModal, setQrTarget, downloadWebsiteQrPng, printWebsiteQrPoster, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
   toggleCaptcha, resetCaptcha, refreshCaptcha, pickCaptcha, saveClassSchedule, openSchoolCompliancePacket, printCompliancePacket,
   openThemeCustomizer, previewThemePreset, updateThemeColorInput, saveSiteThemeNow, resetSiteThemeNow,
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap, togglePinMySpot, clearMyPin,

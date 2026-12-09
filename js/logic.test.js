@@ -65,6 +65,7 @@ import {
   computeReadableThemeVars,
 } from "./logic.js";
 import { TX } from "./i18n.js";
+import { encodeQrMatrix, renderQrSvg } from "./qr.js";
 import { getSeoMetaForPath, applySeoToHtml } from "../functions/_seo.js";
 import { buildGigiSystemPrompt } from "../functions/api/gigi.js";
 
@@ -723,5 +724,37 @@ test("SITE_THEME_PRESETS, normalizeSiteTheme, and computeReadableThemeVars suppo
   assert.equal(darkCustom["--ink"], "#F4F7EF");
   assert.equal(darkCustom["--on"], "#152415");
 });
+
+test("encodeQrMatrix and renderQrSvg generate valid ISO/IEC 18004 QR matrices with finder patterns", () => {
+  const matrix = encodeQrMatrix("https://giglet.site");
+  const size = matrix.length;
+  assert.ok(size >= 25 && size <= 33 && (size - 17) % 4 === 0);
+  const version = (size - 17) / 4;
+  assert.equal(matrix[0].length, size);
+
+  // Verify 7x7 finder outer ring and center 3x3 dark block at top-left, top-right, bottom-left
+  const checkFinder = (r0, c0) => {
+    for (let dr = 0; dr < 7; dr++) {
+      for (let dc = 0; dc < 7; dc++) {
+        const expected =
+          dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4) ? 1 : 0;
+        assert.equal(matrix[r0 + dr][c0 + dc], expected, `Finder mismatch at (${r0 + dr},${c0 + dc})`);
+      }
+    }
+  };
+  checkFinder(0, 0);
+  checkFinder(0, size - 7);
+  checkFinder(size - 7, 0);
+
+  // Dark module at (4 * version + 9, 8)
+  assert.equal(matrix[4 * version + 9][8], 1);
+
+  const svg = renderQrSvg("https://giglet.site/gigs", { size: 220, quiet: 3 });
+  assert.match(svg, /^<svg\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(svg, /role="img"/);
+  assert.match(svg, /<path d="/);
+  assert.match(svg, /<\/svg>$/);
+});
+
 
 

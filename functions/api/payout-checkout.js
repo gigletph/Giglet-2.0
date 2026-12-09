@@ -162,8 +162,8 @@ export async function onRequestPost({ request, env }) {
         itemName: summary.label,
         amountPhp: summary.amountPhp,
         paymentMethods: methods,
-        successUrl: `${base}/#plans?plus_paid=1&role=${planRole}&cycle=${cycle}&ref=${encodeURIComponent(ref)}&session_id={CHECKOUT_SESSION_ID}`,
-        cancelUrl: `${base}/#plans`,
+        successUrl: `${base}/plans?plus_paid=1&role=${planRole}&cycle=${cycle}&ref=${encodeURIComponent(ref)}&session_id={CHECKOUT_SESSION_ID}`,
+        cancelUrl: `${base}/plans`,
         referenceNumber: ref,
         metadata: { kind: "subscription", uid: user.id, planRole, cycle, ref },
       });
@@ -190,8 +190,8 @@ export async function onRequestPost({ request, env }) {
         itemName: summary.label,
         amountPhp: summary.amountPhp,
         paymentMethods: ["gcash", "paymaya", "qrph", "dob", "card"],
-        successUrl: `${base}/#employer?fee_paid=1&gigs=${dueCount}&ref=${encodeURIComponent(ref)}&session_id={CHECKOUT_SESSION_ID}`,
-        cancelUrl: `${base}/#employer`,
+        successUrl: `${base}/employer?fee_paid=1&gigs=${dueCount}&ref=${encodeURIComponent(ref)}&session_id={CHECKOUT_SESSION_ID}`,
+        cancelUrl: `${base}/employer`,
         referenceNumber: ref,
         metadata: { kind: "fee_settlement", uid: user.id, gigsCount: String(dueCount), ref },
       });
@@ -233,8 +233,8 @@ export async function onRequestPost({ request, env }) {
       itemName: `Giglet Payout: ${gigTitle}`,
       amountPhp,
       paymentMethods: ["gcash", "paymaya", "qrph", "dob", "card"],
-      successUrl: `${base}/#employer?paid=${appId}&session_id={CHECKOUT_SESSION_ID}`,
-      cancelUrl: `${base}/#employer`,
+      successUrl: `${base}/employer?paid=${appId}&session_id={CHECKOUT_SESSION_ID}`,
+      cancelUrl: `${base}/employer`,
       referenceNumber: `GIGLET-${appId}`,
       metadata: { kind: "payout", uid: user.id, appId: String(appId) },
     });
