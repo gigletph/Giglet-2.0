@@ -4421,3 +4421,30 @@ body.vip-mode .passport-rank-pill {
 .rc-brand img{display:block}
 .rc-brand small{font-weight:500;font-size:.56rem;color:#777}
 @keyframes rcSpin{to{transform:rotate(360deg)}}
+
+.for-all-band{margin:26px 0}
+.for-all-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.for-all-grid .card{text-align:left}
+.for-all-grid h3{margin:6px 0 4px}
+.for-all-steps{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.for-all-steps span{background:var(--pale);border:2px solid var(--bd);border-radius:99px;padding:6px 14px;font-weight:700;font-size:.88rem}
+.for-all-steps b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--forest);color:var(--on);margin-right:6px;font-size:.78rem}
+
+/* Profile banner */
+.prof-banner{position:relative;overflow:hidden;margin:-4px 0 14px;padding:16px 16px 14px;border-radius:20px;border:2.5px solid #152C14;background:var(--band-bg);color:#fff;box-shadow:0 6px 0 rgba(21,44,20,.18)}
+.prof-banner-logo{position:absolute;right:-14px;bottom:-18px;width:120px;height:120px;opacity:.22;transform:rotate(-8deg);pointer-events:none}
+.prof-banner-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.prof-banner-name{font:800 1.3rem "Baloo 2",sans-serif}
+.prof-banner-plus,.prof-banner-free{background:#F6C453;color:#152C14;border:2px solid #152C14;border-radius:99px;padding:2px 10px;font:800 .74rem "Plus Jakarta Sans",sans-serif}
+.prof-banner-free{background:rgba(255,255,255,.9)}
+.prof-banner-stats{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.prof-banner-stats span{background:rgba(255,255,255,.16);border:1.5px solid rgba(255,255,255,.4);border-radius:12px;padding:4px 10px;font-size:.8rem;font-weight:700}
+.prof-banner-stats b{font-size:1rem}
+.prof-banner-theme{position:relative;margin-top:10px;border:2px solid #152C14;background:#fff;color:#152C14;border-radius:99px;padding:5px 12px;font:800 .78rem "Plus Jakarta Sans",sans-serif;cursor:pointer}
+
+/* Landing polish */
+.hero{background:radial-gradient(900px 380px at 85% -10%,color-mix(in srgb,var(--sage) 28%,transparent),transparent 70%),radial-gradient(700px 320px at -10% 110%,color-mix(in srgb,var(--sun) 24%,transparent),transparent 70%);border-radius:28px;padding-block:18px}
+.hero h1{letter-spacing:-.02em}
+.card.interactive-card,.card.cat{transition:transform .18s ease,box-shadow .18s ease}
+.card.interactive-card:hover,.card.cat:hover{transform:translateY(-4px);box-shadow:0 10px 0 rgba(21,44,20,.12)}
+.for-all-band .card{border-radius:20px}

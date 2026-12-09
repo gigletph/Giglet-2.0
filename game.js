@@ -505,6 +505,38 @@ export function mountPondGame(container, { stats, xpMultiplier = 1, onSaveStats,
       ctx.fill();
     });
 
+    // Sun with soft glow (day) or moon (night)
+    {
+      const sx = w * 0.82, sy = 34;
+      const glow = ctx.createRadialGradient(sx, sy, 4, sx, sy, 46);
+      glow.addColorStop(0, isDark ? "rgba(235,240,255,0.55)" : "rgba(255,244,170,0.95)");
+      glow.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = glow;
+      ctx.fillRect(sx - 50, sy - 50, 100, 100);
+      ctx.fillStyle = isDark ? "#EEF2FF" : "#FFE36B";
+      ctx.beginPath();
+      ctx.arc(sx, sy, 15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Dragonflies drifting over the pond
+    for (let i = 0; i < 3; i++) {
+      const dx = ((w * (0.15 + i * 0.35) + bgScroll * 40 * (1 + i * 0.2)) % (w + 60)) - 30;
+      const dy = 118 + i * 22 + Math.sin(bgScroll * 3 + i * 2) * 6;
+      ctx.strokeStyle = isDark ? "#9EEFFF" : "#E2458A";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(dx - 7, dy);
+      ctx.lineTo(dx + 7, dy);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.7)";
+      const flap = Math.sin(bgScroll * 30 + i) * 3;
+      ctx.beginPath();
+      ctx.ellipse(dx - 2, dy - 3 - flap, 5, 2, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(dx + 2, dy - 3 + flap, 5, 2, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     // Distant horizon hills
     ctx.fillStyle = isDark ? "#1B522D" : "#67C44B";
     ctx.beginPath();
@@ -526,6 +558,24 @@ export function mountPondGame(container, { stats, xpMultiplier = 1, onSaveStats,
       ctx.moveTo(xStart, y);
       ctx.lineTo(xStart + 38, y);
       ctx.stroke();
+    }
+
+    // Cattail reeds on both banks, swaying gently
+    for (const side of [0, 1]) {
+      for (let i = 0; i < 3; i++) {
+        const rx = side ? w - 10 - i * 11 : 10 + i * 11;
+        const sway = Math.sin(bgScroll * 2.2 + i + side) * 3;
+        ctx.strokeStyle = isDark ? "#2E7A45" : "#3E9A3A";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(rx, h);
+        ctx.quadraticCurveTo(rx + sway * 0.4, h - 46 - i * 10, rx + sway, h - 84 - i * 14);
+        ctx.stroke();
+        ctx.fillStyle = isDark ? "#8A5A33" : "#7A4A22";
+        ctx.beginPath();
+        ctx.ellipse(rx + sway, h - 90 - i * 14, 3.2, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // Lane guides

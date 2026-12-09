@@ -770,6 +770,110 @@ function renderCaptchaBox() {
   </div>`;
 }
 
+
+/* ---------- Plus Theme Studio (subscriber-only site colors) ---------- */
+const THEME_KEY = "g_theme_v1";
+const THEME_PRESETS = [
+  { id: "pond", n: "🐸 Pond Green", forest: "#2F6844", sage: "#7CB871", sun: "#F6C453", bg: "#FAF8F2", card: "#FFFFFF", ink: "#192619", pale: "#E8F2E2" },
+  { id: "sunset", n: "🌅 Sunset", forest: "#C2410C", sage: "#FB923C", sun: "#FDE047", bg: "#FFF7ED", card: "#FFFFFF", ink: "#3B1706", pale: "#FFE8D5" },
+  { id: "ocean", n: "🌊 Ocean", forest: "#0E6BA8", sage: "#5BC0EB", sun: "#FFD166", bg: "#F0F8FF", card: "#FFFFFF", ink: "#0B2239", pale: "#DCEEFB" },
+  { id: "sakura", n: "🌸 Sakura", forest: "#BE3A78", sage: "#F4A6C8", sun: "#FFD3A5", bg: "#FFF5F9", card: "#FFFFFF", ink: "#3A0F27", pale: "#FDE4EF" },
+  { id: "midnight", n: "🌙 Midnight", forest: "#4ADE80", sage: "#34A86B", sun: "#FACC15", bg: "#0B1410", card: "#15211A", ink: "#F1F7EE", pale: "#1E3026" },
+  { id: "grape", n: "🍇 Grape", forest: "#6D28D9", sage: "#A78BFA", sun: "#FDE68A", bg: "#F8F5FF", card: "#FFFFFF", ink: "#220F4A", pale: "#EBE3FF" },
+];
+const THEME_VARS = ["--forest", "--forest-deep", "--sage", "--sun", "--bg", "--card", "--ink", "--pale", "--mute", "--bd", "--input-bg", "--alt-bg", "--alt-ink", "--bub-bg", "--band-bg"];
+const hexLum = (h) => {
+  const n = parseInt(String(h).replace("#", ""), 16);
+  const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f((n >> 16) & 255) + 0.7152 * f((n >> 8) & 255) + 0.0722 * f(n & 255);
+};
+const shadeHex = (h, k) => {
+  const n = parseInt(String(h).replace("#", ""), 16);
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v * k)));
+  return "#" + [c((n >> 16) & 255), c((n >> 8) & 255), c(n & 255)].map((v) => v.toString(16).padStart(2, "0")).join("");
+};
+function getSavedTheme() {
+  try { return JSON.parse(localStorage.getItem(THEME_KEY + "_" + (S.user?.id || "x")) || "null"); } catch { return null; }
+}
+function canTheme() {
+  try { return !!S.user && (role() === "admin" || getUserPlus(S.p).active); } catch { return false; }
+}
+function applyCustomTheme(t) {
+  const st = document.documentElement.style;
+  THEME_VARS.forEach((v) => st.removeProperty(v));
+  if (!t) return;
+  const dark = hexLum(t.bg) < 0.2;
+  const ink = dark ? "#F1F7EE" : t.ink || "#192619";
+  st.setProperty("--forest", t.forest);
+  st.setProperty("--forest-deep", shadeHex(t.forest, 0.7));
+  st.setProperty("--sage", t.sage);
+  st.setProperty("--sun", t.sun);
+  st.setProperty("--bg", t.bg);
+  st.setProperty("--card", t.card || (dark ? shadeHex(t.bg, 1.7) : "#FFFFFF"));
+  st.setProperty("--ink", ink);
+  st.setProperty("--mute", dark ? "#B5C5B0" : shadeHex(ink, 2.2));
+  st.setProperty("--pale", t.pale || (dark ? shadeHex(t.bg, 2.2) : shadeHex(t.sage, 1.45)));
+  st.setProperty("--bd", dark ? shadeHex(t.bg, 3) : shadeHex(t.sage, 1.3));
+  st.setProperty("--input-bg", t.card || (dark ? shadeHex(t.bg, 1.7) : "#FFFFFF"));
+  st.setProperty("--alt-bg", t.card || (dark ? shadeHex(t.bg, 1.7) : "#FFFFFF"));
+  st.setProperty("--alt-ink", dark ? "#F1F7EE" : shadeHex(t.forest, 0.7));
+  st.setProperty("--bub-bg", t.card || (dark ? shadeHex(t.bg, 1.7) : "#FFFFFF"));
+  st.setProperty("--band-bg", `linear-gradient(135deg, ${shadeHex(t.forest, 0.7)} 0%, ${t.forest} 62%, ${t.sage} 100%)`);
+}
+function syncTheme() {
+  applyCustomTheme(canTheme() ? getSavedTheme() : null);
+}
+function saveTheme(t) {
+  try {
+    if (t) localStorage.setItem(THEME_KEY + "_" + S.user.id, JSON.stringify(t));
+    else localStorage.removeItem(THEME_KEY + "_" + S.user.id);
+  } catch {}
+  syncTheme();
+}
+function pickThemePreset(id) {
+  if (!canTheme()) return themeStudio();
+  const t = THEME_PRESETS.find((x) => x.id === id);
+  if (!t) return;
+  saveTheme(t);
+  toast(`🎨 ${t.n} theme applied!`);
+  themeStudio();
+}
+function pickThemeCustom() {
+  if (!canTheme()) return;
+  const v = (id) => document.getElementById(id)?.value;
+  saveTheme({ id: "custom", forest: v("th-accent"), sage: v("th-soft"), sun: v("th-hi"), bg: v("th-bg"), card: hexLum(v("th-bg")) < 0.2 ? shadeHex(v("th-bg"), 1.7) : "#FFFFFF", ink: "#192619" });
+  toast("🎨 Custom theme applied!");
+}
+function resetTheme() {
+  if (!S.user) return;
+  saveTheme(null);
+  toast("Theme reset to Pond Green.");
+  themeStudio();
+}
+function themeStudio() {
+  if (!S.user) return go("login");
+  if (!canTheme()) {
+    modal(`<h2>🎨 Theme Studio <span class="chip sun" style="margin-left:6px">Plus</span></h2>
+      <p class="note">Plus members can repaint all of Giglet: background, accent and highlight colors, with one-tap presets like Sunset, Ocean, Sakura and Midnight. Free accounts keep the classic Pond Green look.</p>
+      <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sun" onclick="closeM();go('plans')">See Plus plans</button><button class="btn alt" onclick="closeM()">Close</button></p>`);
+    return;
+  }
+  const cur = getSavedTheme() || THEME_PRESETS[0];
+  modal(`<h2>🎨 Theme Studio <span class="chip v" style="margin-left:6px">Plus perk</span></h2>
+    <p class="note">Pick a preset or mix your own colors. Saved on this device for your account.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin:10px 0">
+      ${THEME_PRESETS.map((t) => `<button type="button" class="btn sm ${cur.id === t.id ? "sun" : "alt"}" onclick="pickThemePreset('${t.id}')" style="justify-content:flex-start;gap:8px"><span style="display:inline-flex;gap:2px"><i style="width:12px;height:12px;border-radius:50%;background:${t.forest};display:inline-block"></i><i style="width:12px;height:12px;border-radius:50%;background:${t.sage};display:inline-block"></i><i style="width:12px;height:12px;border-radius:50%;background:${t.bg};border:1px solid #0003;display:inline-block"></i></span>${t.n}</button>`).join("")}
+    </div>
+    <h3 style="margin:12px 0 6px">Custom colors</h3>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <label>Accent<input type="color" id="th-accent" value="${cur.forest}" oninput="pickThemeCustom()" style="width:100%;height:38px"></label>
+      <label>Soft accent<input type="color" id="th-soft" value="${cur.sage}" oninput="pickThemeCustom()" style="width:100%;height:38px"></label>
+      <label>Highlight<input type="color" id="th-hi" value="${cur.sun}" oninput="pickThemeCustom()" style="width:100%;height:38px"></label>
+      <label>Background<input type="color" id="th-bg" value="${cur.bg}" oninput="pickThemeCustom()" style="width:100%;height:38px"></label>
+    </div>
+    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn alt" onclick="resetTheme()">Reset</button><button class="btn sun" onclick="closeM()">Done</button></p>`);
+}
+
 function collectBackupState() {
   return {
     saved: S.saved,
@@ -1911,6 +2015,7 @@ function menu() {
     ${I("map", tx.nav.map, "closeM();go('map')")}
     ${I("book", "Learning Corner & Tips", "closeM();go('learn')")}
     ${I("star", "💎 Plans &amp; Subscriptions", "closeM();go('plans')")}
+    ${S.user ? I("leaf", "🎨 Theme Studio" + (canTheme() ? "" : " (Plus)"), "closeM();themeStudio()") : ""}
     ${userRole !== "student" ? I("wallet", tx.nav.hire, "closeM();go('hire')") : ""}
     ${I("users", "For parents", "closeM();go('parents')")}
     ${I("shield", "Safety Center", "closeM();go('safety')")}
@@ -2154,6 +2259,20 @@ const views = {
             <button type="button" class="btn sm sun" onclick="F={mo:'online'};go('gigs')">💻 Browse Online Gigs</button>
             <button type="button" class="btn sm alt" onclick="role()==='employer'?(TB.e='p',go('employer'),render()):go('hire')">Post Online Gig →</button>
           </div>
+        </div>
+      </section>
+
+      <section class="for-all-band anim-card">
+        <h2 style="margin-bottom:6px">Made for students, open to everyone with free time</h2>
+        <p class="note" style="margin:0 0 12px">Students are our heart, but anyone 15 and up can pick up a gig on a break, a weekend or after work.</p>
+        <div class="for-all-grid">
+          <div class="card"><span class="cat-ico">🎒</span><h3>Students</h3><p class="note">Class-hours guard, guardian consent for 15–17, and a Resume Passport.</p></div>
+          <div class="card"><span class="cat-ico">🧑‍💼</span><h3>Young workers</h3><p class="note">Fill a free weekend with booth, event or online gigs. Keep 100% of your pay.</p></div>
+          <div class="card"><span class="cat-ico">🏡</span><h3>Parents &amp; 24+</h3><p class="note">Flexible one-day side income, no long contracts, verified local employers.</p></div>
+          <div class="card"><span class="cat-ico">🏪</span><h3>Local businesses</h3><p class="note">Post a booth, flea market or online gig and meet verified Giglers fast.</p></div>
+        </div>
+        <div class="for-all-steps">
+          <span><b>1</b> Sign up and verify</span><span><b>2</b> Pick a gig</span><span><b>3</b> Work and get paid</span><span><b>4</b> Build your passport</span>
         </div>
       </section>
 
@@ -8013,7 +8132,10 @@ function profile() {
   const trExp = explainTrustScore(S.stu[p.id]);
   const stuAge = ageOf(p.birthdate);
   const profAva = safeAvatarUrl(getPortfolio().avatar);
-  modal(`<div style="display:flex;gap:12px;align-items:center"><div class="av" style="width:64px;height:64px;font-size:1.7rem">${profAva ? `<img src="${esc(profAva)}" alt="${esc(p.full_name)}">` : esc((p.full_name || "?")[0])}</div><div><h2 style="margin:0">${esc(p.full_name)}</h2><span class="chip v">Gigler</span>${stuAge != null ? `<span class="chip sun">Age ${stuAge}</span>` : `<button type="button" class="btn sm sun" onclick="setupModal()">Add birthdate</button>`}</div></div>
+  const pPlus = getUserPlus(p);
+  const pGame = getGameStats();
+  const pBanner = `<div class="prof-banner"><img class="prof-banner-logo" src="/assets/gigi-logo.png?v=28" alt="" aria-hidden="true"><div class="prof-banner-top"><span class="prof-banner-name">${esc(p.full_name || "Gigler")}</span>${pPlus.active ? `<span class="prof-banner-plus">👑 ${esc(getTierDisplayName("student", pPlus))}</span>` : `<span class="prof-banner-free">🐸 Free Gigler</span>`}</div><div class="prof-banner-stats"><span><b>${pGame.coins || 0}</b> 🪙 coins</span><span><b>${pGame.xp || 0}</b> ⭐ XP</span><span><b>${pGame.best || 0}</b> 🏆 Pond Hop best</span></div>${pPlus.active ? `<button type="button" class="prof-banner-theme" onclick="themeStudio()">🎨 Theme Studio</button>` : ""}</div>`;
+  modal(`${pBanner}<div style="display:flex;gap:12px;align-items:center"><div class="av" style="width:64px;height:64px;font-size:1.7rem">${profAva ? `<img src="${esc(profAva)}" alt="${esc(p.full_name)}">` : esc((p.full_name || "?")[0])}</div><div><h2 style="margin:0">${esc(p.full_name)}</h2><span class="chip v">Gigler</span>${stuAge != null ? `<span class="chip sun">Age ${stuAge}</span>` : `<button type="button" class="btn sm sun" onclick="setupModal()">Add birthdate</button>`}</div></div>
     ${photoUploadWidget("profile")}
     <div class="g4" style="margin-top:14px"><div class="card stat">Gigs<b>${d.length}</b></div><div class="card stat">Hours<b>${h}</b></div><div class="card stat">Earned<b>₱${d.filter((a) => pst(a) === "confirmed").reduce((x, a) => x + amt(a), 0)}</b></div><div class="card stat">Trust<b>${trExp.score == null ? "New" : trExp.score}</b></div></div>
     <p class="note">${esc(trExp.summary)}</p>
@@ -10485,6 +10607,7 @@ function syncSeoMeta(r) {
 
 function render() {
   try {
+    syncTheme();
     chrome();
     const r = route();
     syncSeoMeta(r);
@@ -10702,7 +10825,7 @@ function admStudentsList() {
 Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   S, TB, $, act, toast, gg, ss, tdy, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
-  startTrialAccount, exitTrialAccount, refreshCaptcha, pickCaptcha, toggleCaptcha, saveClassSchedule, openSchoolCompliancePacket, printCompliancePacket,
+  startTrialAccount, exitTrialAccount, refreshCaptcha, pickCaptcha, toggleCaptcha, themeStudio, pickThemePreset, pickThemeCustom, resetTheme, saveClassSchedule, openSchoolCompliancePacket, printCompliancePacket,
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap, togglePinMySpot, clearMyPin,
   detail, tog, apply, syncApplyAvailability, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
