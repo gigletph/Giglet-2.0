@@ -61,12 +61,12 @@ import {
   DEFAULT_CLASS_SCHEDULE,
   checkClassScheduleConflict,
   TRIAL_PRESETS,
-} from "./logic.js?v=28";
-import { LANGUAGES, getTX } from "./i18n.js?v=28";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=28";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=28";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=28";
-import { mountPondGame, destroyPondGame } from "./game.js?v=28";
+} from "./logic.js?v=29";
+import { LANGUAGES, getTX } from "./i18n.js?v=29";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=29";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=29";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=29";
+import { mountPondGame, destroyPondGame } from "./game.js?v=29";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -763,7 +763,7 @@ function renderCaptchaBox() {
     </button>
     <span class="rc-label">I'm not a robot</span>
     <span class="rc-brand">
-      <img src="/assets/gigi-logo.png?v=28" alt="" width="30" height="30">
+      <img src="/assets/gigi-logo.png?v=29" alt="" width="30" height="30">
       <b>Giglet Verify</b>
       <small>Privacy · Terms</small>
     </span>
@@ -1891,7 +1891,7 @@ function chrome() {
     : "";
   $("#nav").innerHTML = `
     <div class="logo" role="link" tabindex="0" aria-label="Giglet home" onclick="go('home')" onkeydown="if(event.key==='Enter')go('home')">
-      <img class="logo-img" src="/assets/gigi-logo.png?v=28" alt="Giglet 3D Gigi mascot" width="38" height="38">
+      <img class="logo-img" src="/assets/gigi-logo.png?v=29" alt="Giglet 3D Gigi mascot" width="38" height="38">
       <span>Giglet</span>
       <button class="age" onclick="event.stopPropagation();ageInfo()" aria-label="Age requirements 15+">15+</button>
     </div>
@@ -1966,7 +1966,7 @@ function chrome() {
       `<a href="/${k}" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('${k}');}">${label}</a>`;
     ft.className = "foot";
     ft.innerHTML = `<div class="wrap"><div class="cols">
-      <div><h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=28" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4><p class="note">${esc(tx.footer.desc)}</p></div>
+      <div><h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=29" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4><p class="note">${esc(tx.footer.desc)}</p></div>
       <div><h4>${esc(tx.footer.students)}</h4>${fl("gigs", esc(tx.nav.find))}${fl("map", esc(tx.nav.map))}${fl("learn", "Learning Corner")}${fl("parents", "For parents")}</div>
       <div><h4>${esc(tx.footer.employers)}</h4>${fl("hire", esc(tx.nav.hire))}${u ? fl(dash(), "Open Dashboard") : fl("signup", esc(tx.nav.signup))}</div>
       <div><h4>${esc(tx.footer.help)}</h4>${fl("plans", "Plans &amp; Pricing")}${fl("safety", esc(tx.nav.safety))}${fl("faq", esc(tx.footer.faq))}${fl("contact", esc(tx.footer.contact))}</div>
@@ -2629,7 +2629,6 @@ const views = {
           </div>
           <div style="display:grid;gap:8px">
             <button type="button" class="btn alt" onclick="go('${S.user ? dash() : "signup"}')">${S.user ? "Current Free Base" : "Start Free →"}</button>
-            <button type="button" class="btn sm alt" onclick="startTrialAccount('${rk}','free')">🧪 Try ${esc(p.freeName)} Demo</button>
           </div>
         </div>
 
@@ -2651,36 +2650,12 @@ const views = {
               </div>
               <div style="display:grid;gap:8px">
                 <button type="button" class="btn ${isPopular ? "sun" : ""}" onclick="openPlusModal('${rk}','${cy.id}')">💳 Pay ₱${cy.price.toLocaleString()} via Gateway</button>
-                <button type="button" class="btn sm alt" onclick="startTrialAccount('${rk}','${cy.id}')">🧪 Try ${esc(cy.name)} Account</button>
               </div>
             </div>`;
           })
           .join("")}
       </div>
 
-      <div class="card" style="margin-top:20px;border:2px dashed var(--forest)">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-          <div>
-            <span class="chip sun" style="margin:0 0 6px">🧪 Defense &amp; Live Demo Mode</span>
-            <h3 style="margin:0">Instant 1-Click Trial Accounts (All 8 Student &amp; Employer Tiers)</h3>
-            <p class="note" style="margin:4px 0 0">Preview every dashboard, quota, XP multiplier, VIP theme, and fee waiver directly without modifying your live database.</p>
-          </div>
-          ${isTrialMode() ? `<button type="button" class="btn sm bad" onclick="exitTrialAccount()">Exit Current Trial</button>` : ""}
-        </div>
-        <div class="trial-grid">
-          ${TRIAL_PRESETS.map((tp) => {
-            const activeThis = getTrialData()?.preset?.id === tp.id;
-            return `<div class="trial-card ${activeThis ? "active" : ""}">
-              <div class="trial-card-top">
-                <span><b>${tp.icon} ${esc(tp.label)}</b></span>
-                <span class="chip ${tp.role === "employer" ? "v" : "sun"}" style="margin:0">${tp.role === "employer" ? "Employer" : "Student"} · ${esc(tp.priceLabel)}</span>
-              </div>
-              <p class="note" style="margin:0;font-size:.82rem">${esc(tp.note)}</p>
-              <button type="button" class="btn sm ${activeThis ? "v" : "sun"}" onclick="startTrialAccount('${tp.role}','${tp.cycle}')">${activeThis ? "✔ Currently Active (Reopen)" : `🧪 Launch ${esc(tp.label)}`}</button>
-            </div>`;
-          }).join("")}
-        </div>
-      </div>
 
       <div class="card" style="margin-top:20px">
         <h3 style="margin-top:0">Compare All ${rk === "student" ? "Gigler" : "Employer"} Features</h3>
@@ -4013,7 +3988,7 @@ function openSchoolCompliancePacket() {
     <div class="packet-sheet">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid #1E4427;padding-bottom:12px;margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="/assets/gigi-logo.png?v=28" alt="Giglet" width="44" height="44" style="border-radius:12px">
+          <img src="/assets/gigi-logo.png?v=29" alt="Giglet" width="44" height="44" style="border-radius:12px">
           <div>
             <h2 style="margin:0">Giglet Student Employment &amp; School Coordination Certificate</h2>
             <p class="note" style="margin:2px 0 0">South Cotabato Micro-Employment Platform · DOLE DO 149-16 · RA 9231 · RA 11930 · RA 10173</p>
@@ -4076,7 +4051,7 @@ function auth(su) {
   return `<section class="auth-shell">
     <div class="card auth-card">
       <div class="auth-brand">
-        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=28" alt="Giglet 3D Gigi logo" width="44" height="44">
+        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=29" alt="Giglet 3D Gigi logo" width="44" height="44">
         <span>Giglet</span>
       </div>
       <div class="auth-seg" role="tablist" aria-label="Authentication mode">
@@ -6140,7 +6115,7 @@ function setGigiHeadMood(mood = "happy", pop = false) {
   const el = $("#gigi-head-ava");
   if (!el) return;
   el.innerHTML = mood === "happy"
-    ? '<img src="/assets/gigi-logo.png?v=28" alt="Gigi" class="logo-img" width="28" height="28">'
+    ? '<img src="/assets/gigi-logo.png?v=29" alt="Gigi" class="logo-img" width="28" height="28">'
     : gigi(mood, "", 26);
   if (pop) {
     el.classList.remove("pop");
@@ -7745,7 +7720,6 @@ function plusPromoGridHtml(onlyRole = "") {
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" class="btn sm ${isMine ? "v" : "sun"}" onclick="openPlusModal('${rk}','${cy.id}')">${isMine ? `✔ Active (${myP.daysLeft}d left)` : `Choose ${cy.name} (${cy.label})`}</button>
-          <button type="button" class="btn sm alt" onclick="startTrialAccount('${rk}','${cy.id}')">🧪 Try ${cy.name}</button>
         </div>
       </div>`;
     })
@@ -7806,7 +7780,6 @@ function openPlusModal(planRole = "student", cycle = PLUS_CYCLE) {
         <div class="plus-price">₱${cy.price.toLocaleString()}</div>
       </div>
       <ul class="plus-perks">${tierPerks.map((x) => `<li>✔ ${esc(x)}</li>`).join("")}</ul>
-      <div style="margin-top:8px"><button type="button" class="btn sm alt" onclick="startTrialAccount('${rk}','${cyId}')">🧪 Test ${esc(cy.name)} Free in Trial Sandbox →</button></div>
     </div>
     ${
       S.user
@@ -8134,7 +8107,7 @@ function profile() {
   const profAva = safeAvatarUrl(getPortfolio().avatar);
   const pPlus = getUserPlus(p);
   const pGame = getGameStats();
-  const pBanner = `<div class="prof-banner"><img class="prof-banner-logo" src="/assets/gigi-logo.png?v=28" alt="" aria-hidden="true"><div class="prof-banner-top"><span class="prof-banner-name">${esc(p.full_name || "Gigler")}</span>${pPlus.active ? `<span class="prof-banner-plus">👑 ${esc(getTierDisplayName("student", pPlus))}</span>` : `<span class="prof-banner-free">🐸 Free Gigler</span>`}</div><div class="prof-banner-stats"><span><b>${pGame.coins || 0}</b> 🪙 coins</span><span><b>${pGame.xp || 0}</b> ⭐ XP</span><span><b>${pGame.best || 0}</b> 🏆 Pond Hop best</span></div>${pPlus.active ? `<button type="button" class="prof-banner-theme" onclick="themeStudio()">🎨 Theme Studio</button>` : ""}</div>`;
+  const pBanner = `<div class="prof-banner"><img class="prof-banner-logo" src="/assets/gigi-logo.png?v=29" alt="" aria-hidden="true"><div class="prof-banner-top"><span class="prof-banner-name">${esc(p.full_name || "Gigler")}</span>${pPlus.active ? `<span class="prof-banner-plus">👑 ${esc(getTierDisplayName("student", pPlus))}</span>` : `<span class="prof-banner-free">🐸 Free Gigler</span>`}</div><div class="prof-banner-stats"><span><b>${pGame.coins || 0}</b> 🪙 coins</span><span><b>${pGame.xp || 0}</b> ⭐ XP</span><span><b>${pGame.best || 0}</b> 🏆 Pond Hop best</span></div>${pPlus.active ? `<button type="button" class="prof-banner-theme" onclick="themeStudio()">🎨 Theme Studio</button>` : ""}</div>`;
   modal(`${pBanner}<div style="display:flex;gap:12px;align-items:center"><div class="av" style="width:64px;height:64px;font-size:1.7rem">${profAva ? `<img src="${esc(profAva)}" alt="${esc(p.full_name)}">` : esc((p.full_name || "?")[0])}</div><div><h2 style="margin:0">${esc(p.full_name)}</h2><span class="chip v">Gigler</span>${stuAge != null ? `<span class="chip sun">Age ${stuAge}</span>` : `<button type="button" class="btn sm sun" onclick="setupModal()">Add birthdate</button>`}</div></div>
     ${photoUploadWidget("profile")}
     <div class="g4" style="margin-top:14px"><div class="card stat">Gigs<b>${d.length}</b></div><div class="card stat">Hours<b>${h}</b></div><div class="card stat">Earned<b>₱${d.filter((a) => pst(a) === "confirmed").reduce((x, a) => x + amt(a), 0)}</b></div><div class="card stat">Trust<b>${trExp.score == null ? "New" : trExp.score}</b></div></div>
