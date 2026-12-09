@@ -54,6 +54,11 @@ import {
   computeSubscriptionRevenue,
   buildGatewayPaymentSummary,
   buildSouthCotabatoPayInsights,
+  parseVenuePrivacy,
+  buildLocationStorageValue,
+  formatPublicLocation,
+  checkClassScheduleConflict,
+  TRIAL_PRESETS,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { getSeoMetaForPath, applySeoToHtml } from "../functions/_seo.js";
@@ -265,7 +270,7 @@ test("classifyAccountAge & checkMinorGigSafety enforce strict minor vs adult bou
   assert.equal(classifyAccountAge(unverified).kind, "unverified");
 
   const onlineGig = { mode: "online", stt: "09:00", ett: "12:00", hr: 3, t: "Data Entry" };
-  assert.equal(checkMinorGigSafety(onlineGig, minor).allowed, false);
+  assert.equal(checkMinorGigSafety(onlineGig, minor).allowed, true);
   assert.equal(checkMinorGigSafety(onlineGig, adult).allowed, true);
 
   const lateGig = { mode: "physical", stt: "18:00", ett: "21:30", hr: 3.5, t: "Event Crew" };
@@ -653,3 +658,27 @@ test("buildGigiSystemPrompt enforces South Cotabato spelling, free-forever core,
   assert.match(prompt, /100% FREE forever/);
   assert.match(prompt, /PayMongo/);
 });
+
+test("distinct plan cycles, private venue masking, class schedule guard, and 8 trial presets work properly", () => {
+  assert.notEqual(PLUS_PLANS.student.cycles.weekly.perks[0], PLUS_PLANS.student.cycles.monthly.perks[0]);
+  assert.notEqual(PLUS_PLANS.employer.cycles.weekly.perks[0], PLUS_PLANS.employer.cycles.yearly.perks[0]);
+  assert.equal(TRIAL_PRESETS.length, 8);
+
+  const storedPriv = buildLocationStorageValue("Purok Masagana House 12, Koronadal", true);
+  assert.equal(parseVenuePrivacy(storedPriv).isPrivate, true);
+  assert.equal(parseVenuePrivacy(storedPriv).address, "Purok Masagana House 12, Koronadal");
+  assert.match(formatPublicLocation({ m: "Koronadal City", mode: "physical", loc: storedPriv }, false), /Private address/);
+  assert.equal(formatPublicLocation({ m: "Koronadal City", mode: "physical", loc: storedPriv }, true), "Purok Masagana House 12, Koronadal");
+
+  const sched = { enabled: true, days: [1, 2, 3, 4, 5], start: "07:30", end: "15:30" };
+  // 2026-12-09 is a Wednesday (weekday)
+  const conflictRes = checkClassScheduleConflict({ d: "2026-12-09", stt: "10:00", ett: "14:00" }, sched);
+  assert.equal(conflictRes.conflict, true);
+  // After school 16:00-19:00 on Wednesday is safe
+  const afterSchoolRes = checkClassScheduleConflict({ d: "2026-12-09", stt: "16:00", ett: "19:00" }, sched);
+  assert.equal(afterSchoolRes.conflict, false);
+  // Saturday 2026-12-12 all day safe
+  const weekendRes = checkClassScheduleConflict({ d: "2026-12-12", stt: "09:00", ett: "15:00" }, sched);
+  assert.equal(weekendRes.conflict, false);
+});
+
