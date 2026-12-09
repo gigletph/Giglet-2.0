@@ -4185,142 +4185,129 @@ body.vip-mode .passport-rank-pill {
 :root[data-theme="dark"] .dob-live-pill.adult { color: #9EE8AB; }
 :root[data-theme="dark"] .dob-live-pill.underage { color: #FFB3A6; }
 
-/* Starting-Screen Interactive Gigi Wave & Tap Hint */
-.hero-gigi-wave {
-  transform-origin: 244px 236px;
-  animation: gigiFriendlyWave 3.2s ease-in-out infinite;
-}
-@keyframes gigiFriendlyWave {
-  0%, 55%, 100% { transform: rotate(0deg); }
-  65% { transform: rotate(-16deg) translateY(-4px); }
-  75% { transform: rotate(4deg); }
-  85% { transform: rotate(-14deg) translateY(-3px); }
-}
-.hero-frog-hint {
-  position: absolute;
-  top: 18px;
-  right: 18px;
-  z-index: 4;
-  background: rgba(255, 253, 247, 0.92);
-  color: #152C14;
-  border: 2px solid #152C14;
-  border-radius: 99px;
-  padding: 4px 11px;
-  font: 800 0.74rem "Plus Jakarta Sans", sans-serif;
-  pointer-events: none;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
-  animation: heroHintBob 2.8s ease-in-out infinite;
-}
-@keyframes heroHintBob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-3px); }
-}
-
-/* Pond Shield CAPTCHA Human Verification */
-.captcha-box {
-  margin: 14px 0 6px;
-  padding: 13px 14px;
-  border-radius: 18px;
-  border: 2px solid var(--bd);
-  background: var(--pale);
-}
-.captcha-box.verified {
-  border-color: var(--forest);
-  background: color-mix(in srgb, var(--sage) 16%, var(--card));
-}
-.captcha-head {
+/* Realistic reCAPTCHA "I'm not a robot" Verification Box */
+.rc-box {
+  margin: 14px 0 8px;
+  padding: 11px 13px;
+  border-radius: 6px;
+  border: 1.5px solid #D3D3D3;
+  background: #F9F9F9;
+  color: #222222;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  font-weight: 800;
-  font-size: 0.88rem;
-  color: var(--ink);
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.08);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
-.captcha-opts {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 10px;
+.rc-box.verified {
+  border-color: #18A957;
 }
-.captcha-tile {
-  border: 2px solid var(--bd);
-  border-bottom-width: 3.5px;
-  background: var(--card);
-  color: var(--ink);
-  border-radius: 14px;
-  padding: 9px 6px;
-  font: 800 1.25rem/1.1 "Baloo 2", sans-serif;
+.rc-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.rc-check {
+  width: 28px;
+  height: 28px;
+  border-radius: 3px;
+  border: 2px solid #C1C1C1;
+  background: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.rc-check:hover:not(.ok):not(.busy) {
+  border-color: #888888;
+}
+.rc-check.ok {
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+}
+.rc-check.busy {
+  border-color: transparent;
+  background: transparent;
+  cursor: wait;
+}
+.rc-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 3px solid #E2E8F0;
+  border-top-color: #4285F4;
+  animation: rcSpin 0.65s linear infinite;
+}
+@keyframes rcSpin {
+  to { transform: rotate(360deg); }
+}
+.rc-tick {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+.rc-label {
+  font: 600 0.92rem/1.2 "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #222222;
+  cursor: pointer;
+  user-select: none;
+}
+.rc-right {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  text-align: center;
+  flex-shrink: 0;
+  line-height: 1.15;
 }
-.captcha-tile span {
-  font: 700 0.7rem "Plus Jakarta Sans", sans-serif;
-  color: var(--muted);
+.rc-emblem {
+  width: 28px;
+  height: 28px;
+  display: block;
+  margin-bottom: 2px;
 }
-.captcha-tile:hover {
-  transform: translateY(-2px);
-  border-color: var(--forest);
+.rc-brand {
+  font: 700 0.64rem/1.1 "Plus Jakarta Sans", sans-serif;
+  color: #555555;
 }
-.captcha-tile.picked {
-  border-color: var(--forest);
-  background: linear-gradient(180deg, #E8F9DF 0%, #D3F2C4 100%);
-  color: #152C14;
+.rc-links {
+  font: 500 0.56rem/1.2 "Plus Jakarta Sans", sans-serif;
+  color: #666666;
+}
+.rc-links a {
+  color: #555555;
+  text-decoration: none;
+}
+.rc-links a:hover {
+  text-decoration: underline;
 }
 
-/* Trial Sandbox Switcher & Persistent Defense Banner */
-.trial-banner {
-  background: linear-gradient(90deg, #214B2F 0%, #2F6844 60%, #D49514 100%);
-  color: #FFFFFF;
-  padding: 9px 16px;
-  border-bottom: 2px solid #152C14;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  font-size: 0.86rem;
+/* Email typo inline suggestion pill */
+.auth-typo-hint {
+  margin: 6px 6px 0;
+  font-size: 0.82rem;
   font-weight: 700;
+  color: var(--forest-deep);
 }
-.trial-card {
-  margin-top: 18px;
-  border: 2px dashed var(--forest);
-  background: linear-gradient(135deg, var(--card) 0%, var(--pale) 100%);
-}
-.trial-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
-  gap: 10px;
-  margin-top: 12px;
-}
-.trial-pill-btn {
-  text-align: left;
-  border: 2px solid var(--bd);
-  border-bottom-width: 3.5px;
-  border-radius: 16px;
-  padding: 11px 12px;
-  background: var(--card);
-  color: var(--ink);
+.auth-typo-hint button {
+  background: var(--pale);
+  border: 1.5px solid var(--forest);
+  border-radius: 99px;
+  padding: 2px 10px;
+  font: 800 0.8rem "Plus Jakarta Sans", sans-serif;
+  color: var(--forest-deep);
   cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.14s ease;
 }
-.trial-pill-btn:hover {
-  transform: translateY(-2px);
-  border-color: var(--sun-deep);
-}
-.trial-pill-btn b {
-  display: block;
-  font-size: 0.9rem;
-}
-.trial-pill-btn small {
-  display: block;
-  color: var(--muted);
-  font-size: 0.76rem;
-  margin-top: 2px;
+.auth-typo-hint button:hover {
+  background: var(--sun);
+  border-color: #152C14;
+  color: #152C14;
 }
 
 /* Venue Privacy, Online Gigs Banner & School Compliance Packet */
@@ -4335,14 +4322,20 @@ body.vip-mode .passport-rank-pill {
   background: var(--pale);
   color: var(--ink);
 }
-.venue-privacy-badge.private {
+.venue-privacy-badge.private,
+.venue-privacy-badge.priv {
   border-color: #D9A426;
   background: var(--ev-pen-bg);
   color: var(--ev-pen-ink);
 }
-.venue-privacy-badge.public {
+.venue-privacy-badge.public,
+.venue-privacy-badge.pub {
   border-color: var(--forest);
   background: color-mix(in srgb, var(--sage) 18%, var(--card));
+}
+.venue-privacy-badge.online {
+  border-color: #0284C7;
+  background: color-mix(in srgb, #38BDF8 16%, var(--card));
 }
 .online-promo-band {
   margin-top: 16px;
@@ -4369,6 +4362,7 @@ body.vip-mode .passport-rank-pill {
   flex-wrap: wrap;
   margin: 8px 0;
 }
+.sched-days-row label,
 .sched-day-chk {
   display: inline-flex;
   align-items: center;
@@ -4378,6 +4372,13 @@ body.vip-mode .passport-rank-pill {
   border: 1.5px solid var(--bd);
   background: var(--pale);
   font: 700 0.8rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+}
+.venue-privacy-check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-weight: 600;
   cursor: pointer;
 }
 .packet-sheet {
@@ -4402,5 +4403,146 @@ body.vip-mode .passport-rank-pill {
     display: none !important;
   }
 }
+
+/* Redesigned Profile Hero & Stats Card */
+.prof-hero {
+  background: linear-gradient(135deg, var(--pale) 0%, var(--card) 100%);
+  border: 2px solid var(--bd);
+  border-bottom-width: 4px;
+  border-radius: 22px;
+  padding: 16px;
+  margin-bottom: 14px;
+}
+.prof-hero-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.prof-ava-frame {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: 2.5px solid var(--forest);
+  background: var(--card);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(21, 44, 20, 0.14);
+}
+.prof-ava-frame img,
+.prof-ava-frame svg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.prof-stats-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1.5px dashed var(--bd);
+}
+.prof-stats-row > div {
+  background: var(--card);
+  border: 1.5px solid var(--bd);
+  border-radius: 14px;
+  padding: 8px 10px;
+  text-align: center;
+}
+.prof-stats-row b {
+  display: block;
+  font: 800 1.08rem "Baloo 2", sans-serif;
+  color: var(--ink);
+}
+.prof-stats-row span {
+  font-size: 0.74rem;
+  color: var(--mute);
+  font-weight: 700;
+}
+
+/* Plus Website Theme Studio */
+.theme-studio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+}
+.theme-swatch-card {
+  border: 2px solid var(--bd);
+  border-bottom-width: 4px;
+  border-radius: 16px;
+  padding: 10px 12px;
+  background: var(--card);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+.theme-swatch-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--forest);
+}
+.theme-swatch-card.active {
+  border-color: var(--sun-deep);
+  background: var(--pale);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+.theme-swatch-dots {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.theme-swatch-dots i {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(0, 0, 0, 0.25);
+  display: inline-block;
+}
+.theme-swatch-card b {
+  display: block;
+  font-size: 0.88rem;
+}
+.theme-swatch-card small {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--mute);
+  font-weight: 700;
+}
+.theme-colors-list {
+  display: grid;
+  gap: 8px;
+}
+.theme-color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  border: 1.5px solid var(--bd);
+  background: var(--pale);
+  margin: 0;
+  cursor: pointer;
+}
+.theme-color-row code {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+.theme-color-row input[type="color"] {
+  width: 42px;
+  height: 32px;
+  padding: 2px;
+  border-radius: 10px;
+  border: 1.5px solid var(--bd);
+  background: var(--card);
+  cursor: pointer;
+}
+
 
 

@@ -712,7 +712,7 @@ export function classifyAccountAge(profile) {
       label: `Minor (Age ${age} · Protected Mode)`,
       shortBadge: `🛡️ Minor (${age})`,
       rulesSummary:
-        "Strict Minor Protocol: Verified 3-doc guardian consent required · Daytime physical shifts only (6:00 AM – 8:00 PM) · Max 8 hrs/day · AI Safety Monitor active.",
+        "Strict Minor Protocol: Verified 3-doc guardian consent required · Safe daytime physical or online shifts (6:00 AM – 8:00 PM) · Max 8 hrs/day · AI Safety Monitor active.",
     };
   }
   return {
@@ -722,7 +722,7 @@ export function classifyAccountAge(profile) {
     isAdult: true,
     label: `Adult (Age ${age} · Full Access)`,
     shortBadge: "✔ Adult (18+)",
-    rulesSummary: "Adult status confirmed (18+): No guardian consent needed; full physical & online gig access.",
+    rulesSummary: "Adult status confirmed (18+, including 24+ earners): No guardian consent needed; full physical & online gig access.",
   };
 }
 
@@ -741,9 +741,6 @@ export function checkMinorGigSafety(gig, profile, sameDayBookedHours = 0) {
 
   const reasons = [];
   if (!gig) return { allowed: false, isMinor: true, reasons: ["Gig not found."] };
-  if (gig.mode === "online") {
-    reasons.push("Online/remote gigs are restricted to ages 18+ for minor safety.");
-  }
   const stMin = toClockMinutes(gig.stt || gig.start_time || "");
   const etMin = toClockMinutes(gig.ett || gig.end_time || "");
   if (stMin != null && stMin < 6 * 60) {
@@ -1234,10 +1231,10 @@ export const PLUS_PLANS = {
     freeLimitLabel: "5 applications/day",
     subtitle: "Free Hopper accounts keep 100% of wages & every core tool (up to 5 applications/day).",
     perks: [
+      "🎨 Website Theme Studio: customize site background, cards, and accent colors",
       "🚀 Apply to 12/day (Sprout Pass) or Unlimited gigs/day (Pond VIP)",
-      "👑 Priority VIP badge & Gold Frog Passport website theme",
       "🎯 Monthly earnings goal tracker & South Cotabato pay insights",
-      "⚡ 1.5x–2x Pond Hop XP boost + Early-bird gig alerts",
+      "⚡ 1.25x–2x Pond Hop XP boost + Early-bird gig & VIP alerts",
     ],
     cycles: {
       weekly: {
@@ -1251,9 +1248,9 @@ export const PLUS_PLANS = {
         xpMultiplier: 1.25,
         badge: "🌱 Sprout",
         perks: [
+          "🎨 Custom Website Theme Studio (curated color themes + custom accents)",
           "🚀 Up to 12 gig applications per day (vs 5 free)",
-          "🌱 Gold Sprout Pass banner & custom monthly goal bar",
-          "📊 Live South Cotabato pay-rate town insights",
+          "📊 Live South Cotabato pay-rate town insights & goal bar",
           "🐸 1.25x Pond Hop XP boost + Sprout Leaf frame",
         ],
       },
@@ -1268,9 +1265,9 @@ export const PLUS_PLANS = {
         xpMultiplier: 1.5,
         badge: "👑 Pond VIP",
         perks: [
+          "🎨 Full Website Color Customizer (unlock any background, card & brand colors)",
           "∞ Unlimited gig applications every single day",
           "👑 Priority VIP badge — stand out at the top of Employer lists",
-          "⚡ Early-Bird gig alert + Gold Frog Passport theme",
           "🐸 1.5x Pond Hop XP boost & exclusive VIP Frog Crown",
         ],
       },
@@ -1280,13 +1277,13 @@ export const PLUS_PLANS = {
         label: "Yearly",
         price: 399,
         days: 365,
-        tag: "Save 32% · Full School Year",
+        tag: "Save 32% · Full Year",
         dailyLimit: null,
         xpMultiplier: 2,
         badge: "💎 Scholar VIP",
         perks: [
+          "🎨 Full Website Theme Studio + Scholar Gold UI & Passport seal",
           "∞ Unlimited applications + Priority Top-Spot in Employer Compare",
-          "📜 Verified Scholar Honor Seal on printable Resume Passport",
           "🏆 2x Pond Hop XP multiplier & instant all-hat showcase",
           "🔔 Priority Smart Gig Match alerts + VIP Support lane",
         ],
@@ -1299,10 +1296,10 @@ export const PLUS_PLANS = {
     freeLimitLabel: "5 active gigs max",
     subtitle: "Free Starter Booths can post up to 5 active gigs at once (₱20 per completed gig).",
     perks: [
+      "🎨 Brand Theme Studio: customize Giglet background, cards & booth accent colors",
       "📋 Post up to 15 active gigs (Boost Weekly) or Unlimited (Partner Pro)",
       "⭐ Auto-Featured pin boost at the top of Find Gigs",
       "⚡ ₱0 per-gig ₱20 surcharge waiver on completed gigs while active",
-      "💎 Partner Pro gold booth badge, priority compare & 1-tap re-hire",
     ],
     cycles: {
       weekly: {
@@ -1315,10 +1312,10 @@ export const PLUS_PLANS = {
         openLimit: 15,
         badge: "⭐ Boosted",
         perks: [
+          "🎨 Custom Website Theme Studio for your workspace & preview colors",
           "📋 Post up to 15 open gigs during fiesta or bazaar week",
           "⭐ Auto-Featured ⭐ pin on Find Gigs & Pond Map",
           "⚡ ₱0 per-completed-gig ₱20 fee waiver all week",
-          "💬 Faster applicant shortlist compare view",
         ],
       },
       monthly: {
@@ -1331,10 +1328,10 @@ export const PLUS_PLANS = {
         openLimit: null,
         badge: "💎 Partner Pro",
         perks: [
+          "🎨 Full Website Color Customizer — brand background, cards & banners",
           "∞ Unlimited open gigs all month with ₱0 per-gig fees",
           "💎 Gold Partner Pro booth badge & top-of-feed Featured pins",
-          "🔁 1-Tap Re-Hire Invites for your past 5-star Giglers",
-          "📊 Full Applicant Trust Compare Matrix + instant SMS/email alerts",
+          "🔁 1-Tap Re-Hire Invites + Applicant Trust Compare Matrix",
         ],
       },
       yearly: {
@@ -1347,8 +1344,8 @@ export const PLUS_PLANS = {
         openLimit: null,
         badge: "🏆 Gold Partner",
         perks: [
+          "🎨 Full Brand Theme Studio + Gold Partner Banner showcase",
           "∞ Unlimited gigs + multi-slot hiring across all 11 towns",
-          "🏆 Gold Partner Banner showcase + VIP Verified Employer seal",
           "📑 Full year CSV Payroll, Attendance & Compliance Audit logs",
           "🛡️ Priority LGU/School Coordination & dedicated account concierge",
         ],
@@ -1617,7 +1614,7 @@ export function buildLocationStorageValue(address, isPrivate = false) {
 
 export function formatPublicLocation(gig, unlocked = false) {
   if (!gig) return "";
-  if (gig.mode === "online") return "Online · Remote (18+ Only)";
+  if (gig.mode === "online") return "Online · Remote (15+ Safe)";
   const parsed = parseVenuePrivacy(gig.loc ?? gig.location_address ?? "");
   if (parsed.isPrivate && !unlocked) {
     return `🔒 Private address in ${gig.m || gig.municipality || "South Cotabato"} (shared in chat after acceptance)`;
@@ -1662,14 +1659,209 @@ export function checkClassScheduleConflict(gig, schedule = DEFAULT_CLASS_SCHEDUL
   };
 }
 
-export const TRIAL_PRESETS = [
-  { id: "stu-free", role: "student", cycle: "free", label: "Hopper (Free)", priceLabel: "₱0", icon: "🐸", note: "Free forever core · 5 applies/day · full safety & payouts" },
-  { id: "stu-weekly", role: "student", cycle: "weekly", label: "Sprout Pass", priceLabel: "₱19/wk", icon: "🌱", note: "12 applies/day · pay insights · 1.25x XP" },
-  { id: "stu-monthly", role: "student", cycle: "monthly", label: "Pond VIP", priceLabel: "₱49/mo", icon: "👑", note: "Unlimited applies · VIP highlight · 1.5x XP" },
-  { id: "stu-yearly", role: "student", cycle: "yearly", label: "Pond VIP Annual", priceLabel: "₱399/yr", icon: "💎", note: "Scholar Passport seal · Top Compare · 2x XP" },
-  { id: "emp-free", role: "employer", cycle: "free", label: "Starter Booth (Free)", priceLabel: "₱0", icon: "🏪", note: "Free core · up to 5 open gigs · ₱20/completed gig" },
-  { id: "emp-weekly", role: "employer", cycle: "weekly", label: "Boost Weekly", priceLabel: "₱79/wk", icon: "⭐", note: "15 open gigs · ₱0/gig fee waiver · Auto-Featured" },
-  { id: "emp-monthly", role: "employer", cycle: "monthly", label: "Pond Partner Pro", priceLabel: "₱199/mo", icon: "💎", note: "Unlimited gigs · ₱0 fees · 1-Tap Re-Hire & Gold badge" },
-  { id: "emp-yearly", role: "employer", cycle: "yearly", label: "Pond Partner Annual", priceLabel: "₱1,799/yr", icon: "🏆", note: "Multi-town Partner Banner · full audit CSV exports" },
+export function checkGmailTypo(email = "") {
+  const raw = String(email || "").trim().toLowerCase();
+  const atIdx = raw.lastIndexOf("@");
+  if (atIdx <= 0) return null;
+  const local = raw.slice(0, atIdx);
+  const domain = raw.slice(atIdx + 1);
+  const gmailTypos = new Set([
+    "gmial.com",
+    "gmal.com",
+    "gamil.com",
+    "gnail.com",
+    "gmai.com",
+    "gmail.con",
+    "gmail.co",
+    "gmail.cm",
+    "gmail.om",
+    "gmaill.com",
+    "gimail.com",
+  ]);
+  if (!gmailTypos.has(domain)) return null;
+  return {
+    hasTypo: true,
+    domain,
+    suggestion: `${local}@gmail.com`,
+  };
+}
+
+export function computeEffectiveFeeDue(completedApps = [], plusState = { active: false }, feePerGig = FEE) {
+  const list = Array.isArray(completedApps) ? completedApps : [];
+  const unpaidCount = list.filter((a) => a && !a.fee_paid).length;
+  const paidCount = Math.max(0, list.length - unpaidCount);
+  const waivedByPlus = !!plusState?.active;
+  return {
+    unpaidCount: waivedByPlus ? 0 : unpaidCount,
+    rawUnpaidCount: unpaidCount,
+    duePhp: waivedByPlus ? 0 : unpaidCount * feePerGig,
+    paidCount,
+    paidPhp: paidCount * feePerGig,
+    waivedByPlus,
+  };
+}
+
+export const SITE_THEME_PRESETS = [
+  {
+    id: "meadow",
+    name: "Meadow Classic",
+    tag: "Default",
+    bg: "#FAF8F2",
+    card: "#FFFFFF",
+    pale: "#E8F2E2",
+    forest: "#2F6844",
+    sun: "#F6C453",
+  },
+  {
+    id: "sakura",
+    name: "Sakura Pond",
+    tag: "Plus",
+    bg: "#FFF5F8",
+    card: "#FFFFFF",
+    pale: "#FCE7F0",
+    forest: "#9D295B",
+    sun: "#F7A8C4",
+  },
+  {
+    id: "sunset",
+    name: "Mango Sunset",
+    tag: "Plus",
+    bg: "#FFF8EC",
+    card: "#FFFFFF",
+    pale: "#FCEBD2",
+    forest: "#9E4716",
+    sun: "#F59E0B",
+  },
+  {
+    id: "ocean",
+    name: "Lake Sebu Mist",
+    tag: "Plus",
+    bg: "#F1FAFC",
+    card: "#FFFFFF",
+    pale: "#DDF3F8",
+    forest: "#135D73",
+    sun: "#38BDF8",
+  },
+  {
+    id: "lavender",
+    name: "T'boli Twilight",
+    tag: "Plus",
+    bg: "#F7F3FF",
+    card: "#FFFFFF",
+    pale: "#ECE3FC",
+    forest: "#5B32A3",
+    sun: "#FBBF24",
+  },
+  {
+    id: "midnight",
+    name: "Firefly Night",
+    tag: "Plus Dark",
+    bg: "#0F1722",
+    card: "#172231",
+    pale: "#203044",
+    forest: "#5FD38D",
+    sun: "#F6C453",
+  },
 ];
+
+function sanitizeHexColor(v, fallback) {
+  const s = String(v || "").trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toUpperCase();
+  if (/^#[0-9a-f]{3}$/i.test(s)) {
+    const r = s[1], g = s[2], b = s[3];
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return fallback;
+}
+
+function hexToRgb(hex) {
+  const h = sanitizeHexColor(hex, "#FFFFFF").slice(1);
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+
+function rgbToHex(r, g, b) {
+  const clamp = (n) => Math.max(0, Math.min(255, Math.round(n)));
+  return `#${clamp(r).toString(16).padStart(2, "0")}${clamp(g).toString(16).padStart(2, "0")}${clamp(b).toString(16).padStart(2, "0")}`.toUpperCase();
+}
+
+function mixHex(a, b, t = 0.5) {
+  const [r1, g1, b1] = hexToRgb(a);
+  const [r2, g2, b2] = hexToRgb(b);
+  return rgbToHex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t);
+}
+
+function relLuminance(hex) {
+  const toLin = (c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const [r, g, b] = hexToRgb(hex);
+  return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+}
+
+export function normalizeSiteTheme(raw = null) {
+  if (!raw || typeof raw !== "object") return null;
+  const preset = SITE_THEME_PRESETS.find((p) => p.id === raw.presetId) || SITE_THEME_PRESETS[0];
+  if (preset.id === "meadow" && !raw.custom) return null;
+  const bg = sanitizeHexColor(raw.bg, preset.bg);
+  const darkBg = relLuminance(bg) < 0.22;
+  const card = sanitizeHexColor(raw.card, darkBg ? mixHex(bg, "#FFFFFF", 0.08) : "#FFFFFF");
+  const forest = sanitizeHexColor(raw.forest, preset.forest);
+  const pale = sanitizeHexColor(raw.pale, darkBg ? mixHex(bg, forest, 0.18) : mixHex(bg, forest, 0.14));
+  const sun = sanitizeHexColor(raw.sun, preset.sun);
+  return {
+    presetId: preset.id,
+    custom: Boolean(raw.custom),
+    bg,
+    card,
+    pale,
+    forest,
+    sun,
+  };
+}
+
+export function computeReadableThemeVars(raw = null) {
+  const norm = normalizeSiteTheme(raw);
+  if (!norm) return null;
+  const { bg, card, pale, forest, sun } = norm;
+  const bgLum = relLuminance(bg);
+  const cardLum = relLuminance(card);
+  const forestLum = relLuminance(forest);
+  const isDark = bgLum < 0.22 || cardLum < 0.22;
+  const ink = isDark ? "#F4F7EF" : "#152415";
+  const mute = isDark ? "#BAC8B6" : "#4E5F4C";
+  const onForest = forestLum > 0.42 ? "#152415" : "#FFFFFF";
+  const forestDeep = isDark ? mixHex(forest, "#FFFFFF", 0.25) : mixHex(forest, "#09180D", 0.28);
+  const sunDeep = mixHex(sun, "#8A5400", 0.22);
+  const bd = isDark ? mixHex(card, "#FFFFFF", 0.2) : mixHex(bg, forest, 0.24);
+  const bdLip = mixHex(bd, isDark ? "#000000" : forest, 0.25);
+  const inputBg = isDark ? mixHex(bg, "#000000", 0.2) : "#FFFFFF";
+  const altBg = isDark ? mixHex(card, "#FFFFFF", 0.06) : "#FFFFFF";
+  const altInk = isDark ? "#F4F7EF" : forestDeep;
+  const bandStart = isDark ? mixHex(forest, "#06100A", 0.58) : mixHex(forest, "#0D2414", 0.34);
+  const bandEnd = isDark ? mixHex(forest, "#163522", 0.32) : forest;
+  return {
+    "--bg": bg,
+    "--card": card,
+    "--pale": pale,
+    "--forest": forest,
+    "--forest-deep": forestDeep,
+    "--sage": mixHex(forest, "#9CE08D", 0.35),
+    "--sun": sun,
+    "--sun-deep": sunDeep,
+    "--ink": ink,
+    "--mute": mute,
+    "--on": onForest,
+    "--bd": bd,
+    "--bd-lip": bdLip,
+    "--input-bg": inputBg,
+    "--input-bd": bd,
+    "--alt-bg": altBg,
+    "--alt-ink": altInk,
+    "--bub-bg": card,
+    "--band-bg": `linear-gradient(135deg, ${bandStart} 0%, ${bandEnd} 100%)`,
+    "--band-bd": isDark ? forest : bandStart,
+  };
+}
+
 

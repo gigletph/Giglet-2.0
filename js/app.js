@@ -60,7 +60,11 @@ import {
   formatPublicLocation,
   DEFAULT_CLASS_SCHEDULE,
   checkClassScheduleConflict,
-  TRIAL_PRESETS,
+  checkGmailTypo,
+  computeEffectiveFeeDue,
+  SITE_THEME_PRESETS,
+  normalizeSiteTheme,
+  computeReadableThemeVars,
 } from "./logic.js?v=28";
 import { LANGUAGES, getTX } from "./i18n.js?v=28";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=28";
@@ -166,7 +170,7 @@ let TB = { s: "o", e: "o", a: "q" };
 let ADM_F = { eStatus: "all", eQuery: "", cStatus: "all", cQuery: "", gStatus: "all", gQuery: "", sStatus: "all", sQuery: "" };
 let EMP_APP_F = "all";
 let PLUS_CYCLE = "monthly";
-let PLAN_ROLE_TAB = "student";
+let PLAN_ROLE_TAB = "";
 let PREFILL_EMAIL = "";
 let MODE = "s";
 let LM = null;
@@ -256,6 +260,31 @@ const getUserPlus = (prof = S.p) => {
   const raw = prof === S.p ? getPlusRaw() : prof?.app_state?.plus;
   return getActivePlusState({ plus: raw });
 };
+const THEME_VAR_KEYS = [
+  "--bg", "--card", "--pale", "--forest", "--forest-deep", "--sage", "--sun", "--sun-deep",
+  "--ink", "--mute", "--on", "--bd", "--bd-lip", "--input-bg", "--input-bd", "--alt-bg",
+  "--alt-ink", "--bub-bg", "--band-bg", "--band-bd",
+];
+let THEME_PREVIEW = null;
+const getSiteTheme = () => normalizeSiteTheme(S.p?.app_state?.themeCustom || readStore(ukey("site_theme"), null));
+const saveSiteTheme = (v) => {
+  const clean = normalizeSiteTheme(v);
+  writeStore(ukey("site_theme"), clean);
+  if (S.p) {
+    S.p.app_state = { ...(S.p.app_state || {}), themeCustom: clean };
+  }
+  syncCloudBackup(true);
+};
+function applySiteTheme(override = null) {
+  const root = document.documentElement;
+  const plusActive = !!getUserPlus(S.p)?.active;
+  const src = override !== undefined && override !== null ? override : (plusActive ? getSiteTheme() : null);
+  const vars = src ? computeReadableThemeVars(src) : null;
+  THEME_VAR_KEYS.forEach((k) => {
+    if (vars && vars[k]) root.style.setProperty(k, vars[k]);
+    else root.style.removeProperty(k);
+  });
+}
 const getEarningsGoal = () => Number(S.p?.app_state?.goalPhp || readStore(ukey("goal"), 2500)) || 2500;
 function saveEarningsGoal(val) {
   const goal = Math.max(500, Math.min(50000, Math.round(Number(val) || 2500)));
@@ -291,497 +320,55 @@ function saveClassSchedule(e) {
   }
   writeStore(ukey("class_sched"), next);
   if (S.p) S.p.app_state = { ...(S.p.app_state || {}), classSchedule: next };
-  if (isTrialMode()) {
-    const td = getTrialData();
-    if (td?.profile) {
-      td.profile.app_state = { ...(td.profile.app_state || {}), classSchedule: next };
-      saveTrialData(td);
-    }
-  } else {
-    syncCloudBackup(true);
-  }
+  syncCloudBackup(true);
   toast(next.enabled ? "📚 Class schedule protection saved! We will warn you before any school-hour overlap." : "Class hours guard saved (off).");
   render();
 }
 
-/* ---------- 8-Tier Trial Sandbox & Pond Shield CAPTCHA ---------- */
-const TRIAL_KEY = "g_trial_session_v1";
-const getTrialData = () => {
-  try {
-    const raw = localStorage.getItem(TRIAL_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-};
-const saveTrialData = (td) => {
-  try {
-    if (td) localStorage.setItem(TRIAL_KEY, JSON.stringify(td));
-    else localStorage.removeItem(TRIAL_KEY);
-  } catch {}
-};
-const isTrialMode = () => !!getTrialData();
+/* ---------- Pond Shield CAPTCHA ---------- */
+let CAPTCHA_ST = { status: "idle", ok: false };
 
-function addDaysIso(offset = 1, skipWeekends = false) {
-  const dt = new Date();
-  dt.setDate(dt.getDate() + offset);
-  if (skipWeekends) {
-    while (dt.getDay() === 0 || dt.getDay() === 6) dt.setDate(dt.getDate() + 1);
-  }
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-}
-
-function nextSatIso() {
-  const dt = new Date();
-  const diff = (6 - dt.getDay() + 7) % 7 || 7;
-  dt.setDate(dt.getDate() + diff);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-}
-
-function buildTrialScenario(planRole = "student", cycle = "free") {
-  const rk = planRole === "employer" ? "employer" : "student";
-  const cyId = ["free", "weekly", "monthly", "yearly"].includes(cycle) ? cycle : "free";
-  const isPaid = cyId !== "free";
-  const preset = TRIAL_PRESETS.find((x) => x.role === rk && x.cycle === cyId) || TRIAL_PRESETS[0];
-  const stuId = "trial-student-001";
-  const empId = "trial-employer-001";
-  const emp2Id = "trial-employer-002";
-  const uid = rk === "student" ? stuId : empId;
-  const nowIso = new Date().toISOString();
-  const expIso = new Date(Date.now() + (cyId === "weekly" ? 7 : cyId === "yearly" ? 365 : 30) * 86400000).toISOString();
-  const plusState = isPaid
-    ? { status: "active", planRole: rk, cycle: cyId, amount: PLUS_PLANS[rk].cycles[cyId].price, channel: "Trial Sandbox", ref: `TRIAL-${cyId.toUpperCase()}`, activatedAt: nowIso, expiresAt: expIso }
-    : null;
-
-  const satDate = nextSatIso();
-  const schoolDayDate = addDaysIso(1, true);
-  const yesterdayIso = addDaysIso(-2, false);
-
-  const sampleEmp = {
-    [empId]: {
-      id: empId,
-      name: rk === "employer" ? "Marbel Craft & Trade Co. (Trial)" : "Marbel Craft & Trade Co.",
-      verified: true,
-      is_plus: rk === "employer" ? isPaid : true,
-      municipality: "Koronadal City",
-      rating: 4.9,
-      done: 14,
-    },
-    [emp2Id]: {
-      id: emp2Id,
-      name: "Santos Family Residence",
-      verified: true,
-      is_plus: false,
-      municipality: "Polomolok",
-      rating: 4.8,
-      done: 5,
-    },
-  };
-
-  const sampleStu = {
-    [stuId]: {
-      id: stuId,
-      full_name: "Maria Clara (Trial Gigler)",
-      municipality: "Koronadal City",
-      school: "Koronadal National Comprehensive High School (SHS)",
-      age: 19,
-      is_plus: rk === "student" ? isPaid : true,
-      avg_rating: 4.9,
-      done: 4,
-      no_shows: 0,
-      skills: ["Proactive", "Good communicator", "Punctual", "Tech-savvy", "Creative"],
-      game_best: 1450,
-      game_coins: 36,
-      game_xp: 240,
-    },
-    "trial-student-002": {
-      id: "trial-student-002",
-      full_name: "Carlo Dela Cruz",
-      municipality: "Polomolok",
-      school: "Polomolok National High School",
-      age: 17,
-      is_plus: false,
-      avg_rating: 4.7,
-      done: 2,
-      no_shows: 0,
-      skills: ["Customer service", "Honest", "Punctual"],
-      game_best: 820,
-      game_coins: 18,
-      game_xp: 120,
-    },
-  };
-
-  const sampleGigs = [
-    {
-      id: 9001,
-      eid: empId,
-      t: "Marbel Fiesta Trade Booth Assistant",
-      c: "Events & Bazaars",
-      m: "Koronadal City",
-      loc: "KCC Mall of Marbel Main Atrium, Morales Ave",
-      lat: 6.4976,
-      lng: 124.8473,
-      d: satDate,
-      h: "9:00 AM – 1:00 PM",
-      hr: 4,
-      r: 110,
-      n: 3,
-      p: "Free merienda + water",
-      q: "Friendly, tidy uniform",
-      x: "Assist our local craft booth during the Saturday weekend rush. Light indoor setup, greeting visitors, and handing out flyers.",
-      st: "open",
-      f: true,
-      mode: "physical",
-      rs: "approved",
-      rn: "",
-      stt: "09:00",
-      ett: "13:00",
-    },
-    {
-      id: 9002,
-      eid: emp2Id,
-      t: "Grade 7 Math After-School Tutor",
-      c: "Tutoring",
-      m: "Polomolok",
-      loc: `${PRIVATE_VENUE_TAG} Blk 4 Lot 9, Purok Mabuhay, Brgy. Poblacion`,
-      lat: 6.2185,
-      lng: 125.0642,
-      d: schoolDayDate,
-      h: "4:00 PM – 6:00 PM",
-      hr: 2,
-      r: 150,
-      n: 1,
-      p: "Snacks provided",
-      q: "Patient & strong in Grade 7 Math",
-      x: "Review fractions and algebra exercises after class hours with a parent present in the living room. Exact house address unlocks only upon acceptance.",
-      st: "open",
-      f: false,
-      mode: "physical",
-      rs: "approved",
-      rn: "",
-      stt: "16:00",
-      ett: "18:00",
-    },
-    {
-      id: 9003,
-      eid: empId,
-      t: "Short-Form Reels & TikTok Video Editor",
-      c: "Creative",
-      m: "Online",
-      loc: "",
-      lat: null,
-      lng: null,
-      d: satDate,
-      h: "2:00 PM – 6:00 PM",
-      hr: 4,
-      r: 140,
-      n: 2,
-      p: "Flexible remote output · Bonus for viral clip",
-      q: "CapCut / Premiere Pro, portfolio link",
-      x: "Edit 4 crisp 30-second vertical product reels remotely from home (18+ Online Gig). Clips shared via Google Drive.",
-      st: "open",
-      f: true,
-      mode: "online",
-      rs: "approved",
-      rn: "",
-      stt: "14:00",
-      ett: "18:00",
-    },
-    {
-      id: 9004,
-      eid: empId,
-      t: "Canva Menu & Promo Poster Designer",
-      c: "Creative",
-      m: "Online",
-      loc: "",
-      lat: null,
-      lng: null,
-      d: schoolDayDate,
-      h: "5:00 PM – 8:00 PM",
-      hr: 3,
-      r: 135,
-      n: 1,
-      p: "Remote · 100% digital GCash payout",
-      q: "Clean Canva layout eye (18+ only)",
-      x: "Design 3 summer menu posters and Instagram story promos remotely after class (18+).",
-      st: "open",
-      f: false,
-      mode: "online",
-      rs: "approved",
-      rn: "",
-      stt: "17:00",
-      ett: "20:00",
-    },
-    {
-      id: 9005,
-      eid: empId,
-      t: "Morning Store Inventory Tagging",
-      c: "Store Helper",
-      m: "Surallah",
-      loc: "Surallah Public Market Hardware Stall #12",
-      lat: 6.3688,
-      lng: 124.7395,
-      d: schoolDayDate,
-      h: "9:00 AM – 12:00 PM",
-      hr: 3,
-      r: 95,
-      n: 2,
-      p: "Lunch included",
-      q: "Organized & attentive",
-      x: "Morning shift example so you can test the Class Schedule Conflict Guard during weekday school hours (7:30 AM – 3:30 PM).",
-      st: "open",
-      f: false,
-      mode: "physical",
-      rs: "approved",
-      rn: "",
-      stt: "09:00",
-      ett: "12:00",
-    },
-    {
-      id: 9006,
-      eid: empId,
-      t: "Weekend Product Packing & Stickers",
-      c: "Packing & Inventory",
-      m: "Koronadal City",
-      loc: "Koronadal Commercial Hub, Gen. Santos Dr",
-      lat: 6.5011,
-      lng: 124.8448,
-      d: yesterdayIso,
-      h: "9:00 AM – 1:00 PM",
-      hr: 4,
-      r: 100,
-      n: 2,
-      p: "Merienda included",
-      q: "Neat & punctual",
-      x: "Completed weekend packing batch for local gift boxes.",
-      st: "closed",
-      f: false,
-      mode: "physical",
-      rs: "approved",
-      rn: "",
-      stt: "09:00",
-      ett: "13:00",
-    },
-  ];
-
-  const sampleApps = [
-    {
-      id: 9501,
-      gig_id: 9001,
-      student_id: stuId,
-      status: "Accepted",
-      availability: `${satDate}, 9:00 AM – 1:00 PM`,
-      message: "Hi! Excited to help at the KCC booth on Saturday.",
-      created_at: nowIso,
-      pay_status: "unpaid",
-    },
-    {
-      id: 9502,
-      gig_id: 9006,
-      student_id: stuId,
-      status: "Completed",
-      availability: `${yesterdayIso}, 9:00 AM – 1:00 PM`,
-      message: "Ready to pack and label neatly!",
-      created_at: new Date(Date.now() - 172800000).toISOString(),
-      checked_in: new Date(Date.now() - 150000000).toISOString(),
-      checked_out: new Date(Date.now() - 135600000).toISOString(),
-      pay_status: "unpaid",
-      fee_paid: false,
-      rating_quality: 5,
-      rating_punctuality: 5,
-      rating_attitude: 5,
-      feedback: "Super punctual and careful with fragile jars!",
-      endorsed: ["Punctual", "Proactive", "Good communicator"],
-    },
-    {
-      id: 9503,
-      gig_id: 9003,
-      student_id: "trial-student-002",
-      status: "Pending",
-      availability: `${satDate}, 2:00 PM – 6:00 PM`,
-      message: "Hello! Can I assist with product photo tagging?",
-      created_at: nowIso,
-      pay_status: "unpaid",
-    },
-  ];
-
-  const sampleMsgs = [
-    {
-      id: 9801,
-      gig_id: 9001,
-      student_id: stuId,
-      sender_id: empId,
-      body: "Hi Maria Clara! Welcome to our Saturday KCC Atrium booth team. Your 4-digit check-in code is ready in your dashboard.",
-      created_at: nowIso,
-    },
-  ];
-
-  const profile =
-    rk === "student"
-      ? {
-          id: stuId,
-          role: "student",
-          full_name: "Maria Clara (Trial)",
-          birthdate: "2006-05-14",
-          municipality: "Koronadal City",
-          school: "Koronadal National Comprehensive High School (SHS)",
-          phone: "09171234567",
-          emergency_contact: "Elena Clara (Mother)",
-          emergency_phone: "09187654321",
-          skills: ["Proactive", "Good communicator", "Punctual", "Tech-savvy", "Creative"],
-          verified: true,
-          verify_level: "manual",
-          consent_status: "none",
-          payout_method: "GCash",
-          payout_name: "Maria Clara",
-          payout_number: "09171234567",
-          share_passport: true,
-          app_state: {
-            plus: plusState,
-            goalPhp: 2500,
-            classSchedule: { ...DEFAULT_CLASS_SCHEDULE, enabled: true, schoolName: "Koronadal National Comprehensive High School", gradeLevel: "Grade 12 / College Prep" },
-            game: { best: 1450, plays: 5, xp: 240, coins: 36, lastScore: 420, hat: isPaid ? "crown" : "cap" },
-            certs: ["safety-101", "booth-pro"],
-          },
-        }
-      : {
-          id: empId,
-          role: "employer",
-          full_name: "Benjie Mendoza (Trial)",
-          business_name: "Marbel Craft & Trade Co.",
-          municipality: "Koronadal City",
-          phone: "09179998888",
-          verified: true,
-          verify_level: "manual",
-          consent_status: "none",
-          app_state: { plus: plusState },
-        };
-
-  return {
-    preset,
-    role: rk,
-    cycle: cyId,
-    user: { id: uid, email: `trial+${rk}.${cyId}@giglet.site`, email_confirmed_at: nowIso, user_metadata: { role: rk } },
-    profile,
-    emp: sampleEmp,
-    stu: sampleStu,
-    gigs: sampleGigs,
-    apps: sampleApps,
-    msgs: sampleMsgs,
-    privateDetails: {
-      9001: { address: "KCC Mall of Marbel Ground Floor Atrium, Booth #4", contact_person: "Ate Rose", contact_number: "09179998888", instructions: "Wear clean white polo or t-shirt and closed shoes." },
-      9002: { address: "Blk 4 Lot 9, Purok Mabuhay, Brgy. Poblacion, Polomolok (Yellow Gate)", contact_person: "Mrs. Liza Santos", contact_number: "09182223344", instructions: "Ring doorbell at the main gate; parent will welcome you." },
-    },
-    notes: [
-      { id: 9701, kind: "gig", body: `Trial Sandbox active: testing ${preset.label} (${preset.priceLabel})`, read: false, created_at: nowIso, link: "gig:9001" },
-    ],
-  };
-}
-
-function applyTrialSnapshot() {
-  const td = getTrialData();
-  if (!td) return false;
-  S.user = td.user;
-  S.p = td.profile;
-  const pubGigs = (S.gigs || []).filter((g) => g.id < 9000);
-  const trialIds = new Set((td.gigs || []).map((g) => g.id));
-  S.gigs = [...(td.gigs || []), ...pubGigs.filter((g) => !trialIds.has(g.id))];
-  S.emp = { ...(S.emp || {}), ...(td.emp || {}) };
-  S.stu = { ...(S.stu || {}), ...(td.stu || {}) };
-  S.apps = td.apps || [];
-  S.msgs = td.msgs || [];
-  S.notes = td.notes || [];
-  S.cr = null;
-  S.crs_me = [];
-  S.safetyAlerts = [];
-  S.adminDbSyncNeeded = false;
-  hydrateCloudBackup();
-  S.ready = true;
-  return true;
-}
-
-function startTrialAccount(planRole = "student", cycle = "free") {
-  const td = buildTrialScenario(planRole, cycle);
-  saveTrialData(td);
-  writeStore(`certs_${td.user.id}`, td.profile.app_state?.certs || []);
-  writeStore(`game_${td.user.id}`, td.profile.app_state?.game || { best: 0, plays: 0, xp: 0, coins: 0, lastScore: 0, hat: "" });
-  writeStore(`plus_${td.user.id}`, td.profile.app_state?.plus || null);
-  writeStore(`class_sched_${td.user.id}`, td.profile.app_state?.classSchedule || DEFAULT_CLASS_SCHEDULE);
-  applyTrialSnapshot();
-  closeM();
-  confetti(40);
-  toast(`🧪 Trial Mode active: ${td.preset.icon} ${td.preset.label} (${td.preset.priceLabel})`);
-  go(td.role === "employer" ? "employer" : "student");
-  render();
-}
-
-async function exitTrialAccount() {
-  saveTrialData(null);
-  S.user = null;
-  S.p = null;
-  S.apps = [];
-  S.msgs = [];
-  S.notes = [];
-  await load();
-  toast("Exited Trial Sandbox Mode.");
-  go("plans");
-  render();
-}
-
-const CAPTCHA_POOL = [
-  { prompt: "Tap the Frog", target: "frog", items: [{ id: "frog", ico: "🐸", lbl: "Frog" }, { id: "leaf", ico: "🍃", lbl: "Leaf" }, { id: "coin", ico: "🪙", lbl: "Coin" }, { id: "book", ico: "📚", lbl: "Book" }] },
-  { prompt: "Tap the Lilypad", target: "lotus", items: [{ id: "sun", ico: "☀️", lbl: "Sun" }, { id: "lotus", ico: "🪷", lbl: "Lilypad" }, { id: "pen", ico: "✏️", lbl: "Pencil" }, { id: "bag", ico: "🎒", lbl: "Bag" }] },
-  { prompt: "Tap the School Book", target: "book", items: [{ id: "bike", ico: "🚲", lbl: "Bike" }, { id: "coin", ico: "🪙", lbl: "Coin" }, { id: "book", ico: "📚", lbl: "Book" }, { id: "bell", ico: "🔔", lbl: "Bell" }] },
-  { prompt: "Tap the Safety Shield", target: "shield", items: [{ id: "shield", ico: "🛡️", lbl: "Shield" }, { id: "hat", ico: "🧢", lbl: "Cap" }, { id: "clock", ico: "🕒", lbl: "Clock" }, { id: "map", ico: "🗺️", lbl: "Map" }] },
-];
-let CAPTCHA_ST = { idx: 0, order: [0, 1, 2, 3], picked: "", ok: false };
-
-function refreshCaptcha(updateDom = true) {
-  const nextIdx = Math.floor(Math.random() * CAPTCHA_POOL.length);
-  const ord = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
-  CAPTCHA_ST = { idx: nextIdx, order: ord, picked: "", ok: false };
+function resetCaptcha(updateDom = true) {
+  CAPTCHA_ST = { status: "idle", ok: false };
   if (updateDom) {
     const box = $("#pond-captcha-box");
     if (box) box.outerHTML = renderCaptchaBox();
   }
 }
 
-function pickCaptcha(itemId) {
-  const cur = CAPTCHA_POOL[CAPTCHA_ST.idx] || CAPTCHA_POOL[0];
-  CAPTCHA_ST.picked = itemId;
-  CAPTCHA_ST.ok = itemId === cur.target;
+function toggleCaptcha() {
+  if (CAPTCHA_ST.status === "busy" || CAPTCHA_ST.ok) return;
+  CAPTCHA_ST = { status: "busy", ok: false };
   const box = $("#pond-captcha-box");
   if (box) box.outerHTML = renderCaptchaBox();
-  if (!CAPTCHA_ST.ok) {
-    toast("Oops! Pick the matching Pond Shield icon to verify you're human.");
-    setTimeout(() => {
-      if (!CAPTCHA_ST.ok) refreshCaptcha(true);
-    }, 650);
-  }
+  setTimeout(() => {
+    CAPTCHA_ST = { status: "done", ok: true };
+    const b2 = $("#pond-captcha-box");
+    if (b2) b2.outerHTML = renderCaptchaBox();
+  }, 360);
 }
 
+const refreshCaptcha = (updateDom = true) => resetCaptcha(updateDom);
+const pickCaptcha = () => toggleCaptcha();
+
 function renderCaptchaBox() {
-  const cur = CAPTCHA_POOL[CAPTCHA_ST.idx] || CAPTCHA_POOL[0];
-  const tiles = CAPTCHA_ST.order.map((i) => cur.items[i]).filter(Boolean);
-  return `<div class="captcha-box ${CAPTCHA_ST.ok ? "verified" : ""}" id="pond-captcha-box">
-    <div class="captcha-head">
-      <span>🛡️ <b>Pond Shield Verification:</b> ${esc(cur.prompt)}</span>
-      <div style="display:flex;align-items:center;gap:6px">
-        ${CAPTCHA_ST.ok ? '<span class="chip v" style="margin:0">✔ Human Verified</span>' : '<span class="note">Anti-bot check</span>'}
-        <button type="button" class="btn sm alt" style="padding:3px 9px" onclick="refreshCaptcha(true)" aria-label="New challenge">↻</button>
-      </div>
+  const busy = CAPTCHA_ST.status === "busy";
+  const ok = CAPTCHA_ST.ok;
+  return `<div class="rc-box ${ok ? "verified" : ""}" id="pond-captcha-box">
+    <div class="rc-left">
+      <button type="button" class="rc-check ${busy ? "busy" : ""} ${ok ? "ok" : ""}" onclick="toggleCaptcha()" aria-label="I'm not a robot" aria-checked="${ok ? "true" : "false"}" role="checkbox">
+        ${busy ? '<span class="rc-spinner" aria-hidden="true"></span>' : ok ? '<svg class="rc-tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4.5 4.5L19 7" fill="none" stroke="#18A957" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' : ""}
+      </button>
+      <span class="rc-label" onclick="toggleCaptcha()">I'm not a robot</span>
     </div>
-    <div class="captcha-tiles">
-      ${tiles
-        .map((it) => {
-          const isPicked = CAPTCHA_ST.picked === it.id;
-          const cls = isPicked ? (CAPTCHA_ST.ok ? "ok" : "bad") : "";
-          return `<button type="button" class="captcha-tile ${cls}" onclick="pickCaptcha('${it.id}')" aria-label="${esc(it.lbl)}">
-            <span>${it.ico}</span>
-            <small>${esc(it.lbl)}</small>
-          </button>`;
-        })
-        .join("")}
+    <div class="rc-right">
+      <svg class="rc-emblem" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M24 6a18 18 0 0 1 15.6 9H44l-5.8 7.5-7.2-6h3.9A13.2 13.2 0 0 0 14 14.5l-4-3.2A18 18 0 0 1 24 6z" fill="#1C3AA9"/>
+        <path d="M10 11.3l4 3.2A13.2 13.2 0 0 0 10.8 24c0 2.6.8 5 2 7L8.5 34A18 18 0 0 1 10 11.3z" fill="#4285F4"/>
+        <path d="M12.8 31a13.2 13.2 0 0 0 22.8 1.5l4.1 3A18 18 0 0 1 8.5 34l4.3-3z" fill="#ABABAB"/>
+      </svg>
+      <span class="rc-brand">reCAPTCHA</span>
+      <span class="rc-links"><a href="#" onclick="event.preventDefault();priv()">Privacy</a> - <a href="#" onclick="event.preventDefault();terms()">Terms</a></span>
     </div>
   </div>`;
 }
@@ -800,6 +387,7 @@ function collectBackupState() {
     cashOuts: getCashOuts(),
     feeSettlements: getFeeSettlements(),
     plus: getPlusRaw(),
+    themeCustom: getSiteTheme(),
     goalPhp: getEarningsGoal(),
     classSchedule: getClassSchedule(),
     lang: S.lang,
@@ -809,7 +397,7 @@ function collectBackupState() {
 
 let SYNC_TIMER = null;
 function syncCloudBackup(immediate = false) {
-  if (!sb || !S.user || !S.p || isTrialMode()) return;
+  if (!sb || !S.user || !S.p) return;
   const run = async () => {
     try {
       const state = collectBackupState();
@@ -894,9 +482,13 @@ function hydrateCloudBackup() {
   if (cloud.plus && typeof cloud.plus === "object") {
     writeStore(ukey("plus"), cloud.plus);
   }
+  if (cloud.themeCustom && typeof cloud.themeCustom === "object") {
+    writeStore(ukey("site_theme"), normalizeSiteTheme(cloud.themeCustom));
+  }
   if (cloud.goalPhp) {
     writeStore(ukey("goal"), Number(cloud.goalPhp) || 2500);
   }
+  applySiteTheme();
   if (cloud.updatedAt) CLOUD_SYNCED_AT = dstr(cloud.updatedAt) || "Synced";
 
   // Push any newly migrated guest/local progress up to Supabase
@@ -907,7 +499,6 @@ function hydrateCloudBackup() {
 
 async function syncNow() {
   if (!S.user) return toast("Log in first to sync your account backup.");
-  if (isTrialMode()) return toast("🧪 Trial Sandbox active — progress is saved locally in your browser.");
   await syncCloudBackup(true);
   toast("Account data backed up to Giglet cloud! ☁️");
   render();
@@ -1120,6 +711,7 @@ function modal(h) {
 }
 
 function closeM() {
+  const hadThemeStudio = !!$("#mod .theme-studio-grid");
   closeDtp();
   closeMsgMenu();
   if (POST_MAP && !$("#post-pin-map")) destroyPinPicker();
@@ -1128,6 +720,10 @@ function closeM() {
   document.body.classList.remove("printing-packet");
   CONFIRM_CB = null;
   document.body.style.overflow = "";
+  if (hadThemeStudio) {
+    THEME_PREVIEW = null;
+    applySiteTheme();
+  }
   if (LASTF && LASTF.focus) {
     try { LASTF.focus(); } catch {}
   }
@@ -1510,50 +1106,38 @@ async function loadExtra() {
 async function load() {
   try {
     await loadAnn();
-    try {
-      const gr = await Promise.all([
-        sb.from("gigs").select("*").order("created_at", { ascending: false }),
-        sb.from("employer_public").select("*"),
-      ]);
-      if (gr[0].error) throw gr[0].error;
-      S.gigs = (gr[0].data || []).map((g) => ({
-        id: g.id,
-        eid: g.employer_id,
-        t: g.title,
-        c: g.category,
-        m: g.municipality,
-        loc: g.location_address || "",
-        lat: g.lat != null ? Number(g.lat) : null,
-        lng: g.lng != null ? Number(g.lng) : null,
-        d: g.work_date,
-        h: g.hours_text,
-        hr: +g.hours,
-        r: +g.rate,
-        n: g.slots,
-        p: g.perks || "—",
-        q: g.requirements || "—",
-        x: g.description || "",
-        st: g.status,
-        f: !!g.featured,
-        mode: g.mode || "physical",
-        rs: g.review_status || "approved",
-        rn: g.review_note || "",
-        stt: g.start_time,
-        ett: g.end_time,
-      }));
-      S.emp = {};
-      (gr[1].data || []).forEach((e) => { S.emp[e.id] = e; });
-    } catch (pubErr) {
-      if (!isTrialMode()) throw pubErr;
-      S.gigs = [];
-      S.emp = {};
-    }
-
-    if (isTrialMode()) {
-      applyTrialSnapshot();
-      return;
-    }
-
+    const gr = await Promise.all([
+      sb.from("gigs").select("*").order("created_at", { ascending: false }),
+      sb.from("employer_public").select("*"),
+    ]);
+    if (gr[0].error) throw gr[0].error;
+    S.gigs = (gr[0].data || []).map((g) => ({
+      id: g.id,
+      eid: g.employer_id,
+      t: g.title,
+      c: g.category,
+      m: g.municipality,
+      loc: g.location_address || "",
+      lat: g.lat != null ? Number(g.lat) : null,
+      lng: g.lng != null ? Number(g.lng) : null,
+      d: g.work_date,
+      h: g.hours_text,
+      hr: +g.hours,
+      r: +g.rate,
+      n: g.slots,
+      p: g.perks || "—",
+      q: g.requirements || "—",
+      x: g.description || "",
+      st: g.status,
+      f: !!g.featured,
+      mode: g.mode || "physical",
+      rs: g.review_status || "approved",
+      rn: g.review_note || "",
+      stt: g.start_time,
+      ett: g.end_time,
+    }));
+    S.emp = {};
+    (gr[1].data || []).forEach((e) => { S.emp[e.id] = e; });
     if (!S.user) {
       S.p = null;
       S.adminDbSyncNeeded = false;
@@ -1627,11 +1211,6 @@ async function load() {
 }
 
 async function act(p, ok) {
-  if (isTrialMode()) {
-    if (ok) toast(`🧪 Trial Mode: ${ok}`);
-    render();
-    return true;
-  }
   if (BUSY) return false;
   BUSY = true;
   try {
@@ -1654,7 +1233,7 @@ async function act(p, ok) {
 }
 
 async function refreshLive(includeApps = false) {
-  if (!S.user || isTrialMode()) return false;
+  if (!S.user) return false;
   let changed = false;
   try {
     const reqs = [
@@ -1722,22 +1301,12 @@ function chrome() {
   const nv = (k, label, extraCls = "") =>
     `<a class="lk dk ${r === k ? "on" : ""} ${extraCls}" href="${k === "home" ? "/" : "/" + k}" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('${k}');}">${label}</a>`;
 
-  // Announcement + Trial Sandbox + email verification reminder banner
+  // Announcement + email verification reminder banner
   let banners = "";
-  const tdNow = getTrialData();
-  if (tdNow) {
-    banners += `<div class="trial-banner">
-      <span>🧪 <b>Trial Sandbox: ${esc(tdNow.preset?.icon || "")} ${esc(tdNow.preset?.label || "Demo")} (${esc(tdNow.preset?.priceLabel || "Free")})</b> · Interactive preview (no live database writes)</span>
-      <div class="trial-banner-actions">
-        <button type="button" class="btn sm sun" onclick="go('plans')">Switch Tier</button>
-        <button type="button" class="btn sm alt" onclick="exitTrialAccount()">Exit Trial Mode</button>
-      </div>
-    </div>`;
-  }
   if (S.ann) {
     banners += `<div class="annbar">📢 ${esc(S.ann.body)}</div>`;
   }
-  if (S.user && !isTrialMode() && !S.user.email_confirmed_at && !S.verifyDismissed) {
+  if (S.user && !S.user.email_confirmed_at && !S.verifyDismissed) {
     banners += `<div class="verify-banner">
       <span>📧 Please verify <b>${esc(S.user.email)}</b> using the confirmation link in your inbox.</span>
       <button class="btn sm sun" onclick="resend('${escJsAttr(S.user.email)}')">Resend email</button>
@@ -1927,6 +1496,7 @@ function menu() {
     ${I("map", tx.nav.map, "closeM();go('map')")}
     ${I("book", "Learning Corner & Tips", "closeM();go('learn')")}
     ${I("star", "💎 Plans &amp; Subscriptions", "closeM();go('plans')")}
+    ${u ? I("wand", "🎨 Website Theme Studio" + (getUserPlus(S.p).active ? "" : " (Plus)"), "openThemeCustomizer()") : ""}
     ${userRole !== "student" ? I("wallet", tx.nav.hire, "closeM();go('hire')") : ""}
     ${I("users", "For parents", "closeM();go('parents')")}
     ${I("shield", "Safety Center", "closeM();go('safety')")}
@@ -1962,15 +1532,12 @@ function setTheme(m) {
 }
 function applyTheme() {
   document.documentElement.dataset.theme = ls("theme", "light") === "dark" ? "dark" : "light";
+  applySiteTheme();
 }
 applyTheme();
 
 async function logout() {
   closeM();
-  if (isTrialMode()) {
-    await exitTrialAccount();
-    return;
-  }
   try { await sb.auth.signOut(); } catch {}
   S.user = null;
   S.p = null;
@@ -1994,8 +1561,8 @@ function card(g) {
   const isPast = !!(g.d && g.d < tdy());
   const tx = T();
   const vp = parseVenuePrivacy(g.loc);
-  const modeLabel = g.mode === "online" ? "💻 Online · 18+" : "🏢 Physical · 15+";
-  const whereLine = g.mode === "online" ? "💻 Online · Remote (18+)" : `📍 ${esc(formatPublicLocation(g, own || acceptedMe))}`;
+  const modeLabel = g.mode === "online" ? "💻 Online · 15+" : "🏢 Physical · 15+";
+  const whereLine = g.mode === "online" ? "💻 Online · Remote (15+ Safe)" : `📍 ${esc(formatPublicLocation(g, own || acceptedMe))}`;
   const privacyChip = g.mode === "online" ? '<span class="venue-privacy-badge online">💻 Remote Online</span>' : vp.isPrivate ? '<span class="venue-privacy-badge priv">🔒 Private Residence</span>' : '<span class="venue-privacy-badge pub">📍 Public Booth/Venue</span>';
   return `<div class="card interactive-card anim-card gig-card">
     <div class="gig-top">
@@ -2091,19 +1658,19 @@ const FAQ = [
   ["s", "Is Giglet free for Giglers (students)?", "Yes! Giglers keep 100% of the advertised pay. Only employers pay a ₱20 service fee per completed gig (or ₱0 on Employer Plus)."],
   ["s", "How old do I need to be?", "15 or older. Ages 15–17 need a parent or guardian to approve through a private link. Under 15 cannot join."],
   ["s", "How do you make sure students only work during free time and not skip classes?", "Students declare their school class hours (e.g., 7:30 AM – 3:30 PM Mon–Fri) inside Minor Safety & Calendar. Giglet automatically warns or flags any shift overlapping class hours so students strictly work before/after class, during vacant periods, or on weekends."],
-  ["s", "Can 18+ students take online gigs like video editing or Canva design?", "Yes! Verified 18+ students can filter for 💻 Online (Remote) gigs such as Reels/TikTok video editing, Canva graphic design, social media support, and online encoding. Minors aged 15–17 stay in supervised, daytime physical gigs only."],
+  ["s", "Can 15+ and 24+ Giglers take online gigs like video editing or Canva design?", "Yes! Anyone aged 15+ (with verified guardian consent for 15–17) can apply for 💻 Online (Remote) gigs such as Reels/TikTok video editing, Canva design, social media, and encoding. Ages 15–17 keep safe daytime hours (6 AM – 8 PM, max 8h/day); 18+ and 24+ earners enjoy full schedule flexibility."],
   ["s", "How do I get paid?", "The employer pays you directly by cash, GCash, Maya, MariBank, or bank transfer. They record it, and you confirm receipt."],
   ["s", "What is the Giglet Passport?", "A verified record of your completed gigs, ratings, skills, and endorsements with a shareable public link and printable CV view."],
   ["s", "What if a gig looks like a scam?", "Never pay a fee to get a gig. Tap Report on the gig or chat—admins and the AI Safety Monitor review reports and suspend bad actors immediately."],
   ["p", "How does Giglet coordinate with schools, principals, and the registrar?", "Giglet requires students to upload their School ID / Certificate of Enrollment for anti-spoofing review, enforces the student's declared class schedule, and provides a 1-click Printable School, Registrar & Guardian Verification Packet under Safety & Parents."],
-  ["p", "How do you guarantee there is zero child labor or abuse?", "Under DOLE DO 149-16 and RA 9231, ages under 15 are blocked, 15–17 are restricted to daytime light work (6 AM–8 PM, max 8 hrs/day, no hazardous venues, no online unsupervised work), and every chat is scanned in real time under RA 11930."],
+  ["p", "How do you guarantee there is zero child labor or abuse?", "Under DOLE DO 149-16 and RA 9231, ages under 15 are blocked, 15–17 are restricted to daytime light work (6 AM–8 PM, max 8 hrs/day, no hazardous venues or scam terms), and every chat is scanned in real time under RA 11930."],
   ["p", "What do you collect from parents?", "Name, phone, address, valid ID photo, live selfie, signature, and emergency notes—stored privately for verification and emergencies only under RA 10173."],
-  ["p", "Which gigs can a 15–17 year old take?", "Light, non-hazardous, daytime in-person gigs up to 8 hours/day outside class hours. Online gigs are 18+ only."],
+  ["p", "Which gigs can a 15–17 year old take?", "Light, non-hazardous, daytime physical or online gigs (6 AM – 8 PM, max 8 hours/day) outside class hours with verified guardian consent."],
   ["p", "Can I withdraw my consent?", "Yes. Parents/guardians can contact us anytime and an admin revokes consent immediately."],
   ["e", "How do I get the Verified badge?", "Upload a business permit or valid ID in your Employer dashboard. Once reviewed, your ✔ Verified badge goes live."],
   ["e", "Are private home tutoring addresses hidden on the map?", "Yes! Employers can check Private Residence/Home Venue when posting. Only the town area shows publicly on Find Gigs & Map—the exact street address unlocks only after acceptance in chat."],
   ["e", "What is the minimum pay?", "Giglet requires at least ₱65/hr to align with Region XII daily minimum wage standards."],
-  ["g", "Which towns are covered?", "Koronadal City, Banga, Tantangan, Norala, Surallah, Tupi, Polomolok, T'boli, Lake Sebu, Sto. Niño, and Tampakan—plus remote online gigs for 18+."],
+  ["g", "Which towns are covered?", "Koronadal City, Banga, Tantangan, Norala, Surallah, Tupi, Polomolok, T'boli, Lake Sebu, Sto. Niño, and Tampakan—plus remote online gigs for ages 15+ (students & adults 24+ welcome)."],
 ];
 const FG = { s: "Giglers (Students)", p: "Parents, Schools & Protection", e: "Employers", g: "General" };
 
@@ -2162,9 +1729,9 @@ const views = {
         </div>
         <div class="online-promo-band anim-card">
           <div>
-            <span class="chip v" style="margin:0 0 6px">💻 Digital &amp; Remote Gigs (18+ Verified)</span>
+            <span class="chip v" style="margin:0 0 6px">💻 Digital &amp; Remote Gigs (Open 15+ · Safe Daytime)</span>
             <h3 style="margin:0 0 4px">Not just physical booths — take Online Creative &amp; Editing Gigs too!</h3>
-            <p class="note" style="margin:0">Turn skills in <b>Video Editing (Reels/TikTok)</b>, <b>Canva Graphic Design</b>, <b>Social Media</b>, and <b>Remote Encoding</b> into ₱100–₱150/hr side income from home (18+ only; minors 15–17 stay safely in supervised daytime booths).</p>
+            <p class="note" style="margin:0">Students and adults 15+ (24+ welcome!) can turn skills in <b>Video Editing (Reels/TikTok)</b>, <b>Canva Design</b>, <b>Social Media</b>, and <b>Remote Encoding</b> into ₱100–₱150/hr income from home (6 AM – 8 PM safe hours &amp; verified consent for ages 15–17).</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn sm sun" onclick="F={mo:'online'};go('gigs')">💻 Browse Online Gigs</button>
@@ -2352,14 +1919,14 @@ const views = {
         <div class="qfilter-pills" role="group" aria-label="Quick filters">
           <button type="button" class="qpill" data-qf="all" onclick="qFilter('all')">All</button>
           <button type="button" class="qpill" data-qf="physical" onclick="qFilter('physical')">🏢 Physical</button>
-          <button type="button" class="qpill" data-qf="online" onclick="qFilter('online')">💻 Online (Editing / Canva 18+)</button>
+          <button type="button" class="qpill" data-qf="online" onclick="qFilter('online')">💻 Online (Editing / Canva · 15+)</button>
           <button type="button" class="qpill" data-qf="verified" onclick="qFilter('verified')">✔ Verified</button>
           <button type="button" class="qpill" data-qf="rate100" onclick="qFilter('rate100')">₱100+/hr</button>
         </div>
         <div id="gigs-count" class="gigs-count" style="margin:0"></div>
       </div>
       <div class="online-promo-band" style="margin:10px 0 14px;padding:12px 16px">
-        <span>💻 <b>We support Online Gigs (18+) too!</b> Filter by <i>Online</i> for remote Video Editing, Canva Design, Social Media &amp; Encoding shifts alongside local South Cotabato booths.</span>
+        <span>💻 <b>We support Online Gigs (15+ &amp; 24+ welcome)!</b> Filter by <i>Online</i> for remote Video Editing, Canva Design, Social Media &amp; Encoding shifts alongside local South Cotabato booths.</span>
         <button type="button" class="btn sm sun" onclick="qFilter('online')">Filter Online Gigs</button>
       </div>
       ${!S.ready ? skelCards(6) : '<div id="list" class="grid"></div>'}
@@ -2407,9 +1974,9 @@ const views = {
     return `<section>
       <h2>About Giglet</h2>
       <div class="card">
-        <p><b>What is Giglet?</b> A hyperlocal micro-employment platform connecting South Cotabato students (<b>Giglers</b>) with verified local businesses for short, flexible, one-day gigs.</p>
-        <p><b>The problem:</b> Giglers need flexible income between classes, local businesses need reliable short-term help, and unverified social media job posts carry real safety risks.</p>
-        <p><b>Mission:</b> Help Giglers hop into safe work, learn real skills, and build a verified Giglet Passport while studying.</p>
+        <p><b>What is Giglet?</b> A hyperlocal micro-employment platform built first for South Cotabato students (<b>Giglers</b>) — and open to anyone 15+ (including adults 24+) with free time — connecting you with verified local businesses for flexible, one-day physical and online gigs.</p>
+        <p><b>The problem:</b> Giglers need flexible income during school breaks or spare hours, local businesses need reliable short-term help, and unverified social media job posts carry real safety risks.</p>
+        <p><b>Mission:</b> Help students and local earners hop into safe work, learn real skills, and build a verified Giglet Passport.</p>
       </div>
       <h2 style="margin-top:22px">Safety and the law</h2>
       <div class="card">
@@ -2465,7 +2032,7 @@ const views = {
 
   plans() {
     const uRole = role();
-    const rk = (uRole === "employer" || PLAN_ROLE_TAB === "employer") && uRole !== "student" ? "employer" : PLAN_ROLE_TAB === "employer" ? "employer" : "student";
+    const rk = PLAN_ROLE_TAB ? PLAN_ROLE_TAB : uRole === "employer" ? "employer" : "student";
     const p = PLUS_PLANS[rk];
     const myP = S.user ? getUserPlus(S.p) : { active: false };
     const isMyRoleActive = S.user && myP.active && (uRole === rk || !uRole);
@@ -2481,7 +2048,7 @@ const views = {
             ["Daily gig application limit", "5 / day", "12 / day", "Unlimited", "Unlimited"],
             ["Pond Hop XP boost multiplier", "1.0x XP", "1.25x XP", "1.5x XP", "2.0x XP"],
             ["Priority badge in Employer Compare", "—", "🌱 Early-Bird", "👑 Top VIP", "💎 Scholar VIP"],
-            ["Resume Passport Seal & Theme", "Standard", "Sprout Frame", "Gold VIP UI", "Official Scholar Seal"],
+            ["Custom Website Color & Theme Studio", "Preview", "🎨 Curated Themes", "🎨 Full Hex Customizer", "🎨 Full + Scholar Seal"],
             ["Monthly Goal & South Cotabato Pay Insights", "Preview", "✔ Basic", "✔ Full Tracker", "✔ Full + History"],
           ]
         : [
@@ -2497,7 +2064,7 @@ const views = {
       <div class="plans-hero">
         <span class="plus-badge">💎 Optional Upgrades · Free Forever Core</span>
         <h1 style="margin:10px 0 6px">Giglet Plans &amp; Payment Gateway</h1>
-        <p style="margin:0;max-width:680px">Free <b>Hopper</b> &amp; <b>Starter Booth</b> accounts keep every core feature unlocked forever. Each paid tier adds real perks — and you can launch a <b>1-Tap Live Trial Account</b> for all 8 plans below!</p>
+        <p style="margin:0;max-width:680px">Free <b>Hopper</b> &amp; <b>Starter Booth</b> accounts keep every core feature unlocked forever. Paid passes unlock higher daily limits, XP multipliers, Website Theme Studio customization, and ₱0 employer service fees.</p>
         <div class="plus-cycle-row" style="margin:14px 0 0;background:rgba(255,255,255,0.14);border-color:rgba(255,255,255,0.3)">
           <button type="button" class="plus-cycle-btn ${rk === "student" ? "on" : ""}" style="${rk !== "student" ? "color:#FFF" : ""}" onclick="setPlanRoleTab('student')">🎒 Gigler (Student) Plans</button>
           <button type="button" class="plus-cycle-btn ${rk === "employer" ? "on" : ""}" style="${rk !== "employer" ? "color:#FFF" : ""}" onclick="setPlanRoleTab('employer')">🏢 Employer Plans</button>
@@ -2525,8 +2092,7 @@ const views = {
             </ul>
           </div>
           <div style="display:grid;gap:8px">
-            <button type="button" class="btn alt" onclick="go('${S.user ? dash() : "signup"}')">${S.user ? "Current Free Base" : "Start Free →"}</button>
-            <button type="button" class="btn sm alt" onclick="startTrialAccount('${rk}','free')">🧪 Try ${esc(p.freeName)} Demo</button>
+            <button type="button" class="btn alt" onclick="go('${S.user ? dash() : "signup"}')">${S.user ? "Open My Dashboard →" : "Create Free Gmail Account →"}</button>
           </div>
         </div>
 
@@ -2535,6 +2101,7 @@ const views = {
             const isPopular = cy.id === "monthly";
             const per = cy.id === "weekly" ? "week" : cy.id === "yearly" ? "year" : "month";
             const cyPerks = Array.isArray(cy.perks) && cy.perks.length ? cy.perks : p.perks;
+            const isCurrentTier = isMyRoleActive && myP.cycle === cy.id;
             return `<div class="plans-tier ${isPopular ? "popular" : ""}">
               <div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -2547,36 +2114,11 @@ const views = {
                 <ul class="plus-perks">${cyPerks.map((x) => `<li>✔ ${x}</li>`).join("")}</ul>
               </div>
               <div style="display:grid;gap:8px">
-                <button type="button" class="btn ${isPopular ? "sun" : ""}" onclick="openPlusModal('${rk}','${cy.id}')">💳 Pay ₱${cy.price.toLocaleString()} via Gateway</button>
-                <button type="button" class="btn sm alt" onclick="startTrialAccount('${rk}','${cy.id}')">🧪 Try ${esc(cy.name)} Account</button>
+                <button type="button" class="btn ${isCurrentTier ? "v" : isPopular ? "sun" : ""}" onclick="${S.user ? `openPlusModal('${rk}','${cy.id}')` : "go('signup')"}">${isCurrentTier ? `✔ Active (${myP.daysLeft}d left)` : S.user ? `💳 Upgrade · ₱${cy.price.toLocaleString()}` : `Sign Up with Gmail · ₱${cy.price.toLocaleString()}`}</button>
               </div>
             </div>`;
           })
           .join("")}
-      </div>
-
-      <div class="card" style="margin-top:20px;border:2px dashed var(--forest)">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-          <div>
-            <span class="chip sun" style="margin:0 0 6px">🧪 Defense &amp; Live Demo Mode</span>
-            <h3 style="margin:0">Instant 1-Click Trial Accounts (All 8 Student &amp; Employer Tiers)</h3>
-            <p class="note" style="margin:4px 0 0">Preview every dashboard, quota, XP multiplier, VIP theme, and fee waiver directly without modifying your live database.</p>
-          </div>
-          ${isTrialMode() ? `<button type="button" class="btn sm bad" onclick="exitTrialAccount()">Exit Current Trial</button>` : ""}
-        </div>
-        <div class="trial-grid">
-          ${TRIAL_PRESETS.map((tp) => {
-            const activeThis = getTrialData()?.preset?.id === tp.id;
-            return `<div class="trial-card ${activeThis ? "active" : ""}">
-              <div class="trial-card-top">
-                <span><b>${tp.icon} ${esc(tp.label)}</b></span>
-                <span class="chip ${tp.role === "employer" ? "v" : "sun"}" style="margin:0">${tp.role === "employer" ? "Employer" : "Student"} · ${esc(tp.priceLabel)}</span>
-              </div>
-              <p class="note" style="margin:0;font-size:.82rem">${esc(tp.note)}</p>
-              <button type="button" class="btn sm ${activeThis ? "v" : "sun"}" onclick="startTrialAccount('${tp.role}','${tp.cycle}')">${activeThis ? "✔ Currently Active (Reopen)" : `🧪 Launch ${esc(tp.label)}`}</button>
-            </div>`;
-          }).join("")}
-        </div>
       </div>
 
       <div class="card" style="margin-top:20px">
@@ -2676,7 +2218,7 @@ const views = {
 
   student() {
     if (role() === "admin") {
-      setTimeout(() => { if (route() === "student" && role() === "admin") history.replaceState(null, "", "#admin"); }, 0);
+      setTimeout(() => { if (route() === "student" && role() === "admin") history.replaceState(null, "", "/admin"); }, 0);
       return views.admin();
     }
     if (role() !== "student") return nl("Gigler");
@@ -3175,12 +2717,34 @@ const views = {
     if (t === "s") b = `<div class="grid">${S.saved.map(gg).filter(Boolean).map(card).join("") || `<div class="card" style="grid-column:1/-1;text-align:center">${gigi("happy", "", 72)}<p class="note">No saved gigs yet. Tap ☆ Save on any listing to bookmark it for later!</p><button class="btn sm sun" onclick="go('gigs')">Browse gigs</button></div>`}</div>`;
     if (t === "r") b = revTab();
 
-    return `<section><h2>Kumusta, Gigler ${esc(myName().split(" ")[0])}! 🐸🌱</h2>${tabs}${b}</section>`;
+    const stuPlus = getUserPlus(S.p);
+    const stuAva = safeAvatarUrl(getPortfolio().avatar);
+    const stuHeader = `<div class="cmd-hero">
+      <div class="cmd-hero-id">
+        <div class="av" style="width:54px;height:54px;font-size:1.35rem">${stuAva ? `<img src="${esc(stuAva)}" alt="${esc(myName())}">` : esc((myName()[0] || "G").toUpperCase())}</div>
+        <div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+            <span class="chip v" style="margin:0">🌱 ${esc(lvl.title)}</span>
+            <span class="chip ${stuAgeSt.isMinor ? "sun" : "v"}" style="margin:0">${esc(stuAgeSt.shortBadge)}</span>
+            ${stuPlus.active ? `<span class="plus-badge">👑 ${esc(getTierDisplayName("student", stuPlus))}</span>` : ""}
+            ${S.p?.municipality ? `<span class="chip" style="margin:0">📍 ${esc(S.p.municipality)}</span>` : ""}
+          </div>
+          <h2 style="margin:0">Kumusta, ${esc(myName().split(" ")[0])}! 🐸</h2>
+          <p class="note" style="margin:2px 0 0">${d.length} completed · ₱${conf.toLocaleString()} confirmed earned · Level ${lvl.level}</p>
+        </div>
+      </div>
+      <div class="cmd-hero-actions">
+        <button type="button" class="btn sm sun" onclick="openThemeCustomizer()">🎨 Theme Studio</button>
+        <button type="button" class="btn sm alt" onclick="profile()">✏️ My Profile</button>
+      </div>
+    </div>`;
+
+    return `<section>${stuHeader}${tabs}${b}</section>`;
   },
 
   employer() {
     if (role() === "admin") {
-      setTimeout(() => { if (route() === "employer" && role() === "admin") history.replaceState(null, "", "#admin"); }, 0);
+      setTimeout(() => { if (route() === "employer" && role() === "admin") history.replaceState(null, "", "/admin"); }, 0);
       return views.admin();
     }
     if (role() !== "employer") return nl("employer");
@@ -3190,8 +2754,10 @@ const views = {
     const penApps = S.apps.filter((a) => a.status === "Pending");
     const cd = S.apps.filter((a) => a.status === "Completed");
     const unpaidCnt = cd.filter((a) => pst(a) === "unpaid").length;
-    const due = cd.filter((a) => !a.fee_paid).length;
-    const pd = cd.length - due;
+    const empPlus = getUserPlus(S.p);
+    const feeInfo = computeEffectiveFeeDue(cd, empPlus, FEE);
+    const due = feeInfo.unpaidCount;
+    const pd = feeInfo.paidCount;
     const vf = S.p?.verified;
     const rt = formatRating(S.emp[S.user.id]?.rating);
     const v = (k) => esc(DUP?.[k] ?? "");
@@ -3262,7 +2828,7 @@ const views = {
           <select onchange="tpl(this.value)" aria-label="Template"><option value="">Blank gig</option>${TPLS.map((tp, i) => `<option value="${i}">${tp[0]}</option>`).join("")}</select>
           <label>Job title</label><input name="t" required value="${v("t")}">
           <div class="g4">
-            <div><label>Mode</label><select name="mode" onchange="empModeSw(this.value)"><option value="physical" ${DUP?.mode !== "online" ? "selected" : ""}>🏢 Physical (in person)</option><option value="online" ${DUP?.mode === "online" ? "selected" : ""}>💻 Online (remote, 18+)</option></select></div>
+            <div><label>Mode</label><select name="mode" onchange="empModeSw(this.value)"><option value="physical" ${DUP?.mode !== "online" ? "selected" : ""}>🏢 Physical (in person)</option><option value="online" ${DUP?.mode === "online" ? "selected" : ""}>💻 Online (remote, 15+ safe daytime)</option></select></div>
             <div id="emp-mu-wrap" ${DUP?.mode === "online" ? 'style="display:none"' : ""}><label>City / Municipality</label><select name="m" id="post-mu" onchange="onTownChangePost(this.value,'post')">${Object.keys(MU).map((m) => `<option ${defTown === m ? "selected" : ""}>${m}</option>`).join("")}</select></div>
             <div><label>Category</label><select name="c">${CATS.map((m) => `<option ${DUP?.c === m ? "selected" : ""}>${m}</option>`).join("")}</select></div>
             <div>
@@ -3352,21 +2918,22 @@ const views = {
     if (t === "f") {
       const feeSettles = getFeeSettlements();
       const pendingFeeSettle = due > 0 ? feeSettles.find((x) => Number(x.amount) > 0) : null;
+      const waived = feeInfo.waivedByPlus;
       b = `<div class="grid">
-        <div class="card stat">Completed gigs<b>${cd.length}</b><span class="note">₱${FEE} platform fee each</span></div>
-        <div class="card stat ${due > 0 ? "warn" : ""}">Fees due now<b>₱${due * FEE}</b><span class="note">${due} unpaid completed gig(s)</span></div>
-        <div class="card stat">Fees paid<b>₱${pd * FEE}</b><span class="note">${pd} settled gig(s)</span></div>
+        <div class="card stat">Completed gigs<b>${cd.length}</b><span class="note">${waived ? `💎 ₱0 fee via ${esc(getTierDisplayName("employer", empPlus))}` : `₱${FEE} platform fee each`}</span></div>
+        <div class="card stat ${due > 0 ? "warn" : ""}">Fees due now<b>₱${feeInfo.duePhp}</b><span class="note">${waived ? "Waived by active Employer Plus pass" : `${due} unpaid completed gig(s)`}</span></div>
+        <div class="card stat">Fees paid<b>₱${feeInfo.paidPhp}</b><span class="note">${pd} settled gig(s)</span></div>
       </div>
       <div class="card cashout-hero" style="margin-top:14px">
         <div class="cashout-hero-row">
           <div>
-            <span class="chip ${due > 0 ? "sun" : "v"}" style="margin:0 0 6px">${due > 0 ? "💳 Platform Revenue Settlement" : "✔ Account Settled"}</span>
-            <h3 style="margin:0 0 4px">${due > 0 ? `Settle ₱${due * FEE} Platform Fee` : "All Platform Fees Paid"}</h3>
-            <p class="note" style="margin:0">${due > 0 ? `Pay Giglet's flat ₱${FEE}/gig service fee via GCash, Maya, QR Ph, or Bank Transfer and send your reference to Admin for instant clearance.` : "Thank you for supporting fair, zero-deduction student gigs in South Cotabato!"}</p>
-            ${pendingFeeSettle ? `<p class="note" style="margin:6px 0 0">⏳ Latest submission: <b>${esc(pendingFeeSettle.ref)}</b> via ${esc(pendingFeeSettle.channel)} (₱${pendingFeeSettle.amount}) — awaiting Admin verification.</p>` : ""}
+            <span class="chip ${due > 0 ? "sun" : "v"}" style="margin:0 0 6px">${waived ? `💎 ${esc(getTierDisplayName("employer", empPlus))} · ₱0 Fee Waiver` : due > 0 ? "💳 Platform Revenue Settlement" : "✔ Account Settled"}</span>
+            <h3 style="margin:0 0 4px">${waived ? "₱0 Completed-Gig Surcharge Waived" : due > 0 ? `Settle ₱${feeInfo.duePhp} Platform Fee` : "All Platform Fees Paid"}</h3>
+            <p class="note" style="margin:0">${waived ? `Your active ${esc(getTierDisplayName("employer", empPlus))} plan waives the ₱${FEE}/gig service surcharge on completed gigs while active.` : due > 0 ? `Pay Giglet's flat ₱${FEE}/gig service fee via GCash, Maya, QR Ph, or Bank Transfer and send your reference to Admin for instant clearance.` : "Thank you for supporting fair, zero-deduction student gigs in South Cotabato!"}</p>
+            ${pendingFeeSettle && due > 0 ? `<p class="note" style="margin:6px 0 0">⏳ Latest submission: <b>${esc(pendingFeeSettle.ref)}</b> via ${esc(pendingFeeSettle.channel)} (₱${pendingFeeSettle.amount}) — awaiting Admin verification.</p>` : ""}
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            ${due > 0 ? `<button type="button" class="btn sm sun" onclick="openFeeSettleModal(${due},${due * FEE})">💳 Settle ₱${due * FEE} Now</button>` : ""}
+            ${due > 0 ? `<button type="button" class="btn sm sun" onclick="openFeeSettleModal(${due},${feeInfo.duePhp})">💳 Settle ₱${feeInfo.duePhp} Now</button>` : ""}
             <button type="button" class="btn sm alt" onclick="expFees()">⬇ Download CSV</button>
           </div>
         </div>
@@ -3375,15 +2942,15 @@ const views = {
         ${cd
           .map((a) => {
             const g = gg(a.gig_id);
-            return g ? `<div class="row"><span>${fmt(g.d)} · ${esc(g.t)} · ${esc(S.stu[a.student_id]?.full_name || "Gigler")}</span><span>₱${FEE} <span class="st ${a.fee_paid ? "Completed" : ""}">${a.fee_paid ? "Paid" : "Due"}</span></span></div>` : "";
+            const rowStatus = a.fee_paid ? "Paid" : waived ? "Waived (Plus)" : "Due";
+            const rowAmt = a.fee_paid ? `₱${FEE}` : waived ? "₱0" : `₱${FEE}`;
+            return g ? `<div class="row"><span>${fmt(g.d)} · ${esc(g.t)} · ${esc(S.stu[a.student_id]?.full_name || "Gigler")}</span><span>${rowAmt} <span class="st ${a.fee_paid || waived ? "Completed" : ""}">${rowStatus}</span></span></div>` : "";
           })
           .join("") || '<p class="note">No completed gigs yet.</p>'}
       </div>
       ${plusDashboardCard("employer")}`;
     }
     if (t === "r") b = revTab();
-
-    const empPlus = getUserPlus(S.p);
     const headerCard = `<div class="cmd-hero">
       <div class="cmd-hero-id">
         <span class="av" style="width:52px;height:52px;font-size:1.3rem">${esc((myName()[0] || "E").toUpperCase())}</span>
@@ -3723,7 +3290,7 @@ const views = {
         </div>
       </div>
       ${schoolRegistrarComplianceCard()}
-      <div class="card" style="margin-top:18px"><h3>What your child can and can't do</h3><ul><li>Light, non-hazardous, in-person gigs only — strictly outside declared school class hours.</li><li>Maximum 8 hours a day, daytime 6:00 AM – 8:00 PM only.</li><li>No online unsupervised gigs until age 18.</li><li>All payments are recorded with method and reference (₱0 commission).</li></ul><button class="btn sun" onclick="go('contact')">Questions? Contact us</button></div>`
+      <div class="card" style="margin-top:18px"><h3>What your child can and can't do</h3><ul><li>Light, non-hazardous daytime physical or safe online gigs (such as tutoring helpers, Canva design, or video editing) — strictly outside declared school class hours.</li><li>Maximum 8 hours a day, daytime 6:00 AM – 8:00 PM only.</li><li>Private home-tutoring addresses stay masked until acceptance, and AI Safety Monitor blocks risky requests in chat.</li><li>All payments are recorded with method and reference (₱0 commission).</li></ul><button class="btn sun" onclick="go('contact')">Questions? Contact us</button></div>`
     );
   },
 
@@ -3880,7 +3447,7 @@ function schoolRegistrarComplianceCard() {
       </div>
       <div class="card" style="box-shadow:none">
         <b>3. Government Labor &amp; Anti-Abuse Laws</b>
-        <p class="note" style="margin:4px 0 0">Enforces <b>DOLE DO 149-16</b> &amp; <b>RA 9231</b> (under-15 blocked; 15–17 6 AM–8 PM light physical only), <b>RA 11930</b> AI chat monitor, <b>RA 10173</b> privacy, and <b>₱65+/hr</b> Region XII wage floor.</p>
+        <p class="note" style="margin:4px 0 0">Enforces <b>DOLE DO 149-16</b> &amp; <b>RA 9231</b> (under-15 blocked; 15–17 limited to safe 6 AM–8 PM light physical &amp; online gigs), <b>RA 11930</b> AI chat monitor, <b>RA 10173</b> privacy, and <b>₱65+/hr</b> Region XII wage floor.</p>
       </div>
       <div class="card" style="box-shadow:none">
         <b>4. Principal &amp; Guardian Visibility</b>
@@ -3901,7 +3468,7 @@ function openSchoolCompliancePacket() {
   const docId = `GIG-SCH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
   document.body.classList.add("printing-packet");
   modal(`<div class="resume-toolbar">
-      <div><b>📜 Official School, Registrar &amp; Gov Compliance Packet</b><br><span class="note">Print or Save PDF for Principal, School Registrar, Parents, or Capstone Defense review.</span></div>
+      <div><b>📜 Official School, Registrar &amp; Gov Compliance Packet</b><br><span class="note">Print or Save PDF for Principal, School Registrar, Parent, or DOLE compliance review.</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" class="btn sm sun" onclick="printCompliancePacket()">🖨️ Print / Save Official PDF</button>
         <button type="button" class="btn sm alt" onclick="closeM()">Close</button>
@@ -3931,7 +3498,7 @@ function openSchoolCompliancePacket() {
 
       <h3 style="margin:10px 0 6px">I. Statutory &amp; Government Compliance Guarantees</h3>
       <ul style="font-size:.88rem;line-height:1.55;margin:0 0 12px;padding-left:20px">
-        <li><b>DOLE Department Order No. 149-16 &amp; RA 9231 (Zero Child Labor):</b> Hard birthdate enforcement blocks anyone under age 15; minors aged 15–17 are limited to non-hazardous, supervised physical work, max 8 hours/day, strictly 6:00 AM – 8:00 PM curfew, and zero unsupervised online gigs until age 18.</li>
+        <li><b>DOLE Department Order No. 149-16 &amp; RA 9231 (Zero Child Labor):</b> Hard birthdate enforcement blocks anyone under age 15; minors aged 15–17 are limited to light, non-hazardous daytime physical or safe online shifts (strictly 6:00 AM – 8:00 PM curfew, max 8 hours/day) with verified 3-document guardian consent.</li>
         <li><b>RA 11930 (Anti-OSAEC / Safe Workspace):</b> Real-time AI Safety Monitor screens all employer chats and listings for upfront fees, night work, private photo requests, or off-platform coercion.</li>
         <li><b>RA 10173 (Data Privacy Act):</b> School IDs, COE, and Guardian Valid IDs are accessible only to verified moderators. Private home-tutoring addresses stay masked until application acceptance.</li>
         <li><b>Region XII (SOCCSKSARGEN) Minimum Wage Alignment:</b> Platform rate floor is locked at <b>₱65+/hr</b> with 0% commission deducted from student wages.</li>
@@ -3980,9 +3547,10 @@ function auth(su) {
         <button type="button" role="tab" aria-selected="${su ? "true" : "false"}" class="${su ? "on" : ""}" onclick="go('signup')">${esc(tx.signUpBtn)}</button>
         <button type="button" role="tab" aria-selected="${su ? "false" : "true"}" class="${!su ? "on" : ""}" onclick="go('login')">${esc(tx.logInBtn || "Log in")}</button>
       </div>
-      <p class="auth-sub">${su ? "Sign up with your email" : "Log in with your email"}</p>
+      <p class="auth-sub">${su ? "Sign up with your Gmail or email" : "Log in with your Gmail or email"}</p>
       <form onsubmit="doAuth(event,${su})">
-        <input class="auth-pill" type="email" name="em" placeholder="${esc(tx.email)}" aria-label="${esc(tx.email)}" required autocomplete="email" value="${esc(PREFILL_EMAIL || "")}">
+        <input class="auth-pill" type="email" name="em" id="auth-em-in" placeholder="${esc(tx.email)}" aria-label="${esc(tx.email)}" required autocomplete="email" value="${esc(PREFILL_EMAIL || "")}" oninput="onAuthEmailInput(this)">
+        <div id="auth-typo-box" class="auth-typo-hint"></div>
         <div class="auth-pw-wrap">
           <input class="auth-pill" type="password" name="pw" id="pw" placeholder="${esc(tx.password)}" aria-label="${esc(tx.password)}" required minlength="${su ? 8 : 6}" autocomplete="${su ? "new-password" : "current-password"}">
           <button type="button" class="auth-pw-tog" aria-label="${esc(tx.showPw)}" onclick="const i=document.getElementById('pw');const s=i.type==='password';i.type=s?'text':'password';this.textContent=s?'Hide':'Show'">Show</button>
@@ -4064,17 +3632,24 @@ function auth(su) {
           <span>Facebook</span>
         </button>
       </div>
-      <div class="auth-trial-strip">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-          <b>🧪 Quick Trial Demo (No Signup Needed)</b>
-          <a href="/plans" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('plans');}" style="font-size:.82rem;font-weight:800">All 8 Tiers →</a>
-        </div>
-        <div class="auth-trial-btns">
-          ${TRIAL_PRESETS.map((tp) => `<button type="button" class="btn sm alt" onclick="startTrialAccount('${tp.role}','${tp.cycle}')">${tp.icon} ${esc(tp.label)}</button>`).join("")}
-        </div>
-      </div>
     </div>
   </section>`;
+}
+
+function onAuthEmailInput(inp) {
+  const box = $("#auth-typo-box");
+  if (!box || !inp) return;
+  const typo = checkGmailTypo(inp.value);
+  box.innerHTML = typo
+    ? `Did you mean <button type="button" onclick="applyEmailTypo('${escJsAttr(typo.suggestion)}')">${esc(typo.suggestion)}</button>?`
+    : "";
+}
+
+function applyEmailTypo(fixed) {
+  const inp = $("#auth-em-in");
+  if (inp) inp.value = fixed;
+  const box = $("#auth-typo-box");
+  if (box) box.innerHTML = "";
 }
 
 function goSignupWithEmail(em = "") {
@@ -4121,7 +3696,7 @@ async function doAuth(e, su) {
   const errBox = $("#auth-err-box");
   if (errBox) errBox.innerHTML = "";
   if (!CAPTCHA_ST.ok) {
-    toast("Please tap the matching Pond Shield icon to verify you're human.");
+    toast("Please check the \"I'm not a robot\" box first.");
     return;
   }
   if (b) b.disabled = true;
@@ -4173,30 +3748,39 @@ async function doAuth(e, su) {
       });
       if (r.error) throw r.error;
       PREFILL_EMAIL = "";
-      refreshCaptcha(false);
+      resetCaptcha(false);
       if (!r.data.session) verifyModal(f.em);
       else toast("Welcome to Giglet!");
     } else {
       const r = await sb.auth.signInWithPassword({ email: f.em, password: f.pw });
       if (r.error) {
-        if (/confirm/i.test(r.error.message)) verifyModal(f.em, true);
+        if (/confirm/i.test(r.error.message)) {
+          if (errBox) {
+            errBox.innerHTML = `<div class="auth-err-hint">
+              <b>Please confirm your Gmail / email first.</b>
+              <p class="note" style="margin:4px 0 8px">Open the verification link sent to <b>${esc(f.em)}</b> (check Spam/Promotions) or resend it below:</p>
+              <button type="button" class="btn sm sun" onclick="resend('${escJsAttr(f.em)}')">Resend confirmation email</button>
+            </div>`;
+          }
+          verifyModal(f.em, true);
+        }
         if (/invalid login credentials/i.test(r.error.message)) {
           if (errBox) {
             errBox.innerHTML = `<div class="auth-err-hint">
-              <b>Account not found or wrong password in this Supabase 2.0 database.</b>
-              <p class="note" style="margin:4px 0 8px">Fresh Supabase 2.0 projects do not auto-copy old test users. If you haven't created <b>${esc(f.em)}</b> here yet, sign up first or try a 1-tap Trial Account below:</p>
+              <b>Account not found or wrong password.</b>
+              <p class="note" style="margin:4px 0 8px">If you haven't created <b>${esc(f.em)}</b> yet, sign up first or reset your password below:</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" class="btn sm sun" onclick="goSignupWithEmail('${escJsAttr(f.em)}')">Create account with this email →</button>
+                <button type="button" class="btn sm sun" onclick="goSignupWithEmail('${escJsAttr(f.em)}')">Create account with this Gmail →</button>
                 <button type="button" class="btn sm alt" onclick="goResetWithEmail('${escJsAttr(f.em)}')">Reset password</button>
               </div>
             </div>`;
           }
-          throw Error("Invalid email or password for this Supabase database. Check your password or create/sign up this account.");
+          throw Error("Invalid email or password. Check your password or create an account.");
         }
         throw r.error;
       }
       PREFILL_EMAIL = "";
-      refreshCaptcha(false);
+      resetCaptcha(false);
       toast("Logged in!");
     }
   } catch (er) {
@@ -4214,7 +3798,8 @@ function verifyModal(em, again) {
 }
 
 async function resend(em) {
-  const r = await sb.auth.resend({ type: "signup", email: em, options: { emailRedirectTo: location.origin } });
+  const email = String(em || "").trim().toLowerCase();
+  const r = await sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: location.origin } });
   toast(r.error ? r.error.message : "Verification email sent again.");
 }
 
@@ -4228,10 +3813,10 @@ async function sendReset(e) {
   const b = e.target.querySelector('button[type="submit"], button.auth-submit');
   if (b) b.disabled = true;
   try {
-    const em = new FormData(e.target).get("em");
+    const em = String(new FormData(e.target).get("em") || "").trim().toLowerCase();
     const r = await sb.auth.resetPasswordForEmail(em, { redirectTo: location.origin });
     closeM();
-    toast(r.error ? r.error.message : "If that email has an account, a reset link is on its way.");
+    toast(r.error ? r.error.message : "If that Gmail has an account, a reset link is on its way.");
     if (!r.error) go("login");
   } finally {
     if (b) b.disabled = false;
@@ -4542,7 +4127,7 @@ function detail(id) {
     <p>
       ${v ? '<span class="chip v">✔ Verified employer</span>' : '<span class="chip" style="border-style:dashed">⚠ Unverified employer</span>'}
       <span class="chip">${CI[g.c] || "🧰"} ${esc(g.c)}</span>
-      <span class="chip">${on ? "💻 Online (18+)" : "🏢 Physical (15+)"}</span>
+      <span class="chip">${on ? "💻 Online (15+ Safe)" : "🏢 Physical (15+)"}</span>
       ${vp.isPrivate && !on ? '<span class="chip sun">🔒 Private Residence</span>' : !on && vp.address ? '<span class="chip v">🎪 Public Venue</span>' : ""}
       ${isPast ? '<span class="chip warn">📅 Past date</span>' : ""}
       ${minor ? '<span class="chip sun">🛡️ Minor Protected</span>' : ageInfo?.isAdult ? '<span class="chip v">✔ Adult 18+</span>' : ""}
@@ -4631,37 +4216,6 @@ const needStu = () => {
 async function submitApp(id, av, msg, btn) {
   if (btn) btn.disabled = true;
   try {
-    if (isTrialMode()) {
-      const td = getTrialData();
-      if (td) {
-        if ((td.apps || []).some((a) => a.gig_id === id && a.student_id === S.user.id && a.status !== "Withdrawn")) {
-          return toast("You already applied to this gig in Trial Mode.");
-        }
-        td.apps = [
-          {
-            id: 9500 + Math.floor(Math.random() * 9000),
-            gig_id: id,
-            student_id: S.user.id,
-            status: "Pending",
-            availability: av,
-            message: msg,
-            created_at: new Date().toISOString(),
-            pay_status: "unpaid",
-            fee_paid: false,
-          },
-          ...(td.apps || []),
-        ];
-        saveTrialData(td);
-        applyTrialSnapshot();
-      }
-      closeM();
-      confetti(45);
-      TB.s = "a";
-      toast("🧪 Trial Mode: Application submitted locally! 🐸");
-      go("student");
-      render();
-      return;
-    }
     const r = await sb.from("applications").insert({ gig_id: id, student_id: S.user.id, availability: av, message: msg });
     if (r.error) return toast(r.error.message.includes("one_active") ? "You already applied." : r.error.message);
     closeM();
@@ -4833,10 +4387,10 @@ const TPLS = [
   ["Inventory helper", "Store Helper", 4, 95, 2, "Organized and honest", "Count and tag stock and tidy shelves.", "physical"],
   ["Food stall crew", "Food Stall", 4, 90, 2, "Clean and quick", "Serve customers and handle orders at a food stall.", "physical"],
   ["Event photo assistant", "Creative", 4, 120, 1, "Basic photo skills", "Assist the photographer and tag photos.", "physical"],
-  ["💻 Online Video Editor (Reels / TikTok · 18+)", "Creative", 4, 130, 1, "CapCut or Premiere, 18+", "Edit 3–5 short promotional clips with subtitles and clean transitions from home.", "online"],
-  ["💻 Canva Poster & Social Media Designer (18+)", "Creative", 3, 120, 1, "Canva / clean layout, 18+", "Design 4 matching promo posters and story cards remotely.", "online"],
-  ["💻 Online Spreadsheet & Data Encoder (18+)", "Encoding", 4, 100, 2, "Fast accurate typing, 18+", "Encode scanned receipts and sign-up sheets into Google Sheets remotely.", "online"],
-  ["💻 Online Chat & Content Coordinator (18+)", "Creative", 4, 110, 1, "Clear Tagalog/English, 18+", "Organize caption drafts, reply to customer FAQs, and prep content calendars online.", "online"],
+  ["💻 Online Video Editor (Reels / TikTok)", "Creative", 4, 130, 1, "CapCut or Premiere · 15+ safe daytime", "Edit 3–5 short promotional clips with subtitles and clean transitions from home.", "online"],
+  ["💻 Canva Poster & Social Media Designer", "Creative", 3, 120, 1, "Canva / clean layout · 15+ safe daytime", "Design 4 matching promo posters and story cards remotely.", "online"],
+  ["💻 Online Spreadsheet & Data Encoder", "Encoding", 4, 100, 2, "Fast accurate typing · 15+ safe daytime", "Encode scanned receipts and sign-up sheets into Google Sheets remotely.", "online"],
+  ["💻 Online Chat & Content Coordinator", "Creative", 4, 110, 1, "Clear Tagalog/English · 15+ safe daytime", "Organize caption drafts, reply to customer FAQs, and prep content calendars online.", "online"],
 ];
 
 function tpl(i) {
@@ -5050,55 +4604,6 @@ async function postGig(e) {
 
   if (b) b.disabled = true;
   try {
-    if (isTrialMode()) {
-      const td = getTrialData();
-      if (td) {
-        const newId = 9100 + Math.floor(Math.random() * 8000);
-        const newGig = {
-          id: newId,
-          eid: S.user.id,
-          t: f.t,
-          c: f.c,
-          m: on ? "Online" : f.m,
-          loc: locAddr,
-          lat: latVal,
-          lng: lngVal,
-          mode: f.mode || "physical",
-          d: f.d,
-          h: `${t12(f.st)} – ${t12(f.et)}`,
-          stt: f.st,
-          ett: f.et,
-          hr: hrs,
-          r: +f.r,
-          n: +f.n,
-          p: f.p || "—",
-          q: f.q || "—",
-          x: f.x,
-          st: "open",
-          f: !!plusState.active,
-          rs: troll.risk === "flag" ? "flagged" : "approved",
-          rn: troll.risk === "flag" ? troll.summary.slice(0, 240) : "",
-        };
-        td.gigs = [newGig, ...(td.gigs || [])];
-        td.privateDetails = td.privateDetails || {};
-        td.privateDetails[newId] = {
-          address: (f.addr || rawAddr || "").trim(),
-          contact_person: f.cp || "",
-          contact_number: f.cn || "",
-          instructions: f.ins || "",
-        };
-        saveTrialData(td);
-        applyTrialSnapshot();
-      }
-      DUP = null;
-      destroyPinPicker();
-      TB.e = "l";
-      render();
-      toast(`🧪 Trial Mode: Gig published${isPrivateVenue ? " with Private Venue shield 🔒" : " with exact map pin 📍"}!`);
-      confetti(30);
-      return;
-    }
-
     const flaggedFields = troll.risk === "flag" ? { review_status: "flagged", review_note: troll.summary.slice(0, 240) } : {};
     let r = await sb
       .from("gigs")
@@ -5188,23 +4693,6 @@ async function saveGigLoc(e, id) {
   const b = e.target.querySelector("button.sun");
   if (b) b.disabled = true;
   try {
-    if (isTrialMode()) {
-      const td = getTrialData();
-      const target = (td?.gigs || []).find((x) => x.id === id);
-      if (target) {
-        target.m = f.m;
-        target.loc = locVal;
-        target.lat = Number.isFinite(lat) ? lat : null;
-        target.lng = Number.isFinite(lng) ? lng : null;
-        saveTrialData(td);
-        applyTrialSnapshot();
-      }
-      destroyPinPicker();
-      closeM();
-      render();
-      toast("🧪 Trial Mode: Gig location & privacy updated! 📍");
-      return;
-    }
     const r = await sb
       .from("gigs")
       .update({
@@ -5358,33 +4846,9 @@ function compareApps(gigId) {
     <p style="margin-top:12px"><button class="btn alt" onclick="closeM()">Close</button></p>`);
 }
 
-const g2 = (id, s) => {
-  if (isTrialMode()) {
-    const td = getTrialData();
-    const g = (td?.gigs || []).find((x) => x.id === id);
-    if (g) { g.st = s; saveTrialData(td); applyTrialSnapshot(); }
-    toast(`🧪 Trial Mode: Gig ${s === "open" ? "reopened" : "closed"}`);
-    render();
-    return true;
-  }
-  return act(sb.from("gigs").update({ status: s }).eq("id", id));
-};
+const g2 = (id, s) => act(sb.from("gigs").update({ status: s }).eq("id", id));
 const rm = (id) =>
-  confirmBox("Remove this gig?", "This permanently removes the gig listing.", "Remove gig", () => {
-    if (isTrialMode()) {
-      const td = getTrialData();
-      if (td) {
-        td.gigs = (td.gigs || []).filter((x) => x.id !== id);
-        td.apps = (td.apps || []).filter((a) => a.gig_id !== id);
-        saveTrialData(td);
-        applyTrialSnapshot();
-      }
-      toast("🧪 Trial Mode: Gig removed");
-      render();
-      return;
-    }
-    return act(sb.from("gigs").delete().eq("id", id), "Gig removed");
-  }, true);
+  confirmBox("Remove this gig?", "This permanently removes the gig listing.", "Remove gig", () => act(sb.from("gigs").delete().eq("id", id), "Gig removed"), true);
 function ed(id) {
   const g = gg(id);
   if (!g) return;
@@ -5411,15 +4875,6 @@ async function saveEd(e, id) {
   const b = e.target.querySelector("button.sun");
   if (b) b.disabled = true;
   try {
-    if (isTrialMode()) {
-      const td = getTrialData();
-      const g = (td?.gigs || []).find((x) => x.id === id);
-      if (g) { g.r = rate; g.n = slots; saveTrialData(td); applyTrialSnapshot(); }
-      closeM();
-      toast("🧪 Trial Mode: Gig pay & slots updated");
-      render();
-      return;
-    }
     const ok = await act(sb.from("gigs").update({ rate, slots }).eq("id", id), "Gig updated");
     if (ok) closeM();
   } finally {
@@ -5427,17 +4882,7 @@ async function saveEd(e, id) {
   }
 }
 const rpc = (n, a) => act(sb.rpc(n, a), "Done");
-const setApp = (id, s) => {
-  if (isTrialMode()) {
-    const td = getTrialData();
-    const a = (td?.apps || []).find((x) => x.id === id);
-    if (a) { a.status = s; saveTrialData(td); applyTrialSnapshot(); }
-    toast(`🧪 Trial Mode: Status ${s}`);
-    render();
-    return true;
-  }
-  return act(sb.from("applications").update({ status: s }).eq("id", id), "Status: " + s);
-};
+const setApp = (id, s) => act(sb.from("applications").update({ status: s }).eq("id", id), "Status: " + s);
 const withdrawApp = (id) =>
   confirmBox("Withdraw application?", "You can reapply later if spots remain open.", "Withdraw", () => setApp(id, "Withdrawn"), true);
 const admReject = (id) =>
@@ -5446,36 +4891,17 @@ const admRevoke = (uid) =>
   confirmBox("Revoke parental consent?", "This minor will not be able to apply until new consent is approved.", "Revoke consent", () => rpc("admin_revoke_consent", { u: uid }), true);
 const admMarkPaid = (eid, dd) =>
   confirmBox("Mark fees as paid?", `Record ${dd} completed gig fee(s) (₱${dd * FEE}) as settled?`, "Mark paid", () => rpc("admin_mark_fees", { e: eid }));
-const chk = (id, k) => {
-  if (isTrialMode()) {
-    const td = getTrialData();
-    const a = (td?.apps || []).find((x) => x.id === id);
-    if (a) { a[k] = new Date().toISOString(); saveTrialData(td); applyTrialSnapshot(); }
-    toast(k === "checked_in" ? "🧪 Trial Mode: Checked in! Have a great gig! 🐸" : "🧪 Trial Mode: Checked out! Employer can confirm & rate.");
-    render();
-    return true;
-  }
-  return act(
+const chk = (id, k) =>
+  act(
     sb.from("applications").update({ [k]: new Date().toISOString() }).eq("id", id),
     k === "checked_in" ? "Checked in. Have a great gig! 🐸" : "Checked out. Wait for employer confirmation."
   );
-};
 function noShow(id) {
   confirmBox(
     "Mark as no-show?",
     "Marking this Gigler as a no-show cancels the slot and lowers their Trust Score.",
     "Mark no-show",
-    () => {
-      if (isTrialMode()) {
-        const td = getTrialData();
-        const a = (td?.apps || []).find((x) => x.id === id);
-        if (a) { a.status = "Cancelled"; a.no_show = true; saveTrialData(td); applyTrialSnapshot(); }
-        toast("🧪 Trial Mode: Marked as no-show");
-        render();
-        return;
-      }
-      return act(sb.from("applications").update({ status: "Cancelled", no_show: true }).eq("id", id), "Marked as no-show");
-    },
+    () => act(sb.from("applications").update({ status: "Cancelled", no_show: true }).eq("id", id), "Marked as no-show"),
     true
   );
 }
@@ -5943,21 +5369,6 @@ async function sendInline(e) {
   }
 
   inp.value = "";
-  if (isTrialMode()) {
-    if (btn) btn.disabled = false;
-    const td = getTrialData();
-    if (td) {
-      td.msgs = [
-        ...(td.msgs || []),
-        { id: 9800 + Math.floor(Math.random() * 9000), gig_id: +gid, student_id: sid, sender_id: S.user.id, body: v, created_at: new Date().toISOString() },
-      ];
-      saveTrialData(td);
-      applyTrialSnapshot();
-    }
-    renderThread();
-    renderConvs();
-    return;
-  }
   const r = await sb.from("messages").insert({ gig_id: +gid, student_id: sid, sender_id: S.user.id, body: v });
   if (btn) btn.disabled = false;
   if (r.error) return toast(r.error.message);
@@ -6825,11 +6236,11 @@ function loc() {
 
 /* ---------- Profile, Consent, Rating, Payments, Calendar, Admin Helpers ---------- */
 function ageInfo() {
-  modal(`<h2>Age rules on Giglet</h2>
+  modal(`<h2>Age rules on Giglet (Students &amp; 15+/24+ Earners)</h2>
     <div class="g4">
-      <div class="card"><h3>Under 15</h3><p class="note">Not allowed to work on Giglet yet.</p></div>
-      <div class="card"><h3>15–17</h3><p class="note">Guardian consent required, light daytime work only, max 8 hrs.</p></div>
-      <div class="card"><h3>18+</h3><p class="note">Full access including online gigs.</p></div>
+      <div class="card"><h3>Under 15</h3><p class="note">Not allowed to register or work on Giglet (${lawLink("9231", "RA 9231")}).</p></div>
+      <div class="card"><h3>Ages 15–17</h3><p class="note">Verified guardian consent required. Safe daytime physical &amp; online gigs only (6 AM – 8 PM, max 8 hrs).</p></div>
+      <div class="card"><h3>18+ &amp; 24+</h3><p class="note">Full access to physical &amp; remote online gigs with flexible scheduling. Non-students welcome!</p></div>
     </div>
     <p><button class="btn alt" onclick="closeM()">Close</button></p>`);
 }
@@ -7020,26 +6431,20 @@ async function fin(id) {
     endorsed: [...document.querySelectorAll(".en:checked")].map((x) => x.value),
   };
   closeM();
-  if (isTrialMode()) {
-    const td = getTrialData();
-    const a = (td?.apps || []).find((x) => x.id === id);
-    if (a) {
-      Object.assign(a, o);
-      saveTrialData(td);
-      applyTrialSnapshot();
-    }
-    toast("🧪 Trial Mode: Passport stamped & Gigler rated! 🐸");
-    confetti();
-    render();
-    return;
-  }
   if (await act(sb.from("applications").update(o).eq("id", id), "Passport stamped! Another milestone unlocked! 🐸")) confetti();
 }
 
 function rateEmp(id) {
   modal(`<h2>Review the employer</h2>${stars("re")}
     <label>Your review (optional)</label><textarea id="rv" placeholder="Was the employer clear, fair, and on time with pay?"></textarea>
-    <p><button class="btn sun" onclick="const v=+$('#re').dataset.v,t=$('#rv').value;closeM();act(sb.from('applications').update({employer_rating:v,employer_review:t||null}).eq('id',${id}),'Thanks for your review!')">Submit</button></p>`);
+    <p><button class="btn sun" onclick="saveEmpRating(${id})">Submit</button></p>`);
+}
+
+async function saveEmpRating(id) {
+  const v = +($("#re")?.dataset?.v || 5);
+  const t = ($("#rv")?.value || "").trim() || null;
+  closeM();
+  await act(sb.from("applications").update({ employer_rating: v, employer_review: t }).eq("id", id), "Thanks for your review!");
 }
 
 let HAS_PAYMONGO = null;
@@ -7134,17 +6539,6 @@ async function svEarnPayout(e) {
     payout_name: name || myName(),
     payout_number: method === "Cash" ? null : num,
   };
-  if (isTrialMode()) {
-    const td = getTrialData();
-    if (td?.profile) {
-      Object.assign(td.profile, payload);
-      saveTrialData(td);
-      applyTrialSnapshot();
-    }
-    toast(`🧪 Trial Mode: Payout account saved (${method})`);
-    render();
-    return;
-  }
   const r = await sb.from("profiles").update(payload).eq("id", S.user.id);
   if (r.error) return toast(r.error.message);
   Object.assign(S.p, payload);
@@ -7231,16 +6625,8 @@ async function submitCashOutRequest(e) {
       payout_name: accountName || myName(),
       payout_number: method === "Cash" ? null : accountNum,
     };
-    if (!isTrialMode()) {
-      const pr = await sb.from("profiles").update(payload).eq("id", S.user.id);
-      if (pr.error) return toast(pr.error.message);
-    } else {
-      const td = getTrialData();
-      if (td?.profile) {
-        Object.assign(td.profile, payload);
-        saveTrialData(td);
-      }
-    }
+    const pr = await sb.from("profiles").update(payload).eq("id", S.user.id);
+    if (pr.error) return toast(pr.error.message);
     Object.assign(S.p, payload);
 
     const d = dn();
@@ -7269,21 +6655,13 @@ async function submitCashOutRequest(e) {
       const maskedAcc = maskPayoutAccount(method, accountNum);
       const destLabel = method === "Cash" ? "Cash (in-person)" : `${method} (${accountName} · ${maskedAcc})`;
       const body = `Cash Out Request [${ref}]: Please send ₱${amt} via ${destLabel} for "${g.t}". View full account details via Payments → Pay.${note ? " Note: " + note : ""}`;
-      if (isTrialMode()) {
-        const td = getTrialData();
-        if (td) {
-          td.msgs = [...(td.msgs || []), { id: 9850 + Math.floor(Math.random() * 9000), gig_id: g.id, student_id: S.user.id, sender_id: S.user.id, body, created_at: new Date().toISOString() }];
-          saveTrialData(td);
-        }
-      } else {
-        const mr = await sb.from("messages").insert({
-          gig_id: g.id,
-          student_id: S.user.id,
-          sender_id: S.user.id,
-          body,
-        });
-        if (mr.error && !msgWarn) msgWarn = mr.error.message;
-      }
+      const mr = await sb.from("messages").insert({
+        gig_id: g.id,
+        student_id: S.user.id,
+        sender_id: S.user.id,
+        body,
+      });
+      if (mr.error && !msgWarn) msgWarn = mr.error.message;
     }
 
     const cur = getCashOuts();
@@ -7302,13 +6680,12 @@ async function submitCashOutRequest(e) {
     ]);
 
     closeM();
-    if (isTrialMode()) applyTrialSnapshot();
-    else await load();
+    await load();
     confetti(45);
     toast(
       msgWarn
         ? `Cash Out ${ref} saved, but chat notice failed (${msgWarn}).`
-        : `${isTrialMode() ? "🧪 Trial Mode: " : ""}Cash Out Request ${ref} (₱${totalAmount}) sent to employer(s)! 💸`
+        : `Cash Out Request ${ref} (₱${totalAmount}) sent to employer(s)! 💸`
     );
     render();
   } finally {
@@ -7320,16 +6697,6 @@ async function confirmAllPays() {
   const waiting = dn().filter((a) => pst(a) === "paid");
   if (!waiting.length) return toast("No payouts waiting for confirmation.");
   const ids = waiting.map((a) => a.id);
-  if (isTrialMode()) {
-    const td = getTrialData();
-    (td?.apps || []).forEach((a) => { if (ids.includes(a.id)) a.pay_status = "confirmed"; });
-    saveTrialData(td);
-    applyTrialSnapshot();
-    confetti(60);
-    toast(`🧪 Trial Mode: Confirmed ${waiting.length} payout(s)! Earnings updated 💚`);
-    render();
-    return;
-  }
   const res = await sb.from("applications").update({ pay_status: "confirmed" }).in("id", ids);
   if (res.error) return toast(res.error.message);
   await load();
@@ -7648,8 +7015,7 @@ function plusPromoGridHtml(onlyRole = "") {
           <ul class="plus-perks">${tierPerks.map((x) => `<li>✔ ${esc(x)}</li>`).join("")}</ul>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn sm ${isMine ? "v" : "sun"}" onclick="openPlusModal('${rk}','${cy.id}')">${isMine ? `✔ Active (${myP.daysLeft}d left)` : `Choose ${cy.name} (${cy.label})`}</button>
-          <button type="button" class="btn sm alt" onclick="startTrialAccount('${rk}','${cy.id}')">🧪 Try ${cy.name}</button>
+          <button type="button" class="btn sm ${isMine ? "v" : "sun"}" onclick="${S.user ? `openPlusModal('${rk}','${cy.id}')` : "go('signup')"}">${isMine ? `✔ Active (${myP.daysLeft}d left)` : S.user ? `Choose ${cy.name} (${cy.label})` : `Sign Up for ${cy.name}`}</button>
         </div>
       </div>`;
     })
@@ -7674,8 +7040,9 @@ function plusDashboardCard(planRole = "student") {
         <p class="note" style="margin:0">${st.active ? esc(cyPerks[0]) + " · " + esc(cyPerks[1] || "") : p.subtitle}</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn sm ${st.active ? "sun" : "alt"}" onclick="openThemeCustomizer()">🎨 ${st.active ? "Customize Website Theme" : "Preview Theme Studio"}</button>
         <button type="button" class="btn sm ${st.active ? "alt" : "sun"}" onclick="openPlusModal('${planRole}','${cy.id}')">${st.active ? "💎 Manage Plan" : "✨ Compare Tiers (Optional)"}</button>
-        <a class="btn sm alt" href="/plans" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('plans');}">Full Plans &amp; Trials</a>
+        <a class="btn sm alt" href="/plans" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('plans');}">View Full Plans</a>
       </div>
     </div>
     ${st.active && planRole === "student" ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--bd)">
@@ -7710,7 +7077,6 @@ function openPlusModal(planRole = "student", cycle = PLUS_CYCLE) {
         <div class="plus-price">₱${cy.price.toLocaleString()}</div>
       </div>
       <ul class="plus-perks">${tierPerks.map((x) => `<li>✔ ${esc(x)}</li>`).join("")}</ul>
-      <div style="margin-top:8px"><button type="button" class="btn sm alt" onclick="startTrialAccount('${rk}','${cyId}')">🧪 Test ${esc(cy.name)} Free in Trial Sandbox →</button></div>
     </div>
     ${
       S.user
@@ -7763,25 +7129,6 @@ async function submitPlusClaim(e, planRole, cycle) {
   const b = e.target.querySelector('button[type="submit"]');
   if (b) b.disabled = true;
   try {
-    if (isTrialMode()) {
-      const now = new Date();
-      const exp = new Date(now.getTime() + cy.days * 86400000);
-      savePlusRaw({
-        status: "active",
-        planRole: rk,
-        cycle: cyId,
-        amount: cy.price,
-        channel,
-        ref,
-        activatedAt: now.toISOString(),
-        expiresAt: exp.toISOString(),
-      });
-      closeM();
-      confetti(55);
-      toast(`🧪 Trial Mode: ${cy.name} activated immediately! 💎`);
-      render();
-      return;
-    }
     const structured = `[PLUS_CLAIM] uid:${S.user.id} | role:${rk} | cycle:${cyId} | amount:${cy.price} | channel:${channel} | ref:${ref}${note ? " | note:" + note : ""}`;
     const r = await sb.from("feedback").insert({
       name: myName(),
@@ -7873,11 +7220,12 @@ async function payModal(id) {
   onPayMethodUi($("#pm")?.value || "GCash", "modal");
 
   if (a?.student_id) {
-    const [walletRes, hasOnline] = await Promise.all([
+    const [walletRes, onlineOk] = await Promise.all([
       sb.rpc("payout_info", { s: a.student_id }),
       checkPayMongoStatus(),
     ]);
     const d = walletRes?.data;
+    const hasOnline = onlineOk;
     const wEl = $("#pm-stu-wallet");
     if (wEl) {
       const mNorm = normalizePayoutMethod(d?.method);
@@ -7917,7 +7265,7 @@ async function savePay(id) {
   const ref = ($("#pr").value || "").trim();
   const f = $("#pf").files[0];
   let path = null;
-  if (f && !isTrialMode()) {
+  if (f) {
     try {
       const b = await shrink(f);
       path = `${S.user.id}/proof-${Date.now()}.jpg`;
@@ -7928,48 +7276,15 @@ async function savePay(id) {
     }
   }
   closeM();
-  if (isTrialMode()) {
-    const td = getTrialData();
-    const a = (td?.apps || []).find((x) => x.id === id);
-    if (a) {
-      a.pay_status = "paid";
-      a.pay_method = m;
-      a.pay_ref = ref || "TRIAL-REF";
-      a.paid_at = new Date().toISOString();
-      saveTrialData(td);
-      applyTrialSnapshot();
-    }
-    toast(`🧪 Trial Mode: Payment recorded (${m})!`);
-    render();
-    return;
-  }
   await act(sb.from("applications").update({ pay_status: "paid", pay_method: m, pay_ref: ref || null, paid_at: new Date().toISOString(), pay_proof_path: path }).eq("id", id), "Payment recorded! Gigler notified to confirm.");
 }
 
-const confPay = (id) => {
-  if (isTrialMode()) {
-    const td = getTrialData();
-    const a = (td?.apps || []).find((x) => x.id === id);
-    if (a) { a.pay_status = "confirmed"; saveTrialData(td); applyTrialSnapshot(); }
-    confetti(45);
-    toast("🧪 Trial Mode: Payout confirmed! Earnings updated 💚");
-    render();
-    return true;
-  }
-  return act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payout confirmed! Counter updated 💚");
-};
+const confPay = (id) => act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payout confirmed! Counter updated 💚");
 const payChip = (a) =>
   `<span class="st ${pst(a) === "confirmed" ? "Completed" : ""}">${pst(a) === "unpaid" ? "Unpaid" : pst(a) === "paid" ? "Paid · tap confirm" : "Pay confirmed"}</span>${a.pay_proof_path && role() === "student" ? ` <button class="btn sm alt" onclick="viewC('${escJsAttr(a.pay_proof_path)}')">🧾 Proof</button>` : ""}`;
 
 async function fillPD(id, ok) {
   if (!ok) return;
-  if (isTrialMode()) {
-    const d = getTrialData()?.privateDetails?.[id];
-    if (d && $("#pd")) {
-      $("#pd").innerHTML = `<div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:10px"><b>📍 Meeting details (private)</b><br>Where: ${esc(d.address || "—")}<br>Contact person: ${esc(d.contact_person || "—")} ${esc(d.contact_number || "")}<br>Instructions: ${esc(d.instructions || "—")}</div>`;
-    }
-    return;
-  }
   const r = await sb.from("gig_private").select("*").eq("gig_id", id).maybeSingle();
   const d = r.data;
   if (!d || !$("#pd")) return;
@@ -7977,11 +7292,6 @@ async function fillPD(id, ok) {
 }
 async function pdet(id) {
   modal(`<h2>📍 Meeting details</h2><div id="pd"><p class="note">Loading…</p></div><button class="btn alt" onclick="closeM()">Close</button>`);
-  if (isTrialMode()) {
-    const d = getTrialData()?.privateDetails?.[id];
-    $("#pd").innerHTML = d ? `<p>Where: <b>${esc(d.address || "—")}</b></p><p>Contact person: <b>${esc(d.contact_person || "—")}</b> ${esc(d.contact_number || "")}</p><p>Instructions: ${esc(d.instructions || "—")}</p>` : '<p class="note">The employer has not added details yet. Ask in chat.</p>';
-    return;
-  }
   const r = await sb.from("gig_private").select("*").eq("gig_id", id).maybeSingle();
   $("#pd").innerHTML = r.data ? `<p>Where: <b>${esc(r.data.address || "—")}</b></p><p>Contact person: <b>${esc(r.data.contact_person || "—")}</b> ${esc(r.data.contact_number || "")}</p><p>Instructions: ${esc(r.data.instructions || "—")}</p>` : '<p class="note">The employer has not added details yet. Ask in chat.</p>';
 }
@@ -8011,15 +7321,33 @@ function profile() {
   const p = S.p;
   if (!p) return;
   const rNow = role();
+  const myPlus = getUserPlus(p);
+  const plusTier = getTierDisplayName(rNow === "employer" ? "employer" : "student", myPlus);
   if (rNow !== "student") {
     const isEmp = rNow === "employer";
     const isAdm = rNow === "admin";
-    modal(`<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px">
-      <div class="av" style="width:54px;height:54px;font-size:1.35rem">${isAdm ? "🛡️" : esc((myName()[0] || "E").toUpperCase())}</div>
-      <div>
-        <h2 style="margin:0">${isAdm ? "Platform Admin Profile" : "Employer Business Profile"}</h2>
-        <span class="chip ${isAdm ? "sun" : p.verified ? "v" : "sun"}" style="margin:4px 0 0">${isAdm ? "🛡️ Platform Moderator" : p.verified ? "✔ Verified Employer" : "⏳ Verification Pending"}</span>
+    const empGigs = S.gigs.filter((g) => g.eid === S.user?.id).length;
+    const empDone = S.apps.filter((a) => a.status === "Completed").length;
+    modal(`<div class="prof-hero">
+      <div class="prof-hero-top">
+        <div class="prof-ava-frame" style="background:var(--sun);color:#152C14;font-weight:900;font-size:1.55rem">${isAdm ? "🛡️" : esc((myName()[0] || "E").toUpperCase())}</div>
+        <div style="flex:1;min-width:200px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+            <span class="chip ${isAdm ? "sun" : p.verified ? "v" : "sun"}" style="margin:0">${isAdm ? "🛡️ Platform Moderator" : p.verified ? "✔ Verified Employer" : "⏳ Verification Pending"}</span>
+            ${myPlus.active ? `<span class="plus-badge">💎 ${esc(plusTier)}</span>` : ""}
+          </div>
+          <h2 style="margin:0">${esc(myName())}</h2>
+          <p class="note" style="margin:2px 0 0">${esc(p.municipality || "South Cotabato")} · ${isAdm ? "Trust & Safety Command" : "Verified Local Business Hub"}</p>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn sm ${myPlus.active ? "sun" : "alt"}" onclick="openThemeCustomizer()">🎨 Website Theme Studio</button>
+        </div>
       </div>
+      ${isEmp ? `<div class="prof-stats-row">
+        <div><b>${empGigs}</b><span>Gigs Posted</span></div>
+        <div><b>${empDone}</b><span>Completed Shifts</span></div>
+        <div><b>${p.verified ? "Verified" : "Pending"}</b><span>ID / Permit</span></div>
+      </div>` : ""}
     </div>
     <form onsubmit="svE(event)">
       <label>${isEmp ? "Business name" : "Moderator display name"}</label>
@@ -8035,11 +7363,35 @@ function profile() {
   const h = d.reduce((t, a) => t + (gg(a.gig_id) ? effHrs(gg(a.gig_id)) : 0), 0);
   const trExp = explainTrustScore(S.stu[p.id]);
   const stuAge = ageOf(p.birthdate);
-  const profAva = safeAvatarUrl(getPortfolio().avatar);
-  modal(`<div style="display:flex;gap:12px;align-items:center"><div class="av" style="width:64px;height:64px;font-size:1.7rem">${profAva ? `<img src="${esc(profAva)}" alt="${esc(p.full_name)}">` : esc((p.full_name || "?")[0])}</div><div><h2 style="margin:0">${esc(p.full_name)}</h2><span class="chip v">Gigler</span>${stuAge != null ? `<span class="chip sun">Age ${stuAge}</span>` : `<button type="button" class="btn sm sun" onclick="setupModal()">Add birthdate</button>`}</div></div>
+  const port = getPortfolio();
+  const profAva = safeAvatarUrl(port.avatar);
+  const frogSvg = buildCustomAvatarSvg(defaultAvatarCfg());
+  modal(`<div class="prof-hero">
+      <div class="prof-hero-top">
+        <div class="prof-ava-frame">${profAva ? `<img src="${esc(profAva)}" alt="${esc(p.full_name)}">` : frogSvg}</div>
+        <div style="flex:1;min-width:200px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+            <span class="chip v" style="margin:0">🐸 Gigler (15+)</span>
+            ${stuAge != null ? `<span class="chip sun" style="margin:0">Age ${stuAge}</span>` : `<button type="button" class="btn sm sun" onclick="setupModal()">Add birthdate</button>`}
+            ${myPlus.active ? `<span class="plus-badge">👑 ${esc(plusTier)}</span>` : ""}
+          </div>
+          <h2 style="margin:0">${esc(p.full_name)}</h2>
+          <p class="note" style="margin:2px 0 0">${[p.school || (stuAge >= 24 ? "Independent Earner" : ""), p.municipality || "South Cotabato"].filter(Boolean).map(esc).join(" · ")}</p>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn sm alt" onclick="openAvatarStudio('profile')">🐸 Frog Avatar</button>
+          <button type="button" class="btn sm ${myPlus.active ? "sun" : "alt"}" onclick="openThemeCustomizer()">🎨 Website Theme</button>
+        </div>
+      </div>
+      <div class="prof-stats-row">
+        <div><b>${d.length}</b><span>Completed Gigs</span></div>
+        <div><b>${h}h</b><span>Verified Hours</span></div>
+        <div><b>₱${d.filter((a) => pst(a) === "confirmed").reduce((x, a) => x + amt(a), 0).toLocaleString()}</b><span>Confirmed Pay</span></div>
+        <div><b>${trExp.score == null ? "New" : trExp.score}</b><span>Trust Score</span></div>
+      </div>
+    </div>
     ${photoUploadWidget("profile")}
-    <div class="g4" style="margin-top:14px"><div class="card stat">Gigs<b>${d.length}</b></div><div class="card stat">Hours<b>${h}</b></div><div class="card stat">Earned<b>₱${d.filter((a) => pst(a) === "confirmed").reduce((x, a) => x + amt(a), 0)}</b></div><div class="card stat">Trust<b>${trExp.score == null ? "New" : trExp.score}</b></div></div>
-    <p class="note">${esc(trExp.summary)}</p>
+    <p class="note" style="margin-top:10px">${esc(trExp.summary)}</p>
     ${ageVerificationCard(true)}
     ${consentCard()}
     <h3 style="margin-top:14px">Skills employers can see</h3><p class="note">Tap to add or remove.</p>
@@ -8047,7 +7399,7 @@ function profile() {
     <h3 style="margin-top:14px">My information</h3>
     <form onsubmit="svP(event)">
       <label>Full name (shown on your Resume & Passport)</label><input name="full_name" value="${esc(p.full_name || "")}" required maxlength="100">
-      <label>School</label><input name="school" value="${esc(p.school || "")}">
+      <label>School / Organization <span class="note">(optional if 24+ / non-student)</span></label><input name="school" value="${esc(p.school || "")}" placeholder="e.g. KNCHS, Notre Dame, or leave blank">
       <label>My mobile number</label><input name="phone" value="${esc(p.phone || "")}" ${PHA}>
       <label>City / Municipality</label><select name="municipality">${muOpts(p.municipality)}</select>
       <h3 style="margin-top:14px">Emergency contact</h3>
@@ -8330,7 +7682,7 @@ function ageVerificationCard(compact = false) {
         !compact
           ? `<div class="age-verify-pills">
               <span class="chip">🕒 6:00 AM – 8:00 PM curfew</span>
-              <span class="chip">🏢 Physical gigs only</span>
+              <span class="chip">💻 Safe daytime online &amp; physical gigs</span>
               <span class="chip">⏱ Max 8 hrs/day</span>
               <span class="chip v">🤖 AI Safety Monitor ON</span>
             </div>`
@@ -8344,7 +7696,7 @@ function ageVerificationCard(compact = false) {
       <div>
         <span class="age-status-chip adult">✔ ADULT (18+) · NOT A MINOR</span>
         <h3>Verified Adult Account · Age ${ageSt.age}</h3>
-        <p class="note">Website status: <b>Confirmed Adult (Not a Minor)</b> — No parental consent required; physical and online gigs unlocked.</p>
+        <p class="note">Website status: <b>Confirmed Adult (18+ / 24+ welcome)</b> — No parental consent required; physical and remote online gigs unlocked across all hours.</p>
       </div>
       ${!compact ? `<button type="button" class="btn sm alt" onclick="go('gigs')">Browse All Gigs →</button>` : ""}
     </div>
@@ -8475,9 +7827,9 @@ function studentSafetyTab() {
         <h3>📋 Minor Protection Rules</h3>
         <div class="row"><span><b>Account Age Status</b></span><span class="chip ${ageSt.isAdult ? "v" : ageSt.isMinor ? "sun" : ""}">${esc(ageSt.shortBadge)}</span></div>
         <div class="row"><span><b>Identity / School ID</b></span><span class="chip ${p.verified ? "v" : p.verification_path ? "sun" : ""}">${p.verified ? "✔ Admin Verified" : p.verification_path ? "⏳ Pending Review" : "Not submitted"}</span></div>
-        <div class="row"><span><b>Shift Hours Allowed</b></span><span>${ageSt.isMinor ? "6:00 AM – 8:00 PM only" : ageSt.isAdult ? "Any legal hours (18+)" : "Pending DOB"}</span></div>
+        <div class="row"><span><b>Shift Hours Allowed</b></span><span>${ageSt.isMinor ? "6:00 AM – 8:00 PM only" : ageSt.isAdult ? "Any legal hours (18+ / 24+)" : "Pending DOB"}</span></div>
         <div class="row"><span><b>Daily Hours Used Today</b></span><span><b>${bookedToday}h</b> / ${ageSt.isMinor ? "8h max" : "No minor cap"}</span></div>
-        <div class="row"><span><b>Work Format</b></span><span>${ageSt.isMinor ? "Physical / in-person only" : ageSt.isAdult ? "Physical & Online" : "Pending DOB"}</span></div>
+        <div class="row"><span><b>Work Format</b></span><span>${ageSt.isMinor ? "Physical &amp; Safe Online (6 AM – 8 PM)" : ageSt.isAdult ? "Physical &amp; Online (All Hours)" : "Pending DOB"}</span></div>
       </div>
       <div class="card">
         <h3>👪 Guardian Consent &amp; Documents</h3>
@@ -9710,6 +9062,108 @@ function toggleResumeContact(show) {
   if (el) el.style.display = show ? "flex" : "none";
 }
 
+function openThemeCustomizer() {
+  const myPlus = getUserPlus(S.p);
+  const canSave = !!myPlus.active;
+  const saved = getSiteTheme() || { ...SITE_THEME_PRESETS[0], presetId: "meadow", custom: false };
+  THEME_PREVIEW = { ...saved };
+
+  const cur = THEME_PREVIEW;
+  const colorFields = [
+    ["bg", "Website Background", "Outer pond page backdrop"],
+    ["card", "Card Surface", "Modals, listings & panels"],
+    ["pale", "Soft Tint Surface", "Stat boxes & soft banners"],
+    ["forest", "Primary Brand Accent", "Buttons, nav & headers"],
+    ["sun", "Highlight Accent", "Primary CTA & badges"],
+  ];
+
+  modal(`<h2>🎨 Website Theme Studio ${canSave ? `<span class="plus-badge">💎 ${esc(getTierDisplayName(role() === "employer" ? "employer" : "student", myPlus))}</span>` : `<span class="chip sun">Plus Perk</span>`}</h2>
+    <p class="note">${canSave ? "Pick a curated palette or fine-tune any hex color below. Text readability and borders auto-adapt in real time!" : "Preview custom Giglet colors live right now! Upgrade to any weekly, monthly, or annual Plus tier to save your theme permanently."}</p>
+    <h3 style="margin:10px 0 6px">Curated Palettes</h3>
+    <div class="theme-studio-grid">
+      ${SITE_THEME_PRESETS.map((p) => `<button type="button" class="theme-swatch-card ${cur.presetId === p.id && !cur.custom ? "active" : ""}" data-preset="${p.id}" onclick="previewThemePreset('${p.id}')">
+        <div class="theme-swatch-dots">
+          <i style="background:${p.bg}"></i>
+          <i style="background:${p.card}"></i>
+          <i style="background:${p.pale}"></i>
+          <i style="background:${p.forest}"></i>
+          <i style="background:${p.sun}"></i>
+        </div>
+        <b>${esc(p.name)}</b>
+        <small>${esc(p.tag)}</small>
+      </button>`).join("")}
+    </div>
+    <h3 style="margin:14px 0 6px">Fine-Tune Any Color</h3>
+    <div class="theme-colors-list">
+      ${colorFields.map(([k, lbl, hint]) => `<label class="theme-color-row">
+        <div><b>${lbl}</b><span class="note" style="display:block;font-size:.76rem">${hint}</span></div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <code id="tc-hex-${k}">${esc(cur[k] || "#FFFFFF")}</code>
+          <input type="color" id="tc-inp-${k}" value="${esc(cur[k] || "#FFFFFF")}" oninput="updateThemeColorInput('${k}',this.value)">
+        </div>
+      </label>`).join("")}
+    </div>
+    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+      ${canSave
+        ? `<button type="button" class="btn sun" onclick="saveSiteThemeNow()">💾 Save Website Theme</button>`
+        : `<button type="button" class="btn sun" onclick="closeM();openPlusModal('${role() === "employer" ? "employer" : "student"}','monthly')">💎 Unlock Saving with Plus</button>`}
+      <button type="button" class="btn alt" onclick="resetSiteThemeNow()">↺ Reset Default</button>
+      <button type="button" class="btn alt" onclick="closeM()">Close</button>
+    </p>`);
+}
+
+function syncThemeStudioInputs() {
+  const cur = THEME_PREVIEW || SITE_THEME_PRESETS[0];
+  ["bg", "card", "pale", "forest", "sun"].forEach((k) => {
+    const inp = $(`#tc-inp-${k}`);
+    const hex = $(`#tc-hex-${k}`);
+    if (inp && cur[k]) inp.value = cur[k];
+    if (hex && cur[k]) hex.textContent = cur[k];
+  });
+  document.querySelectorAll(".theme-swatch-card[data-preset]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.preset === cur.presetId && !cur.custom);
+  });
+}
+
+function previewThemePreset(presetId) {
+  const preset = SITE_THEME_PRESETS.find((x) => x.id === presetId) || SITE_THEME_PRESETS[0];
+  THEME_PREVIEW = { presetId: preset.id, custom: false, bg: preset.bg, card: preset.card, pale: preset.pale, forest: preset.forest, sun: preset.sun };
+  applySiteTheme(preset.id === "meadow" ? null : THEME_PREVIEW);
+  syncThemeStudioInputs();
+}
+
+function updateThemeColorInput(key, val) {
+  if (!THEME_PREVIEW) THEME_PREVIEW = { ...SITE_THEME_PRESETS[0], presetId: "custom", custom: true };
+  THEME_PREVIEW = { ...THEME_PREVIEW, custom: true, [key]: String(val || "").toUpperCase() };
+  applySiteTheme(THEME_PREVIEW);
+  syncThemeStudioInputs();
+}
+
+function saveSiteThemeNow() {
+  if (!getUserPlus(S.p).active) {
+    toast("Upgrade to any Plus plan to save custom website colors.");
+    return;
+  }
+  const toSave = THEME_PREVIEW && (THEME_PREVIEW.presetId !== "meadow" || THEME_PREVIEW.custom) ? THEME_PREVIEW : null;
+  saveSiteTheme(toSave);
+  THEME_PREVIEW = null;
+  applySiteTheme();
+  closeM();
+  confetti(35);
+  toast("🎨 Custom website theme saved across your Giglet workspace!");
+  render();
+}
+
+function resetSiteThemeNow() {
+  THEME_PREVIEW = { ...SITE_THEME_PRESETS[0], presetId: "meadow", custom: false };
+  if (getUserPlus(S.p).active) {
+    saveSiteTheme(null);
+  }
+  applySiteTheme(null);
+  syncThemeStudioInputs();
+  toast("Reset to Meadow Classic theme.");
+}
+
 async function passPub(id) {
   chrome();
   $("#app").innerHTML = '<section class="card"><p>Loading Giglet Passport…</p></section>';
@@ -10204,6 +9658,7 @@ function admExport() {
   const apiBase = apiOrigin() || location.origin;
   const f = (x) => `=IMPORTDATA("${apiBase}/api/export?kind=${x}&key=${k || "YOUR_KEY"}")`;
   return `<div class="card"><h3>📊 Google Sheets (live link)</h3><label>Export key</label><input value="${esc(k)}" placeholder="Export key from Supabase" onchange="ss('expkey',this.value.trim());render()"><p style="margin-top:10px"><a class="btn sm sun" target="_blank" rel="noopener" href="https://sheets.new">Open Google Sheet</a></p>${["gigs", "applications", "fees", "users"].map((x) => `<div class="row"><span><b>${x}</b><br><code style="font-size:.75rem;word-break:break-all">${esc(f(x))}</code></span><button class="btn sm" data-f="${esc(f(x))}" onclick="navigator.clipboard?.writeText(this.dataset.f);toast('Copied')">Copy</button></div>`).join("")}</div>
+    <div class="card" style="margin-top:16px"><h3>📧 Supabase Gmail Account Provisioning</h3><p class="note">Giglet runs on live Supabase Auth accounts. Sign up real Gmail alias accounts (e.g. <code>usegiglet.ph+admin@gmail.com</code>, <code>usegiglet.ph+vip@gmail.com</code>, <code>usegiglet.ph+partner@gmail.com</code>), then run <code>supabase/giglet-gmail-accounts.sql</code> in Supabase SQL Editor to verify and activate roles or Plus tiers across every tier.</p></div>
     <div class="card" style="margin-top:16px"><h3>☁️ Cloudflare Workers AI &amp; API Host</h3><p class="note">When Giglet is opened on Firebase Hosting (<code>gigletph.web.app</code>), AI &amp; Payment API calls route to your Cloudflare Pages worker. Make sure <code>giglet-2.pages.dev</code> is deployed with the latest <code>functions/</code> folder so CORS + Workers AI respond live.</p><label>API Backend Origin</label><input value="${esc(apiOrigin() || location.origin)}" placeholder="${esc(DEFAULT_CF_API_ORIGIN)}" onchange="ss('api_base',this.value.trim().replace(/\\/+\$/,''));AIST=null;AIST_AT=0;HAS_PAYMONGO=null;toast('API host updated!');render()"><p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button type="button" class="btn sm sun" onclick="testCloudflareConnection()">🔍 Test AI &amp; Gateway Connection</button><button type="button" class="btn sm alt" onclick="ss('api_base','');AIST=null;AIST_AT=0;HAS_PAYMONGO=null;toast('Reset to default Cloudflare worker');render()">Reset Default</button></p><div id="cf-test-out"></div></div>
     <div class="card" style="margin-top:16px"><h3>⬇ Downloads</h3><button class="btn sm sun" onclick="docReport()">⬇ Word Report (.doc)</button> <button class="btn sm alt" onclick="expApps()">Applications CSV</button></div>`;
 }
@@ -10725,17 +10180,18 @@ function admStudentsList() {
 Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   S, TB, $, act, toast, gg, ss, tdy, chrome, dash,
   go, render, menu, setLang, setTheme, closeM, confirmBox, confirmYes, logout,
-  startTrialAccount, exitTrialAccount, refreshCaptcha, pickCaptcha, saveClassSchedule, openSchoolCompliancePacket, printCompliancePacket,
+  toggleCaptcha, resetCaptcha, refreshCaptcha, pickCaptcha, saveClassSchedule, openSchoolCompliancePacket, printCompliancePacket,
+  openThemeCustomizer, previewThemePreset, updateThemeColorInput, saveSiteThemeNow, resetSiteThemeNow,
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, focusGigOnMap, togglePinMySpot, clearMyPin,
   detail, tog, apply, syncApplyAvailability, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
-  rateStu, openRateStuModal, fin, rateEmp, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, setPlusCycle, setPlanRoleTab, openPlusModal, submitPlusClaim, activatePlusClaim, startGatewaySubscription, startGatewayFeeSettlement, saveEarningsGoal, invitePastStudent, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
+  rateStu, openRateStuModal, fin, rateEmp, saveEmpRating, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, setPlusCycle, setPlanRoleTab, openPlusModal, submitPlusClaim, activatePlusClaim, startGatewaySubscription, startGatewayFeeSettlement, saveEarningsGoal, invitePastStudent, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, upStuId, viewC, viewDocs,
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, openMsgMenu, closeMsgMenu, editMsg, saveEditMsg, unsendMsgModal, doUnsendAll, doHideForMe, reactMsg, notes, markRead2, openN,
   openClockPicker, openCalPicker, closeDtp, formatClockLabel, formatDateChipLabel,
   calNav, calToday, calSel, drawList, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, terms, priv, openLawInfo, lawLink, ageInfo, ageMsg,
-  syncDob, roleSw, gdTog, doAuth, goSignupWithEmail, goResetWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan, testCloudflareConnection,
+  syncDob, roleSw, gdTog, doAuth, onAuthEmailInput, applyEmailTypo, goSignupWithEmail, goResetWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan, testCloudflareConnection,
   copyAdminSqlSync, recheckAdminSync, setAdmFilter, setAdmSearch,
   expEarnings, expFees, expAdminRevenue, expApps, docReport, ics,
   get sb() { return sb; },
@@ -10831,14 +10287,9 @@ async function boot() {
   if (paidReturnId) TB.e = "y";
   if (feePaidFlag) TB.e = "f";
 
-  let sessionData = null;
-  if (isTrialMode()) {
-    applyTrialSnapshot();
-  } else {
-    const res = await sb.auth.getSession();
-    sessionData = res?.data;
-    S.user = sessionData?.session?.user || null;
-  }
+  const res = await sb.auth.getSession();
+  const sessionData = res?.data;
+  S.user = sessionData?.session?.user || null;
 
   if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=") || paidReturnId || plusPaidFlag || feePaidFlag) {
     const cleanR = route();
@@ -10932,7 +10383,6 @@ async function boot() {
 
   sb.auth.onAuthStateChange((ev, ses) => {
     setTimeout(async () => {
-      if (isTrialMode()) return;
       const nu = ses?.user || null;
       const changed = (nu?.id || null) !== (S.user?.id || null);
       S.user = nu;

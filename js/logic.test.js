@@ -58,7 +58,11 @@ import {
   buildLocationStorageValue,
   formatPublicLocation,
   checkClassScheduleConflict,
-  TRIAL_PRESETS,
+  checkGmailTypo,
+  computeEffectiveFeeDue,
+  SITE_THEME_PRESETS,
+  normalizeSiteTheme,
+  computeReadableThemeVars,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { getSeoMetaForPath, applySeoToHtml } from "../functions/_seo.js";
@@ -270,8 +274,10 @@ test("classifyAccountAge & checkMinorGigSafety enforce strict minor vs adult bou
   assert.equal(classifyAccountAge(unverified).kind, "unverified");
 
   const onlineGig = { mode: "online", stt: "09:00", ett: "12:00", hr: 3, t: "Data Entry" };
-  assert.equal(checkMinorGigSafety(onlineGig, minor).allowed, false);
+  assert.equal(checkMinorGigSafety(onlineGig, minor).allowed, true);
   assert.equal(checkMinorGigSafety(onlineGig, adult).allowed, true);
+  const lateOnlineGig = { mode: "online", stt: "19:00", ett: "21:30", hr: 2.5, t: "Night Video Edit" };
+  assert.equal(checkMinorGigSafety(lateOnlineGig, minor).allowed, false);
 
   const lateGig = { mode: "physical", stt: "18:00", ett: "21:30", hr: 3.5, t: "Event Crew" };
   assert.equal(checkMinorGigSafety(lateGig, minor).allowed, false);
@@ -659,10 +665,23 @@ test("buildGigiSystemPrompt enforces South Cotabato spelling, free-forever core,
   assert.match(prompt, /PayMongo/);
 });
 
-test("distinct plan cycles, private venue masking, class schedule guard, and 8 trial presets work properly", () => {
+test("distinct plan cycles, private venue masking, class schedule guard, Gmail typo helper, and Plus fee waiver work properly", () => {
   assert.notEqual(PLUS_PLANS.student.cycles.weekly.perks[0], PLUS_PLANS.student.cycles.monthly.perks[0]);
   assert.notEqual(PLUS_PLANS.employer.cycles.weekly.perks[0], PLUS_PLANS.employer.cycles.yearly.perks[0]);
-  assert.equal(TRIAL_PRESETS.length, 8);
+
+  assert.equal(checkGmailTypo("juan@gmail.com"), null);
+  assert.equal(checkGmailTypo("usegiglet.ph+admin@gmial.com")?.suggestion, "usegiglet.ph+admin@gmail.com");
+  assert.equal(checkGmailTypo("maria@gmal.com")?.hasTypo, true);
+
+  const unpaidApps = [{ fee_paid: false }, { fee_paid: false }, { fee_paid: true }];
+  const freeFees = computeEffectiveFeeDue(unpaidApps, { active: false }, 20);
+  assert.equal(freeFees.unpaidCount, 2);
+  assert.equal(freeFees.duePhp, 40);
+  assert.equal(freeFees.waivedByPlus, false);
+  const plusFees = computeEffectiveFeeDue(unpaidApps, { active: true }, 20);
+  assert.equal(plusFees.unpaidCount, 0);
+  assert.equal(plusFees.duePhp, 0);
+  assert.equal(plusFees.waivedByPlus, true);
 
   const storedPriv = buildLocationStorageValue("Purok Masagana House 12, Koronadal", true);
   assert.equal(parseVenuePrivacy(storedPriv).isPrivate, true);
@@ -681,4 +700,28 @@ test("distinct plan cycles, private venue masking, class schedule guard, and 8 t
   const weekendRes = checkClassScheduleConflict({ d: "2026-12-12", stt: "09:00", ett: "15:00" }, sched);
   assert.equal(weekendRes.conflict, false);
 });
+
+test("SITE_THEME_PRESETS, normalizeSiteTheme, and computeReadableThemeVars support Plus theme studio with readable contrast", () => {
+  assert.ok(SITE_THEME_PRESETS.length >= 6);
+  assert.equal(normalizeSiteTheme({ presetId: "meadow", custom: false }), null);
+  assert.equal(computeReadableThemeVars(null), null);
+
+  const sakura = computeReadableThemeVars({ presetId: "sakura", custom: false });
+  assert.equal(sakura["--bg"], "#FFF5F8");
+  assert.equal(sakura["--ink"], "#152415");
+  assert.equal(sakura["--forest"], "#9D295B");
+
+  const darkCustom = computeReadableThemeVars({
+    presetId: "custom",
+    custom: true,
+    bg: "#101820",
+    card: "#182430",
+    pale: "#213244",
+    forest: "#6EE7B7",
+    sun: "#FBBF24",
+  });
+  assert.equal(darkCustom["--ink"], "#F4F7EF");
+  assert.equal(darkCustom["--on"], "#152415");
+});
+
 

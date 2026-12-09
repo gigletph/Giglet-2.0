@@ -457,11 +457,9 @@ export function heroScene() {
           <!-- Chubby Torso & Warm Cream 3D Belly -->
           <ellipse cx="210" cy="249" rx="46" ry="36" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3.2"/>
           <ellipse cx="210" cy="256" rx="27" ry="23" fill="url(#gz-belly)"/>
-          <!-- Front Arms + Friendly Wave -->
+          <!-- Front Arms -->
           <path d="M178 232c-4 19-6 36-8 46-5 3-6 9 1 10 4 4 10 4 13 0 5 1 9-3 6-8-2-10-1-25 2-39" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-          <g class="hero-gigi-wave">
-            <path d="M242 232c4 19 6 36 8 46 5 3 6 9-1 10-4 4-10 4-13 0-5 1-9-3-6-8 2-10 1-25-2-39" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-          </g>
+          <path d="M242 232c4 19 6 36 8 46 5 3 6 9-1 10-4 4-10 4-13 0-5 1-9-3-6-8 2-10 1-25-2-39" fill="url(#gz-skin)" stroke="#152C14" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 
           <!-- 3D-Claymorphic Head (#frogb) + Direct-DOM Closed Eyelid Overlays -->
           <g transform="translate(139 124) scale(1.42)">
@@ -500,7 +498,6 @@ export function heroScene() {
         <rect x="2" y="2" width="416" height="376" rx="36" fill="none" stroke="#152C14" stroke-width="3.5"/>
       </g>
     </svg>
-    <div class="hero-frog-hint" aria-hidden="true">✨ Tap Gigi!</div>
     <div class="hero-frog-tip" id="hero-frog-tip" aria-live="polite" aria-hidden="true"></div>
     <div class="hero-live-ticker" id="hero-live-ticker" aria-live="polite"></div>
   </div>`;

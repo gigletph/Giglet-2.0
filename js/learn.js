@@ -82,7 +82,7 @@ export const COURSES = [
     badge: "Digital Basics",
     mins: 4,
     title: "Encoding & Digital Accuracy",
-    summary: "Speed up spreadsheet entry, spot typos before submitting, and communicate progress clearly (18+).",
+    summary: "Speed up spreadsheet entry, spot typos before submitting, and communicate progress clearly (15+ & adults).",
     lessons: [
       "Confirm the exact column format (dates, phone numbers starting with 09, capitalization) before encoding 50 rows.",
       "Spot-check every 10 entries against the original receipt or form so errors don't pile up.",
@@ -96,8 +96,8 @@ export const COURSES = [
       },
       {
         q: "Online remote gigs on Giglet are available to which age group?",
-        opts: ["15 and up", "18 and older only", "Under 15"],
-        ans: 1,
+        opts: ["15 and up (safe daytime shifts for 15–17; any hours for 18+)", "18 and older only", "Under 15"],
+        ans: 0,
       },
     ],
   },

@@ -665,9 +665,6 @@ begin
   end if;
 
   if stu_age < 18 then
-    if g.mode = 'online' then
-      raise exception 'Online gigs are for ages 18+';
-    end if;
     if (coalesce(trim(g.start_time), '') ~ '^\d{1,2}:\d{2}' and left(trim(g.start_time), 5)::time < time '06:00')
        or (coalesce(trim(g.end_time), '') ~ '^\d{1,2}:\d{2}' and left(trim(g.end_time), 5)::time > time '20:00') then
       raise exception 'Minor shifts must be within daytime hours (6:00 AM - 8:00 PM)';

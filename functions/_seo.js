@@ -6,11 +6,11 @@ export const ROUTE_SEO_META = {
     path: "/",
     title: "Giglet – Small Gigs. Big Opportunities.",
     description:
-      "Find safe, verified one-day student gigs across South Cotabato with Giglet. Keep 100% of ₱65+/hr pay, build your Resume Passport, and cash out easily.",
-    kicker: "South Cotabato · 15+ Student Gigs 🌱",
+      "Find safe, verified one-day physical & online gigs for students and anyone 15+ (including 24+) with free time across South Cotabato. Keep 100% of ₱65+/hr pay.",
+    kicker: "South Cotabato · 15+ Student & Free-Time Gigs 🌱",
     h1: "Small gigs. Big opportunities.",
     intro:
-      "Safe, flexible, one-day gigs with verified local businesses across South Cotabato. Keep 100% of your pay and build your verified Giglet Passport.",
+      "Safe, flexible, one-day physical & online gigs with verified local businesses across South Cotabato for students and anyone 15+ with free time.",
     robots: "index, follow",
   },
   gigs: {

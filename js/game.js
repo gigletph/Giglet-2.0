@@ -462,6 +462,7 @@ export function mountPondGame(container, { stats, xpMultiplier = 1, onSaveStats,
     spawnTimer = 0.2;
     gameState = "PLAYING";
     lastTs = performance.now();
+    ensureAudio();
     syncMusicLoop();
     updateHud();
     renderOverlay();
