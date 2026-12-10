@@ -1,11 +1,11 @@
 // Giglet service worker: network-first, so deploys always show immediately; cached copy only when offline.
-const V = "giglet-v34";
+const V = "giglet-v35";
 const CORE = [
   "/",
   "/index.html",
-  "/css/app.css?v=34",
-  "/js/app.js?v=34",
-  "/js/logic.js?v=34",
+  "/css/app.css?v=35",
+  "/js/app.js?v=35",
+  "/js/logic.js?v=35",
   "/js/learn.js?v=32",
   "/js/i18n.js?v=32",
   "/js/mascot.js?v=32",

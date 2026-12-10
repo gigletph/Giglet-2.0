@@ -114,6 +114,14 @@ import {
   summarizeGigStaffing,
   isApplicationExpired,
   flagUnconfirmedCompletions,
+  computePinAttemptThrottle,
+  computeDispatchItems,
+  hasOverdueUnconfirmedShifts,
+  evaluateGigRemovalAction,
+  evaluateCheckOutTiming,
+  checkGigFitsStudentSchedule,
+  evaluateWithdrawalNotice,
+  evaluateMinorBreakNeed,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { encodeQrMatrix, renderQrSvg } from "./qr.js";
@@ -1711,6 +1719,87 @@ test("isApplicationExpired & flagUnconfirmedCompletions detect stale pending req
   assert.equal(overdue[0].appId, 77);
   assert.ok(overdue[0].hoursPastEnd >= 24);
 });
+
+test("date-bound check-in PINs, PIN brute-force throttle, and Dispatch PIN hiding work properly", () => {
+  const d1 = generateCheckInCode(42, "stu-1", 101, "2027-03-20");
+  const d2 = generateCheckInCode(42, "stu-1", 101, "2027-03-21");
+  assert.match(d1, /^\d{4}$/);
+  assert.notEqual(d1, d2);
+
+  const now = Date.now();
+  const fiveFails = [now - 1000, now - 2000, now - 3000, now - 4000, now - 5000];
+  assert.equal(computePinAttemptThrottle(fiveFails, now).locked, true);
+  assert.equal(computePinAttemptThrottle(fiveFails.slice(0, 4), now).locked, false);
+
+  const gig = { id: 42, eid: "emp-1", t: "Booth", d: "2027-03-20", stt: "09:00", ett: "13:00", r: 100 };
+  const app = { id: 101, gig_id: 42, student_id: "stu-1", status: "Accepted" };
+  const stuDispatch = computeDispatchItems([app], [gig], "student", { userId: "stu-1" });
+  const empDispatch = computeDispatchItems([app], [gig], "employer", { userId: "emp-1" });
+  assert.equal(stuDispatch[0].pin, "");
+  assert.equal(empDispatch[0].pin, d1);
+});
+
+test("hasOverdueUnconfirmedShifts & evaluateGigRemovalAction protect records while enabling cleanup", () => {
+  const gig = { id: 500, eid: "emp-1", t: "Past Booth", d: "2027-03-01", stt: "08:00", ett: "12:00", st: "open" };
+  const lock = hasOverdueUnconfirmedShifts(
+    [{ id: 1, gig_id: 500, student_id: "s1", status: "Accepted", checked_in: "2027-03-01T08:00:00Z" }],
+    [gig],
+    "emp-1",
+    new Date(2027, 2, 2, 15, 0, 0)
+  );
+  assert.equal(lock.locked, true);
+  assert.equal(lock.count, 1);
+
+  assert.equal(evaluateGigRemovalAction(gig, [{ status: "Pending" }], "employer").canDelete, true);
+  assert.equal(evaluateGigRemovalAction(gig, [{ status: "Accepted", checked_in: "2027-03-01T08:00:00Z" }], "employer").canDelete, false);
+  const completedRes = evaluateGigRemovalAction(gig, [{ status: "Completed", pay_status: "confirmed", fee_paid: true }], "employer");
+  assert.equal(completedRes.canDelete, false);
+  assert.equal(completedRes.shouldArchive, true);
+  assert.equal(completedRes.hasUnsettledObligations, false);
+  assert.equal(evaluateGigRemovalAction(gig, [{ status: "Completed" }], "admin").canDelete, true);
+});
+
+test("evaluateCheckOutTiming prorates 3-8 PM shift checked out at 6 PM and flags remaining gap", () => {
+  const gig = { id: 901, d: "2027-04-10", stt: "15:00", ett: "20:00", hr: 5, r: 80, ct: "hourly" };
+  const app = { id: 401, gig_id: 901, status: "Accepted", checked_in: "2027-04-10T15:00:00+08:00" };
+  const early = evaluateCheckOutTiming(app, gig, new Date("2027-04-10T18:00:00+08:00"));
+  assert.equal(early.isEarlyExit, true);
+  assert.equal(early.earlyMinutes, 120);
+  assert.equal(early.scheduledHours, 5);
+  assert.equal(early.actualWorkedHours, 3);
+  assert.equal(early.proratedPayPhp, 240);
+  assert.equal(early.fullScheduledPayPhp, 400);
+  assert.equal(early.actualEndTime, "18:00");
+  assert.equal(early.remainingHours, 2);
+
+  const onTime = evaluateCheckOutTiming(app, gig, new Date("2027-04-10T19:55:00+08:00"));
+  assert.equal(onTime.isEarlyExit, false);
+  assert.equal(onTime.actualWorkedHours, 5);
+  assert.equal(onTime.proratedPayPhp, 400);
+});
+
+test("checkGigFitsStudentSchedule, evaluateWithdrawalNotice & evaluateMinorBreakNeed enforce schedule & minor safeguards", () => {
+  const weekdayMorning = { id: 902, t: "Morning Booth", d: "2027-04-12", stt: "09:00", ett: "12:00", r: 75 }; // Monday
+  const fitClass = checkGigFitsStudentSchedule(
+    weekdayMorning,
+    { window: "after_class" },
+    { enabled: true, days: [1], startTime: "08:00", endTime: "12:00" }
+  );
+  assert.equal(fitClass.fits, false);
+  assert.match(fitClass.primaryReason, /Doesn't fit your schedule/);
+
+  const weekendAfternoon = { id: 903, t: "Saturday Booth", d: "2027-04-10", stt: "10:00", ett: "14:00", r: 75 }; // Saturday
+  assert.equal(checkGigFitsStudentSchedule(weekendAfternoon, { window: "weekend" }, { enabled: true, days: [1], startTime: "08:00", endTime: "12:00" }).fits, true);
+
+  const lateDrop = evaluateWithdrawalNotice(weekendAfternoon, new Date("2027-04-09T20:00:00+08:00"), false);
+  assert.equal(lateDrop.isLateDrop, true);
+  assert.equal(evaluateWithdrawalNotice(weekendAfternoon, new Date("2027-04-08T08:00:00+08:00"), false).isLateDrop, false);
+
+  assert.equal(evaluateMinorBreakNeed(8, "", "Punctual").compliantForEightHours, false);
+  assert.equal(evaluateMinorBreakNeed(8, "Unpaid 30-min meal break", "Punctual").compliantForEightHours, true);
+});
+
+
 
 
 

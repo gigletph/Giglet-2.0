@@ -228,10 +228,11 @@ export function formatRating(r) {
   return `${num.toFixed(1)}/5`;
 }
 
-export function generateCheckInCode(gigId, studentId, appId = null) {
+export function generateCheckInCode(gigId, studentId, appId = null, workDate = null) {
+  const datePart = workDate ? `:${String(workDate).trim()}` : "";
   const seed = appId != null && Number(appId) > 0
-    ? `${gigId || 0}:${studentId || "guest"}:${Number(appId)}`
-    : `${gigId || 0}:${studentId || "guest"}`;
+    ? `${gigId || 0}:${studentId || "guest"}:${Number(appId)}${datePart}`
+    : `${gigId || 0}:${studentId || "guest"}${datePart}`;
   let hash = 5381;
   for (let i = 0; i < seed.length; i++) {
     hash = ((hash << 5) + hash + seed.charCodeAt(i)) >>> 0;
@@ -2111,6 +2112,33 @@ export function computeLoginThrottle(attempts = [], nowMs = Date.now(), maxAttem
   };
 }
 
+export function computePinAttemptThrottle(attempts = [], nowMs = Date.now(), maxAttempts = 5, windowMs = 15 * 60 * 1000) {
+  const recent = (Array.isArray(attempts) ? attempts : [])
+    .map(Number)
+    .filter((ts) => Number.isFinite(ts) && nowMs - ts < windowMs && ts <= nowMs)
+    .sort((a, b) => a - b);
+  if (recent.length < maxAttempts) {
+    return {
+      locked: false,
+      attemptsUsed: recent.length,
+      remainingAttempts: maxAttempts - recent.length,
+      remainingSeconds: 0,
+      message: "",
+    };
+  }
+  const oldestBlocking = recent[recent.length - maxAttempts];
+  const remainingMs = Math.max(0, windowMs - (nowMs - oldestBlocking));
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const mins = Math.max(1, Math.ceil(remainingSeconds / 60));
+  return {
+    locked: remainingMs > 0,
+    attemptsUsed: recent.length,
+    remainingAttempts: 0,
+    remainingSeconds,
+    message: `Too many incorrect check-in PIN attempts. Locked for ${mins} minute${mins === 1 ? "" : "s"} — ask your employer to verify your PIN directly.`,
+  };
+}
+
 export function hasCrossRoleConflict({ userId = "", email = "", phone = "", targetUserId = "", existingProfiles = [] } = {}) {
   const uid = String(userId || "").trim();
   const tid = String(targetUserId || "").trim();
@@ -3039,7 +3067,7 @@ export function computeDispatchItems(apps = [], gigs = [], roleName = "student",
       employerName: empProfile.business_name || empProfile.full_name || "Employer",
       payAmount: calculateApplicationPay(a, g),
       assignedWindow: parseAppTimeWindow(a, g),
-      pin: a.check_in_code || generateCheckInCode(g.id, a.student_id),
+      pin: roleName === "employer" ? (a.check_in_code || generateCheckInCode(g.id, a.student_id, a.id, g.d)) : "",
     });
   }
 
@@ -4233,4 +4261,229 @@ export function flagUnconfirmedCompletions(apps = [], gigLookup = {}, nowDate = 
   }
   return flagged;
 }
+
+export function hasOverdueUnconfirmedShifts(apps = [], gigs = [], employerId = "", nowDate = new Date()) {
+  const gigMap = new Map((Array.isArray(gigs) ? gigs : []).filter(Boolean).map((g) => [g.id, g]));
+  const empApps = (Array.isArray(apps) ? apps : []).filter((a) => {
+    const g = a ? gigMap.get(a.gig_id) : null;
+    if (!g) return false;
+    const eid = g.eid ?? g.employer_id;
+    return !employerId || eid === employerId;
+  });
+  const items = flagUnconfirmedCompletions(empApps, (id) => gigMap.get(id) || null, nowDate).filter((x) => x.checkedIn);
+  return {
+    locked: items.length > 0,
+    count: items.length,
+    items,
+  };
+}
+
+export function evaluateGigRemovalAction(gig, gigApps = [], roleName = "employer") {
+  if (!gig) return { canDelete: false, shouldArchive: false, blockedReason: "Gig not found." };
+  const list = Array.isArray(gigApps) ? gigApps : [];
+  if (roleName === "admin") {
+    return { canDelete: true, shouldArchive: false, blockedReason: "" };
+  }
+  const hasActiveCheckedIn = list.some((a) => a.status === "Accepted" && a.checked_in && !a.no_show);
+  if (hasActiveCheckedIn) {
+    return {
+      canDelete: false,
+      shouldArchive: false,
+      blockedReason: "A worker has already checked in for this shift — confirm completion or log an attendance/no-show outcome first.",
+    };
+  }
+  const hasSealedRecords = list.some(
+    (a) =>
+      a.status === "Completed" ||
+      a.checked_in ||
+      ["paid", "confirmed"].includes(String(a.pay_status || "unpaid").toLowerCase()) ||
+      Boolean(a.fee_paid)
+  );
+  if (hasSealedRecords) {
+    const hasUnsettledObligations = list.some(
+      (a) =>
+        a.status === "Completed" &&
+        (String(a.pay_status || "unpaid").toLowerCase() !== "confirmed" || (!a.fee_paid && !a.fee_waived))
+    );
+    return {
+      canDelete: false,
+      shouldArchive: true,
+      hasUnsettledObligations,
+      blockedReason: hasUnsettledObligations
+        ? "This gig has completed worker payouts or ₱20 platform fees not yet settled — settle them first, or archive it to keep records intact."
+        : "This completed previous gig has verified Passport/payment records that remain sealed for the worker — archive it to remove it from your active listings.",
+    };
+  }
+  return { canDelete: true, shouldArchive: false, blockedReason: "" };
+}
+
+function manilaHHMM(ms) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Manila",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(ms));
+    return /^\d{2}:\d{2}$/.test(parts) ? parts : "12:00";
+  } catch {
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+}
+
+export function evaluateCheckOutTiming(app, gig, nowDate = new Date()) {
+  if (!app || !gig) {
+    return {
+      isEarlyExit: false,
+      earlyMinutes: 0,
+      scheduledHours: 0,
+      actualWorkedHours: 0,
+      proratedPayPhp: 0,
+      fullScheduledPayPhp: 0,
+      remainingHours: 0,
+      actualEndTime: "",
+      remainingWindow: null,
+    };
+  }
+  const win = parseAppTimeWindow(app, gig);
+  const scheduledHours = win.hours || computeApplicationHours(app, gig) || 0;
+  const fullScheduledPayPhp = calculateApplicationPay(app, gig, scheduledHours);
+  const dStr = String(gig.d || gig.work_date || "").trim();
+  const outMs = nowDate instanceof Date ? nowDate.getTime() : Date.parse(String(nowDate || ""));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr) || !Number.isFinite(outMs)) {
+    return {
+      isEarlyExit: false,
+      earlyMinutes: 0,
+      scheduledHours,
+      actualWorkedHours: scheduledHours,
+      proratedPayPhp: fullScheduledPayPhp,
+      fullScheduledPayPhp,
+      remainingHours: 0,
+      actualEndTime: win.endTime,
+      remainingWindow: null,
+    };
+  }
+
+  const schedStartMs = Date.parse(`${dStr}T${win.startTime}:00+08:00`);
+  const schedEndMs = Date.parse(`${dStr}T${win.endTime}:00+08:00`);
+  const checkedInMs = app.checked_in ? Date.parse(String(app.checked_in)) : NaN;
+  const startRefMs = Number.isFinite(checkedInMs) ? Math.max(checkedInMs, schedStartMs - 30 * 60000) : schedStartMs;
+  const earlyMinutes = Number.isFinite(schedEndMs) ? Math.max(0, Math.round((schedEndMs - outMs) / 60000)) : 0;
+  const isEarlyExit = earlyMinutes > 15 && outMs < schedEndMs && outMs >= schedStartMs - 120 * 60000;
+
+  if (!isEarlyExit) {
+    return {
+      isEarlyExit: false,
+      earlyMinutes: 0,
+      scheduledHours,
+      actualWorkedHours: scheduledHours,
+      proratedPayPhp: fullScheduledPayPhp,
+      fullScheduledPayPhp,
+      remainingHours: 0,
+      actualEndTime: win.endTime,
+      remainingWindow: null,
+    };
+  }
+
+  const workedHrsRaw = Math.max(0, outMs - startRefMs) / 3600000;
+  const actualWorkedHours = Math.min(scheduledHours, Math.max(0.5, Math.round(workedHrsRaw * 2) / 2));
+  const proratedPayPhp = calculateApplicationPay(app, gig, actualWorkedHours);
+  const remainingHours = Math.max(0, Math.round((scheduledHours - actualWorkedHours) * 100) / 100);
+  const actualEndTime = manilaHHMM(outMs);
+  return {
+    isEarlyExit: true,
+    earlyMinutes,
+    scheduledHours,
+    actualWorkedHours,
+    proratedPayPhp,
+    fullScheduledPayPhp,
+    remainingHours,
+    actualEndTime,
+    remainingWindow: remainingHours >= 0.5 ? { startTime: actualEndTime, endTime: win.endTime, hours: remainingHours } : null,
+  };
+}
+
+export function checkGigFitsStudentSchedule(gig, prefs = {}, classSchedule = null, otherApps = [], gigLookup = {}) {
+  if (!gig) return { fits: true, reasons: [], primaryReason: "" };
+  const reasons = [];
+  if (classSchedule && classSchedule.enabled) {
+    const clash = checkClassScheduleConflict(gig, classSchedule);
+    if (clash.conflict) {
+      reasons.push(`Class hours conflict (${clash.dayName})`);
+    }
+  }
+  const winPref = String(prefs?.window || "").trim();
+  const bounds = getGigBoundsMinutes(gig);
+  const dStr = String(gig.d || gig.work_date || "").trim();
+  if (winPref && /^\d{4}-\d{2}-\d{2}$/.test(dStr)) {
+    const dayIdx = new Date(`${dStr}T12:00:00+08:00`).getDay();
+    const isWeekend = dayIdx === 0 || dayIdx === 6;
+    if (winPref === "weekend" && !isWeekend) {
+      reasons.push("Weekday gig (outside your Weekends preference)");
+    } else if (winPref === "after_class" && !isWeekend && bounds.startMin < 15 * 60) {
+      reasons.push("Starts before 3:00 PM (outside After-Class window)");
+    } else if (winPref === "morning" && bounds.endMin > 13 * 60) {
+      reasons.push("Runs past your Morning availability");
+    }
+  }
+  if (Array.isArray(otherApps) && otherApps.length && /^\d{4}-\d{2}-\d{2}$/.test(dStr)) {
+    const overlaps = findStudentOverlaps(dStr, bounds.startTime, bounds.endTime, otherApps, gigLookup, null, {
+      candidateGig: gig,
+      candidateGigId: gig.id,
+    });
+    if (overlaps.confirmedOverlap) {
+      reasons.push(
+        overlaps.confirmedOverlap.isTravelConflict
+          ? `Less than ${PHYSICAL_TRAVEL_BUFFER_MIN}m travel time from "${overlaps.confirmedOverlap.gig.t}"`
+          : `Overlaps confirmed shift "${overlaps.confirmedOverlap.gig.t}"`
+      );
+    }
+  }
+  return {
+    fits: reasons.length === 0,
+    reasons,
+    primaryReason: reasons.length ? `Doesn't fit your schedule: ${reasons[0]}` : "",
+  };
+}
+
+export function evaluateWithdrawalNotice(gig, nowDate = new Date(), hasEmergencyNote = false) {
+  if (!gig) return { isLateDrop: false, hoursBeforeShift: null, requiresNoticeReason: false, warning: "" };
+  const dStr = String(gig.d || gig.work_date || "").trim();
+  const bounds = getGigBoundsMinutes(gig);
+  const nowMs = nowDate instanceof Date ? nowDate.getTime() : Date.parse(String(nowDate || ""));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr) || !Number.isFinite(nowMs)) {
+    return { isLateDrop: false, hoursBeforeShift: null, requiresNoticeReason: false, warning: "" };
+  }
+  const shiftStartMs = Date.parse(`${dStr}T${bounds.startTime}:00+08:00`);
+  const hoursBeforeShift = Math.round(((shiftStartMs - nowMs) / 3600000) * 10) / 10;
+  const isLateDrop = hoursBeforeShift < 24 && !hasEmergencyNote;
+  return {
+    isLateDrop,
+    hoursBeforeShift,
+    requiresNoticeReason: isLateDrop,
+    warning: isLateDrop
+      ? hoursBeforeShift <= 0
+        ? "This shift has already started or passed — only withdraw with a genuine emergency reason (late drop affects Trust reliability)."
+        : `Less than 24 hours (${Math.max(0, hoursBeforeShift)}h) before shift start — provide a valid/emergency reason so your employer can promote a backup worker.`
+      : "",
+  };
+}
+
+export function evaluateMinorBreakNeed(hours, breakPolicy = "", requirementsText = "") {
+  const hrs = Number(hours) || 0;
+  const blob = `${breakPolicy} ${requirementsText}`.toLowerCase();
+  const hasMealBreak = /(unpaid.*break|meal\s*break|lunch\s*break|30-min.*break|60-min.*break)/i.test(blob);
+  const needsMealBreak = hrs >= 8;
+  return {
+    needsMealBreak,
+    hasMealBreak,
+    compliantForEightHours: !needsMealBreak || hasMealBreak,
+    advisory: needsMealBreak && !hasMealBreak
+      ? "8-hour shifts (e.g. 10:00 AM – 6:00 PM) require a scheduled unpaid meal break under RA 9231 so active minor work stays within 8 hours."
+      : "",
+  };
+}
+
+
 

@@ -3,7 +3,9 @@ import {
   buildShiftCoverageTimeline,
   canAcceptPartialCoverage,
   canMarkGigFullyStaffed,
+  computePinAttemptThrottle,
   evaluateApplicantCoverageFit,
+  generateCheckInCode,
   getGigStaffingSettings,
   hydrateGigStaffingForCalc,
   sanitizeCoverageForPublic,
@@ -15,6 +17,7 @@ import {
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_PK = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
+const PIN_FAIL_BUCKETS = new Map();
 
 async function fetchSupabaseGigById(gigId, token = "") {
   const headers = { apikey: SB_PK, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
@@ -77,6 +80,7 @@ export async function onRequestPost({ request }) {
     "increase_limit",
     "accept_partial",
     "adjust_schedule",
+    "verify_pin",
   ];
   const gigId = Number(body?.gigId);
   if (!allowedActions.includes(action) || (action !== "validate_post" && (!Number.isInteger(gigId) || gigId <= 0))) {
@@ -157,6 +161,42 @@ export async function onRequestPost({ request }) {
         },
         { status: check.ok ? 200 : 409 }
       );
+    }
+
+    if (action === "verify_pin") {
+      const appId = Number(body?.applicationId ?? body?.appId);
+      const pin = String(body?.pin || "").replace(/\D/g, "").slice(0, 4);
+      if (!Number.isInteger(appId) || appId <= 0 || pin.length !== 4) {
+        return Response.json({ ok: false, error: "Valid 4-digit PIN and application ID required" }, { status: 400 });
+      }
+      const key = `${user.id}:${appId}`;
+      const existing = PIN_FAIL_BUCKETS.get(key) || [];
+      const preLock = computePinAttemptThrottle(existing, Date.now());
+      if (preLock.locked) {
+        return Response.json({ ok: false, error: `Too many wrong check-in PIN attempts. Try again in ${preLock.remainingMinutes} min.` }, { status: 429 });
+      }
+      const appRes = await fetch(
+        `${SB_URL}/rest/v1/applications?id=eq.${appId}&gig_id=eq.${gigId}&student_id=eq.${encodeURIComponent(user.id)}&select=id,status`,
+        { headers }
+      );
+      const appRows = appRes.ok ? await appRes.json().catch(() => []) : [];
+      const stuApp = Array.isArray(appRows) ? appRows[0] : null;
+      if (!stuApp || stuApp.status !== "Accepted") {
+        return Response.json({ ok: false, error: "Only accepted applicants can verify a shift check-in PIN." }, { status: 403 });
+      }
+      const expectedDated = generateCheckInCode(gig.id, user.id, appId, gig.work_date);
+      const expectedLegacy = generateCheckInCode(gig.id, user.id, appId);
+      if (pin !== expectedDated && pin !== expectedLegacy) {
+        const nextFails = [...existing.filter((t) => Date.now() - t < 900000), Date.now()];
+        PIN_FAIL_BUCKETS.set(key, nextFails);
+        const postLock = computePinAttemptThrottle(nextFails, Date.now());
+        return Response.json(
+          { ok: false, error: postLock.locked ? `Too many wrong PIN attempts. Locked for ${postLock.remainingMinutes} min.` : `Check-in PIN doesn't match (${postLock.attemptsRemaining} tries left).` },
+          { status: postLock.locked ? 429 : 403 }
+        );
+      }
+      PIN_FAIL_BUCKETS.delete(key);
+      return Response.json({ ok: true });
     }
 
     if (gig.employer_id !== user.id && action !== "modify_schedule") {

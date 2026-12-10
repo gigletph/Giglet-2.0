@@ -567,6 +567,7 @@ create policy gp_del on gig_private for delete using (owns_gig(gig_id) or is_adm
 drop policy if exists a_sel on applications;
 drop policy if exists a_ins on applications;
 drop policy if exists a_upd on applications;
+drop policy if exists a_del on applications;
 create policy a_sel on applications for select using (
   student_id = auth.uid() or owns_gig(gig_id) or is_admin()
 );
@@ -574,11 +575,17 @@ create policy a_ins on applications for insert with check (student_id = auth.uid
 create policy a_upd on applications for update using (
   student_id = auth.uid() or owns_gig(gig_id) or is_admin()
 );
+create policy a_del on applications for delete using (
+  owns_gig(gig_id)
+  or is_admin()
+  or (student_id = auth.uid() and status in ('Pending', 'Waitlisted', 'Rejected', 'Withdrawn', 'Cancelled', 'No-Show', 'Expired'))
+);
 
 -- Messages policies
 drop policy if exists m_sel on messages;
 drop policy if exists m_ins on messages;
 drop policy if exists m_upd on messages;
+drop policy if exists m_del on messages;
 create policy m_sel on messages for select using (
   student_id = auth.uid() or owns_gig(gig_id) or is_admin()
 );
@@ -590,12 +597,17 @@ create policy m_upd on messages for update using (
 ) with check (
   student_id = auth.uid() or owns_gig(gig_id) or is_admin()
 );
+create policy m_del on messages for delete using (
+  owns_gig(gig_id) or is_admin()
+);
 
 -- Notifications policies
 drop policy if exists n_sel on notifications;
 drop policy if exists n_upd on notifications;
+drop policy if exists n_del on notifications;
 create policy n_sel on notifications for select using (user_id = auth.uid() or is_admin());
 create policy n_upd on notifications for update using (user_id = auth.uid() or is_admin());
+create policy n_del on notifications for delete using (user_id = auth.uid() or is_admin());
 
 -- Reports policies
 drop policy if exists r_sel on reports;
@@ -661,6 +673,14 @@ create policy cd_sel on storage.objects for select
         where cr.student_id = auth.uid()
           and name in (cr.id_path, cr.photo_path, cr.signature_path)
       )
+    )
+  );
+drop policy if exists cd_del on storage.objects;
+create policy cd_del on storage.objects for delete
+  using (
+    bucket_id = 'consent-docs' and (
+      is_admin()
+      or auth.uid()::text = (storage.foldername(name))[1]
     )
   );
 
@@ -978,9 +998,24 @@ begin
     ) and uniq_acc > 0 then
       raise exception 'Cannot change work mode or venue location after a Gigler has been accepted';
     end if;
+    if new.status = 'open' and old.status is distinct from 'open' and new.work_date < (now() at time zone 'Asia/Manila')::date then
+      raise exception 'Cannot reopen a past-date gig; duplicate it for a future date instead';
+    end if;
   end if;
   return new;
 end $$;
+
+create or replace function feedback_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null and coalesce(new.message, '') ~ '^\[(FEE_SETTLEMENT|WAGE_DISPUTE|REVIEW_DISPUTE|PASSPORT_ERROR|AI_REPORT|SUSPENSION_APPEAL|DELETE_ACCOUNT|ATTENDANCE_OVERRIDE|ADMIN)\]' then
+    raise exception 'Authentication required for system-tagged submissions';
+  end if;
+  new.status := 'New';
+  return new;
+end $$;
+drop trigger if exists feedback_guard_t on feedback;
+create trigger feedback_guard_t before insert on feedback for each row execute function feedback_guard();
 drop trigger if exists gig_guard_t on gigs;
 create trigger gig_guard_t before insert or update on gigs for each row execute function gig_guard();
 
@@ -1359,8 +1394,10 @@ begin
        or new.assigned_end is distinct from old.assigned_end
        or new.actual_hours is distinct from old.actual_hours
        or new.rejection_reason is distinct from old.rejection_reason
-       or new.check_in_override_note is distinct from old.check_in_override_note
-       or new.dispute_status is distinct from old.dispute_status then
+       or new.check_in_override_note is distinct from old.check_in_override_note then
+      raise exception 'Not allowed';
+    end if;
+    if new.dispute_status is distinct from old.dispute_status and not (new.dispute_status = 'open' and coalesce(old.dispute_status, 'none') in ('none', '')) then
       raise exception 'Not allowed';
     end if;
     if (new.avail_start is distinct from old.avail_start or new.avail_end is distinct from old.avail_end) and old.status = 'Accepted' then
@@ -1406,8 +1443,10 @@ begin
        or new.checked_in is distinct from old.checked_in
        or new.checked_out is distinct from old.checked_out
        or new.employer_rating is distinct from old.employer_rating
-       or new.withdrawal_reason is distinct from old.withdrawal_reason
-       or new.dispute_status is distinct from old.dispute_status then
+       or new.withdrawal_reason is distinct from old.withdrawal_reason then
+      raise exception 'Not allowed';
+    end if;
+    if new.dispute_status is distinct from old.dispute_status and not (new.dispute_status = 'open' and coalesce(old.dispute_status, 'none') in ('none', '')) then
       raise exception 'Not allowed';
     end if;
     if coalesce(old.checked_in is not null, false) and (coalesce(new.no_show, false) or new.status = 'Cancelled') then
@@ -2580,13 +2619,13 @@ begin
     select 1 from applications a
     where a.gig_id = p_gig_id
       and (
-        a.status = 'Completed'
-        or a.checked_in is not null
+        (a.status = 'Accepted' and a.checked_in is not null and not coalesce(a.no_show, false))
+        or a.status = 'Completed'
         or coalesce(a.pay_status, 'unpaid') in ('paid', 'confirmed')
         or coalesce(a.fee_paid, false)
       )
   ) then
-    raise exception 'Cannot permanently delete a gig with checked-in, completed, or paid worker records. Cancel or close the listing instead.';
+    raise exception 'Completed or paid gigs cannot be erased because Passport & fee receipts are preserved. Archive the previous gig from My listings instead.';
   end if;
 
   for app_rec in

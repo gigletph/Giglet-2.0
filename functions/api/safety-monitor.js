@@ -1,5 +1,8 @@
 // POST /api/safety-monitor : AI + deterministic Minor Safety Protocol monitor (RA 9231 / RA 11930)
 import { analyzeMinorSafetyText } from "../../js/logic.js";
+import { checkSimpleRateLimit } from "./gigi.js";
+
+const SAFETY_RL_MAP = new Map();
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_PK = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -51,6 +54,14 @@ async function verifyUserSession(request, env) {
 }
 
 export async function onRequestPost({ request, env }) {
+  const ip = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "anon";
+  const rl = checkSimpleRateLimit(SAFETY_RL_MAP, ip, 30, 60000);
+  if (!rl.allowed) {
+    return Response.json(
+      { error: "Rate limit exceeded for safety monitor. Please wait a minute." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
   if (request.headers.get("x-giglet") !== "1") {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }

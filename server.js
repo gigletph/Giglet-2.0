@@ -4,7 +4,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { buildNotifyEmailHtml } from "./functions/api/notify.js";
-import { buildGigiSystemPrompt } from "./functions/api/gigi.js";
+import { buildGigiSystemPrompt, checkSimpleRateLimit } from "./functions/api/gigi.js";
 import { parseSafetyAiVerdict } from "./functions/api/safety-monitor.js";
 import { isTrustedGigletOrigin } from "./functions/_cors.js";
 import { applySeoToHtml, getSeoMetaForPath } from "./functions/_seo.js";
@@ -18,7 +18,9 @@ import {
   calculatePay,
   canAcceptPartialCoverage,
   canMarkGigFullyStaffed,
+  computePinAttemptThrottle,
   evaluateApplicantCoverageFit,
+  generateCheckInCode,
   getGigStaffingSettings,
   hydrateGigStaffingForCalc,
   normalizeEmailBranding,
@@ -38,6 +40,22 @@ const isDevNginxProxy = Boolean(process.env.NGINX_PORT || process.env.CONTROL_PL
 const PORT =
   Number(process.env.APP_PORT) ||
   (isDevNginxProxy ? Number(process.env.DEFAULT_APP_PORT) || 3000 : Number(process.env.PORT) || 3000);
+
+const EXPRESS_GIGI_RL = new Map();
+const EXPRESS_SAFETY_RL = new Map();
+const EXPRESS_PIN_FAILS = new Map();
+
+app.use((req, res, next) => {
+  res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net; frame-ancestors https: http:; base-uri 'self'; form-action 'self';"
+  );
+  next();
+});
 
 app.use(express.json({ limit: "1mb" }));
 app.use("/api", (req, res, next) => {
@@ -66,6 +84,12 @@ app.get("/api/gigi", (req, res) => {
 });
 
 app.post("/api/gigi", async (req, res) => {
+  const ip = req.headers["x-forwarded-for"] || req.ip || "anon";
+  const rl = checkSimpleRateLimit(EXPRESS_GIGI_RL, ip, 20, 60000);
+  if (!rl.allowed) {
+    res.setHeader("Retry-After", String(rl.retryAfterSec));
+    return res.status(429).json({ text: "", err: "Too many messages. Please wait a minute before asking Gigi again." });
+  }
   const { CF_ACCOUNT_ID, CF_API_TOKEN } = process.env;
   if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
     return res.status(503).json({ text: "", err: "no AI binding" });
@@ -181,6 +205,12 @@ app.post("/api/review", async (req, res) => {
 
 // Minor Safety Protocol AI Monitor (deterministic + Cloudflare Workers AI classification)
 app.post("/api/safety-monitor", async (req, res) => {
+  const ip = req.headers["x-forwarded-for"] || req.ip || "anon";
+  const rl = checkSimpleRateLimit(EXPRESS_SAFETY_RL, ip, 30, 60000);
+  if (!rl.allowed) {
+    res.setHeader("Retry-After", String(rl.retryAfterSec));
+    return res.status(429).json({ error: "Rate limit exceeded for safety monitor." });
+  }
   if (req.headers["x-giglet"] !== "1") {
     return res.status(403).json({ error: "Forbidden" });
   }
@@ -411,6 +441,7 @@ app.post("/api/shift-validate", async (req, res) => {
     "increase_limit",
     "accept_partial",
     "adjust_schedule",
+    "verify_pin",
   ];
   const gigId = Number(req.body?.gigId);
   if (!allowedActions.includes(action) || (action !== "validate_post" && (!Number.isInteger(gigId) || gigId <= 0))) {
@@ -486,6 +517,44 @@ app.post("/api/shift-validate", async (req, res) => {
         validation: check,
         coverage: sanitizeCoverageForPublic(timeline),
       });
+    }
+
+    if (action === "verify_pin") {
+      const appId = Number(req.body?.applicationId ?? req.body?.appId);
+      const pin = String(req.body?.pin || "").replace(/\D/g, "").slice(0, 4);
+      if (!Number.isInteger(appId) || appId <= 0 || pin.length !== 4) {
+        return res.status(400).json({ ok: false, error: "Valid 4-digit PIN and application ID required" });
+      }
+      const key = `${user.id}:${appId}`;
+      const existing = EXPRESS_PIN_FAILS.get(key) || [];
+      const preLock = computePinAttemptThrottle(existing, Date.now());
+      if (preLock.locked) {
+        return res.status(429).json({ ok: false, error: `Too many wrong check-in PIN attempts. Try again in ${preLock.remainingMinutes} min.` });
+      }
+      const appRes = await fetch(
+        `${SB_URL}/rest/v1/applications?id=eq.${appId}&gig_id=eq.${gigId}&student_id=eq.${encodeURIComponent(user.id)}&select=id,status`,
+        { headers }
+      );
+      const appRows = appRes.ok ? await appRes.json().catch(() => []) : [];
+      const stuApp = Array.isArray(appRows) ? appRows[0] : null;
+      if (!stuApp || stuApp.status !== "Accepted") {
+        return res.status(403).json({ ok: false, error: "Only accepted applicants can verify a shift check-in PIN." });
+      }
+      const expectedDated = generateCheckInCode(gig.id, user.id, appId, gig.work_date);
+      const expectedLegacy = generateCheckInCode(gig.id, user.id, appId);
+      if (pin !== expectedDated && pin !== expectedLegacy) {
+        const nextFails = [...existing.filter((t) => Date.now() - t < 900000), Date.now()];
+        EXPRESS_PIN_FAILS.set(key, nextFails);
+        const postLock = computePinAttemptThrottle(nextFails, Date.now());
+        return res.status(postLock.locked ? 429 : 403).json({
+          ok: false,
+          error: postLock.locked
+            ? `Too many wrong PIN attempts. Locked for ${postLock.remainingMinutes} min.`
+            : `Check-in PIN doesn't match (${postLock.attemptsRemaining} tries left).`,
+        });
+      }
+      EXPRESS_PIN_FAILS.delete(key);
+      return res.json({ ok: true });
     }
 
     if (gig.employer_id !== user.id) {
@@ -846,7 +915,32 @@ const PUBLIC_FILES = new Map([
   ["/commercial", "commercial.html"],
 ]);
 
-app.get("*", (req, res) => {
+let SSR_OPEN_GIGS_CACHE = { at: 0, rows: [] };
+async function getOpenGigsForSsr() {
+  if (Date.now() - SSR_OPEN_GIGS_CACHE.at < 60000) return SSR_OPEN_GIGS_CACHE.rows;
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+    const r = await fetch(
+      `${SB_URL}/rest/v1/gigs?status=eq.open&review_status=eq.approved&work_date=gte.${today}&select=id,title,mode,municipality,work_date,hours,hours_text,rate,slots,total_worker_limit,description,created_at&order=work_date.asc&limit=12`,
+      { headers: { apikey: SB_PK }, signal: ctrl?.signal }
+    ).finally(() => timer && clearTimeout(timer));
+    const rows = r.ok ? await r.json().catch(() => []) : [];
+    const safeRows = Array.isArray(rows) ? rows : [];
+    SSR_OPEN_GIGS_CACHE = { at: Date.now(), rows: safeRows };
+    return safeRows;
+  } catch {
+    return SSR_OPEN_GIGS_CACHE.rows || [];
+  }
+}
+
+app.get(["/plans", "/plans/"], (req, res) => {
+  const qs = req.originalUrl.includes("?") ? req.originalUrl.slice(req.originalUrl.indexOf("?")) : "";
+  return res.redirect(301, `/fees${qs}`);
+});
+
+app.get("*", async (req, res) => {
   const file = PUBLIC_FILES.get(req.path);
   if (file && file !== "index.html") {
     res.setHeader("Cache-Control", "no-cache");
@@ -858,7 +952,8 @@ app.get("*", (req, res) => {
   try {
     const rawHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
     const seoMeta = getSeoMetaForPath(req.path);
-    const outHtml = applySeoToHtml(rawHtml, req.path);
+    const openGigs = seoMeta.route === "gigs" ? await getOpenGigsForSsr() : [];
+    const outHtml = applySeoToHtml(rawHtml, req.path, { openGigs });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("X-Robots-Tag", seoMeta.robots);

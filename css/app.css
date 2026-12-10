@@ -5720,6 +5720,17 @@ body.vip-mode .passport-rank-pill {
   color: var(--sun);
   border-color: var(--sun);
 }
-
-
-
+.gig-card.gig-mismatch {
+  border-style: dashed;
+  border-color: #d97706;
+  background: color-mix(in srgb, var(--sun) 5%, var(--card));
+}
+.sched-fit-chip {
+  background: color-mix(in srgb, #f59e0b 14%, var(--card));
+  color: #92400e;
+  border-color: #f59e0b;
+}
+:root[data-theme="dark"] .sched-fit-chip {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.16);
+}

@@ -34,7 +34,7 @@ export const TX = {
       studentName: "Gigler",
       studentPlural: "Giglers",
       chip: "South Cotabato · Student-First Short-Term Gigs",
-      sub: "Safety-focused, flexible one-day physical & online gigs in South Cotabato built for students (15+) and also open to adult Giglers seeking short-term work. Keep 100% of pay.",
+      sub: "Pick verified one-day physical & online shifts in South Cotabato that fit your schedule—built safely for students (15+) and open to adult Giglers. Keep 100% of pay.",
     },
     home: {
       searchPh: "Search booth, tutor, encoder…",
