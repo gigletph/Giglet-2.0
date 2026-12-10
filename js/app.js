@@ -140,13 +140,19 @@ import {
   calculateEscrowQuote,
   canFundEscrow,
   summarizeEmployerEscrow,
-} from "./logic.js?v=35";
-import { LANGUAGES, getTX } from "./i18n.js?v=32";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=32";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=32";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=32";
-import { mountPondGame, destroyPondGame } from "./game.js?v=32";
-import { encodeQrMatrix, renderQrSvg, drawQrToCanvas } from "./qr.js?v=32";
+  getGroupedThemePresets,
+  isThemeDark,
+  normalizePhMobileE164,
+  buildStudentTransactionHistory,
+  buildEmployerAnalyticsSeries,
+} from "./logic.js?v=36";
+import { LANGUAGES, getTX } from "./i18n.js?v=36";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=36";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=36";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=36";
+import { mountPondGame, destroyPondGame } from "./game.js?v=36";
+import { encodeQrMatrix, renderQrSvg, drawQrToCanvas } from "./qr.js?v=36";
+import { mountEmployerAnalyticsChart, unmountEmployerAnalyticsChart } from "./employer-analytics.js?v=36";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -197,6 +203,7 @@ const S = {
   gigCoverage: {},
   emp: {},
   apps: [],
+  escrowTxns: [],
   stu: {},
   msgs: [],
   notes: [],
@@ -248,6 +255,8 @@ let USER_GEO = null;
 let SHOW_EMPTY_PINS = false;
 let SHOW_PAST_PREVIEW = false;
 let TB = { s: "o", e: "o", a: "q" };
+let TX_FILTER = "all";
+let EMP_ANALYTICS_RANGE = "week";
 let DISPATCH_F = "all";
 let ADM_F = { eStatus: "all", eQuery: "", cStatus: "all", cQuery: "", gStatus: "all", gQuery: "", sStatus: "all", sQuery: "" };
 let EMP_APP_F = "all";
@@ -410,10 +419,32 @@ const saveSiteTheme = (v) => {
   }
   syncCloudBackup(true);
 };
-function applySiteTheme(override = null) {
+function applySiteTheme(override = undefined) {
   const root = document.documentElement;
-  const src = override !== undefined && override !== null ? override : (S.user ? getSiteTheme() : null);
-  const vars = src ? computeReadableThemeVars(src) : null;
+  const src = override !== undefined ? override : (S.user ? getSiteTheme() : normalizeSiteTheme(readStore(ukey("site_theme"), null)));
+  const modeDark = ls("theme", "light") === "dark";
+  let effective = src;
+  // If user toggled Dark/Light manually without picking a matching custom preset, prevent stale inline light variables from overriding Dark mode (and vice-versa)
+  if (override === undefined && effective) {
+    const customIsDark = isThemeDark(effective);
+    if (modeDark && !customIsDark) {
+      effective = null;
+    } else if (!modeDark && effective.presetId === "midnight" && !effective.custom) {
+      effective = null;
+    }
+  }
+  const vars = effective ? computeReadableThemeVars(effective) : null;
+  if (override !== undefined) {
+    if (effective && isThemeDark(effective)) {
+      root.dataset.theme = "dark";
+      ss("theme", "dark");
+    } else if (override === null || (effective && !isThemeDark(effective))) {
+      root.dataset.theme = "light";
+      ss("theme", "light");
+    }
+  } else if (effective && isThemeDark(effective)) {
+    root.dataset.theme = "dark";
+  }
   THEME_VAR_KEYS.forEach((k) => {
     if (vars && vars[k]) root.style.setProperty(k, vars[k]);
     else root.style.removeProperty(k);
@@ -2089,6 +2120,7 @@ async function load() {
       S.p = null;
       S.adminDbSyncNeeded = false;
       S.apps = [];
+      S.escrowTxns = [];
       S.msgs = [];
       S.notes = [];
       S.stu = {};
@@ -2097,12 +2129,13 @@ async function load() {
       return;
     }
 
-    const [pr, ap, ms, nt, st] = await Promise.all([
+    const [pr, ap, ms, nt, st, et] = await Promise.all([
       sb.from("profiles").select("*").eq("id", S.user.id).maybeSingle(),
       sb.from("applications").select("*").order("created_at", { ascending: false }),
       sb.from("messages").select("*").order("created_at"),
       sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(40),
       sb.from("student_public").select("*"),
+      sb.from("escrow_transactions").select("*").order("created_at", { ascending: false }).limit(120).then((r) => (r.error ? { data: [] } : r)).catch(() => ({ data: [] })),
     ]);
     S.p = pr.data;
     const shouldPromoteAdmin = isAdminEmail(S.user) && S.p?.role !== "admin";
@@ -2130,6 +2163,7 @@ async function load() {
     }
     S.adminDbSyncNeeded = isAdminEmail(S.user) && S.p?.role !== "admin";
     S.apps = ap.data || [];
+    S.escrowTxns = Array.isArray(et?.data) ? et.data : [];
     S.msgs = ms.data || [];
     S.notes = filterVisibleNotifications(nt.data || []);
     S.stu = {};
@@ -2191,11 +2225,27 @@ async function refreshLive(includeApps = false) {
     ];
     if (includeApps) {
       reqs.push(sb.from("applications").select("*").order("created_at", { ascending: false }));
+      reqs.push(
+        sb.from("escrow_transactions")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(120)
+          .then((r) => (r.error ? { data: null } : r))
+          .catch(() => ({ data: null }))
+      );
     }
-    const [ms, nt, ap] = await Promise.all(reqs);
+    const [ms, nt, ap, et] = await Promise.all(reqs);
     if (ms?.data) S.msgs = ms.data;
     if (nt?.data) {
       S.notes = filterVisibleNotifications(nt.data);
+    }
+    if (includeApps && et?.data) {
+      const prevTx = (S.escrowTxns || []).map((x) => `${x.id}:${x.status}:${x.kind}`).join("|");
+      const nextTx = et.data.map((x) => `${x.id}:${x.status}:${x.kind}`).join("|");
+      if (prevTx !== nextTx) {
+        S.escrowTxns = et.data;
+        changed = true;
+      }
     }
     if (includeApps && ap?.data) {
       const prevSig = S.apps.map((a) => `${a.id}:${a.status}:${a.pay_status}:${a.assigned_start || ""}:${a.assigned_end || ""}:${a.schedule_change_status || ""}`).join("|");
@@ -2343,7 +2393,7 @@ function chrome() {
   document.body.classList.remove("vip-mode");
   $("#nav").innerHTML = `
     <div class="logo" role="link" tabindex="0" aria-label="Giglet home" onclick="go('home')" onkeydown="if(event.key==='Enter')go('home')">
-      <img class="logo-img" src="/assets/gigi-logo.png?v=32" alt="Giglet 3D Gigi mascot" width="38" height="38">
+      <img class="logo-img" src="/assets/gigi-logo.png?v=36" alt="Giglet frog logo" width="38" height="38">
       <span>Giglet</span>
       <button class="age" onclick="event.stopPropagation();ageInfo()" aria-label="Age requirements 15+">15+</button>
     </div>
@@ -2418,7 +2468,7 @@ function chrome() {
     ft.className = "foot";
     ft.innerHTML = `<div class="wrap"><div class="cols">
       <div>
-        <h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=32" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4>
+        <h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=36" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4>
         <p class="note">${esc(tx.footer.desc)}</p>
         <button type="button" class="foot-qr-card" onclick="openShareQrModal()">
           <span class="foot-qr-mini">${miniQrSvg}</span>
@@ -2490,7 +2540,7 @@ function menu() {
     </div>
     <div class="row" style="border:0">
       <span>🌓 Theme</span>
-      <span><button class="btn sm ${ls("theme", "light") === "dark" ? "alt" : "sun"}" onclick="setTheme('light')">Light</button> <button class="btn sm ${ls("theme", "light") === "dark" ? "sun" : "alt"}" onclick="setTheme('dark')">Dark</button></span>
+      <span><button class="btn sm ${ls("theme", "light") === "dark" ? "alt" : "sun"}" onclick="setTheme('light')">Light</button> <button class="btn sm ${ls("theme", "light") === "dark" ? "sun" : "alt"}" onclick="setTheme('dark')">Dark</button> <button class="btn sm alt" onclick="openThemeCustomizer()">More…</button></span>
     </div>
     ${u ? `<div class="row" style="border:0"><span>✉️ Email alerts</span><button class="btn sm alt" onclick="togEmail()">${u.email_notifs === false ? "Off · turn on" : "On · turn off"}</button></div>` : ""}
     ${u ? `<button class="btn alt" style="width:100%;margin-top:8px" onclick="logoutAllDevices()">🔒 Sign Out All Devices</button><button class="btn bad" style="width:100%;margin-top:8px" onclick="logout()">${ic("out")} ${esc(tx.nav.out)}</button>` : ""}
@@ -2533,7 +2583,7 @@ function renderShareQrModal() {
     <div class="qr-share-stage" id="qr-poster-area">
       <div class="qr-frame">${svgHtml}</div>
       <div class="qr-crest">
-        <img src="/assets/gigi-logo.png?v=32" alt="" width="22" height="22" style="border-radius:6px">
+        <img src="/assets/gigi-logo.png?v=36" alt="" width="22" height="22" style="border-radius:6px">
         <span>Giglet · South Cotabato 15+</span>
       </div>
       <div class="qr-url-pill">${esc(url)}</div>
@@ -2599,12 +2649,33 @@ function setLang(lang) {
 }
 
 function setTheme(m) {
-  ss("theme", m);
-  applyTheme();
+  const mode = m === "dark" ? "dark" : "light";
+  ss("theme", mode);
+  const cur = getSiteTheme();
+  if (mode === "dark") {
+    if (!cur || !isThemeDark(cur)) {
+      const midnight = SITE_THEME_PRESETS.find((x) => x.id === "midnight");
+      if (S.user && cur && !isThemeDark(cur) && midnight) {
+        saveSiteTheme({ presetId: midnight.id, custom: false, bg: midnight.bg, card: midnight.card, pale: midnight.pale, forest: midnight.forest, sun: midnight.sun });
+      }
+      applySiteTheme(null);
+      document.documentElement.dataset.theme = "dark";
+    } else {
+      applyTheme();
+    }
+  } else {
+    if (cur && isThemeDark(cur)) {
+      if (S.user) saveSiteTheme(null);
+      else writeStore(ukey("site_theme"), null);
+    }
+    applyTheme();
+  }
   closeM();
+  render();
 }
 function applyTheme() {
-  document.documentElement.dataset.theme = ls("theme", "light") === "dark" ? "dark" : "light";
+  const mode = ls("theme", "light") === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = mode;
   applySiteTheme();
 }
 applyTheme();
@@ -2612,11 +2683,24 @@ applyTheme();
 async function logout() {
   closeM();
   try { await sb.auth.signOut(); } catch {}
+  clearTimeout(IDLE_TIMER);
   S.user = null;
   S.p = null;
   S.apps = [];
+  S.escrowTxns = [];
   S.msgs = [];
   S.notes = [];
+  S.profs = [];
+  S.reps = [];
+  S.cr = null;
+  S.crs_me = [];
+  S.crs = [];
+  S.fbs = [];
+  S.anns = [];
+  S.safetyAlerts = [];
+  S.adminDbSyncNeeded = false;
+  THEME_PREVIEW = null;
+  applySiteTheme(undefined);
   toast("Logged out. See you soon!");
   go("home");
   render();
@@ -3649,7 +3733,7 @@ const views = {
     const { xp, rank: lvl, nextXp, nextRank, xpPct, rewards: pondRw } = rankInfo;
     const heroHat = pondRw.equippedHat || "cap";
 
-    const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["verify", "✅ Verification"], ["a", "Applications"], ["e", "Earnings"], ["c", "Calendar"], ["p", "Passport"], ["safety", "🛡️ Minor Safety"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button><button class="btn sm alt" onclick="go('play')">🐸 Play</button></div>`;
+    const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["verify", "✅ Verification"], ["a", "Applications"], ["e", "Earnings"], ["tx", "💳 Transactions"], ["c", "Calendar"], ["p", "Passport"], ["safety", "🛡️ Minor Safety"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button><button class="btn sm alt" onclick="go('play')">🐸 Play</button></div>`;
     let b = "";
 
     if (t === "verify") {
@@ -4008,6 +4092,7 @@ const views = {
         <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
           <button class="btn sm alt" onclick="expEarnings()">⬇ Download CSV</button>
           <button class="btn sm alt" onclick="printEarningsReceipt()">🧾 Print / Save PDF Receipt</button>
+          <button class="btn sm alt" onclick="TB.s='tx';render()">💳 Escrow &amp; GCash Ledger →</button>
         </p>
       </div>
       ${(() => {
@@ -4031,6 +4116,83 @@ const views = {
           </div>
         </div>`;
       })()}`;
+    }
+
+    if (t === "tx") {
+      const txData = buildStudentTransactionHistory(ms, S.escrowTxns, getCashOuts(), gg, S.emp);
+      const txSum = txData.summary;
+      const filteredTx = txData.rows.filter((r) => {
+        if (TX_FILTER === "escrow") return r.escrowStatus !== "none" || /escrow/i.test(r.kind);
+        if (TX_FILTER === "gcash") return r.isGcash;
+        if (TX_FILTER === "completed") return r.payStatus === "confirmed";
+        return true;
+      });
+      b = `<div class="g4">
+        <div class="card stat ${txSum.escrowHeldPhp > 0 ? "warn" : ""}">Held in Digital Escrow<b>₱${txSum.escrowHeldPhp.toLocaleString()}</b><span class="note">${txSum.escrowHeldCount} active shift(s) locked</span></div>
+        <div class="card stat">Escrow Released<b>₱${txSum.escrowReleasedPhp.toLocaleString()}</b><span class="note">Released on completion</span></div>
+        <div class="card stat">Completed GCash Payouts<b>₱${txSum.completedGcashPhp.toLocaleString()}</b><span class="note">${txSum.completedGcashCount} confirmed GCash transfer(s)</span></div>
+        <div class="card stat">Awaiting Confirmation<b>₱${txSum.pendingConfirmPhp.toLocaleString()}</b><span class="note">${txSum.refundedPhp > 0 ? `₱${txSum.refundedPhp} refunded` : "Tap Confirm below"}</span></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div>
+            <h3 style="margin:0">💳 Transaction History · Escrow &amp; GCash Payouts</h3>
+            <p class="note" style="margin:3px 0 0">Live ledger tracking Digital Escrow holds, escrow releases, and confirmed GCash / wallet payouts.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm alt" onclick="expEarnings()">⬇ Export CSV</button>
+            <button type="button" class="btn sm alt" onclick="TB.s='e';render()">💸 Cash Out Center</button>
+          </div>
+        </div>
+        <div class="tx-filter-bar" role="group" aria-label="Filter transactions">
+          ${[
+            ["all", `All (${txData.rows.length})`],
+            ["escrow", `🔒 Escrow (${txData.rows.filter((x) => x.escrowStatus !== "none" || /escrow/i.test(x.kind)).length})`],
+            ["gcash", `💙 GCash (${txData.rows.filter((x) => x.isGcash).length})`],
+            ["completed", `✔ Completed Payouts (${txData.rows.filter((x) => x.payStatus === "confirmed").length})`],
+          ]
+            .map(([k, lbl]) => `<button type="button" class="btn sm ${TX_FILTER === k ? "sun" : "alt"}" onclick="setTxFilter('${k}')">${lbl}</button>`)
+            .join("")}
+        </div>
+        ${
+          filteredTx.length
+            ? `<div class="tw"><table class="tx-table">
+                <thead>
+                  <tr>
+                    <th>Gig &amp; Employer</th>
+                    <th>Activity / Date</th>
+                    <th>Channel &amp; Ref</th>
+                    <th>Escrow Status</th>
+                    <th>Payout Status</th>
+                    <th>Amount</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filteredTx
+                    .map((tx) => {
+                      const aObj = tx.appId ? ms.find((a) => Number(a.id) === Number(tx.appId)) : null;
+                      const whenTxt = tx.createdAt ? new Date(tx.createdAt).toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" }) : tx.workDate ? fmt(tx.workDate) : "—";
+                      return `<tr>
+                        <td><b>${esc(tx.gigTitle)}</b><br><span class="note">${esc(tx.employerName)}</span></td>
+                        <td><b>${esc(tx.kindLabel)}</b><br><span class="note">${esc(whenTxt)}</span></td>
+                        <td><b>${esc(tx.channel)}</b>${tx.reference ? `<br><span class="tx-ref">${esc(tx.reference)}</span>` : ""}</td>
+                        <td><span class="tx-escrow-pill ${esc(tx.escrowStatus)}">${tx.escrowStatus === "held" ? "🔒 Held" : tx.escrowStatus === "released" ? "🔓 Released" : tx.escrowStatus === "refunded" ? "↩ Refunded" : "— Direct"}</span></td>
+                        <td><span class="chip ${tx.payStatus === "confirmed" ? "v" : tx.payStatus === "paid" ? "sun" : ""}" style="margin:0">${esc(tx.payLabel)}</span></td>
+                        <td class="tx-amt">₱${tx.amountPhp.toLocaleString()}</td>
+                        <td>
+                          ${aObj && pst(aObj) === "paid" ? `<button type="button" class="btn sm sun" onclick="confPay(${aObj.id})">✔ Confirm</button> ` : ""}
+                          ${aObj?.pay_proof_path ? `<button type="button" class="btn sm alt" onclick="viewC('${escJsAttr(aObj.pay_proof_path)}')">🧾 Proof</button> ` : ""}
+                          ${tx.gigId ? `<button type="button" class="btn sm alt" onclick="chat('${tx.gigId}|${S.user.id}')">💬</button>` : ""}
+                        </td>
+                      </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table></div>`
+            : `<div class="analytics-empty" style="margin-top:8px"><p class="note" style="margin:0">No transactions match this filter yet. Once an employer locks Digital Escrow or completes a GCash payout, every record appears here.</p></div>`
+        }
+      </div>`;
     }
 
     if (t === "c") b = calStudent();
@@ -4835,7 +4997,7 @@ const views = {
       `<div class="warnbox" style="margin-top:14px">
         <b>⚖️ Legal &amp; Scope Disclosure:</b> Giglet's safeguards (Admin ID checks, 3-doc parent consent, Class Hours Guard, curfew limits, AI chat screening, and Codes of Conduct) <b>supplement — and never replace — Philippine laws</b> (${lawLink("9231", "RA 9231")}, ${lawLink("10173", "RA 10173")}, ${lawLink("11930", "RA 11930")}, DOLE DO 149-16, and Region XII Wage Orders) or parent, school, and employer supervision.
       </div>
-      <div class="card" style="margin-top:14px;border-left:4px solid #DC2626">
+      <div class="card notice-accent-danger" style="margin-top:14px">
         <h2 style="margin-top:0">🚨 Strict Rule for Minors (Ages 15–17): No Isolated 1-on-1 Private Meetups</h2>
         <p>Minors aged 15–17 may <b>never</b> meet an employer alone in a locked room, hotel, private bedroom, or isolated location. Home tutoring is permitted only when a <b>parent or guardian is physically present</b>, and exact residential street addresses remain hidden behind a masked town zone until an application is accepted.</p>
         <ul>
@@ -5116,7 +5278,7 @@ function openSchoolCompliancePacket() {
     <div class="packet-sheet">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid #1E4427;padding-bottom:12px;margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="/assets/gigi-logo.png?v=32" alt="Giglet" width="44" height="44" style="border-radius:12px">
+          <img src="/assets/gigi-logo.png?v=36" alt="Giglet" width="44" height="44" style="border-radius:12px">
           <div>
             <h2 style="margin:0">Giglet Student Employment &amp; School Coordination Certificate</h2>
             <p class="note" style="margin:2px 0 0">South Cotabato Micro-Employment Platform · DOLE DO 149-16 · RA 9231 · RA 11930 · RA 10173</p>
@@ -5179,7 +5341,7 @@ function auth(su) {
   return `<section class="auth-shell">
     <div class="card auth-card">
       <div class="auth-brand">
-        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=32" alt="Giglet 3D Gigi logo" width="44" height="44">
+        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=36" alt="Giglet frog logo" width="44" height="44">
         <span>Giglet</span>
       </div>
       <div class="auth-seg" role="tablist" aria-label="Authentication mode">
@@ -5327,6 +5489,33 @@ function gdTog(v) {
   if ($("#gd")) $("#gd").style.display = a != null && a >= 15 && a < 18 ? "block" : "none";
 }
 
+async function postAuthEmailRecovery(payload) {
+  try {
+    const res = await fetch(apiUrl("/api/auth-email"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const j = await res.json().catch(() => ({}));
+    return { status: res.status, ok: res.ok && !!j.ok, ...j };
+  } catch (err) {
+    return { status: 0, ok: false, fallbackRequired: true, error: err?.message || "Network error" };
+  }
+}
+
+async function fireTransactionalEmail(payload) {
+  try {
+    const { data } = await sb.auth.getSession();
+    const token = data?.session?.access_token;
+    if (!token) return;
+    await fetch(apiUrl("/api/notify"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(payload),
+    });
+  } catch {}
+}
+
 async function doAuth(e, su) {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
@@ -5381,24 +5570,55 @@ async function doAuth(e, su) {
         if (!isPH(f.bph)) throw Error("Business mobile number must be 11 digits starting with 09.");
         if (!f.mu2) throw Error("Please choose your city or municipality.");
       }
+
+      const userMetadata = {
+        role: f.role,
+        full_name: f.name,
+        business_name: emp ? f.biz : null,
+        birthdate: emp ? null : f.bd,
+        municipality: emp ? f.mu2 : f.mu,
+        school: f.sc,
+        phone: emp ? f.bph : f.ph,
+        emergency_contact: f.ecn,
+        emergency_phone: f.ecp,
+        guardian_name: f.pg,
+        guardian_phone: f.pn,
+      };
+
+      const srvSignup = await postAuthEmailRecovery({
+        action: "signup_confirm",
+        email: f.em,
+        password: f.pw,
+        redirectTo: location.origin,
+        userMetadata,
+        branding: getEmailBranding(),
+      });
+
+      if (srvSignup.ok) {
+        PREFILL_EMAIL = "";
+        resetCaptcha(false);
+        setResendCooldown(f.em, 65000);
+        verifyModal(f.em, false, { provider: srvSignup.provider });
+        return;
+      }
+
+      if (!srvSignup.fallbackRequired) {
+        if (srvSignup.status === 409) {
+          throw Error(srvSignup.error || "An account with this verified email already exists. Please log in or reset your password.");
+        }
+        if (srvSignup.status === 429) {
+          setResendCooldown(f.em, 300000);
+          throw Error(srvSignup.error || "Too many signup attempts. Please wait a few minutes.");
+        }
+        throw Error(dedupeErrorMessage(srvSignup.error || "Could not send verification email."));
+      }
+
       const r = await sb.auth.signUp({
         email: f.em,
         password: f.pw,
         options: {
           emailRedirectTo: location.origin,
-          data: {
-            role: f.role,
-            full_name: f.name,
-            business_name: emp ? f.biz : null,
-            birthdate: emp ? null : f.bd,
-            municipality: emp ? f.mu2 : f.mu,
-            school: f.sc,
-            phone: emp ? f.bph : f.ph,
-            emergency_contact: f.ecn,
-            emergency_phone: f.ecp,
-            guardian_name: f.pg,
-            guardian_phone: f.pn,
-          },
+          data: userMetadata,
         },
       });
       if (r.error) {
@@ -5409,12 +5629,12 @@ async function doAuth(e, su) {
           setResendCooldown(f.em, 300000);
           if (errBox) {
             errBox.innerHTML = `<div class="auth-err-hint">
-              <b>Supabase email limit reached (429).</b>
-              <p class="note" style="margin:4px 0 8px">Supabase's built-in mailer only sends ~2 emails/hour until Custom SMTP is enabled. Sign up instantly with <b>Google</b> below (no email code needed), or enable Custom SMTP in Supabase.</p>
+              <b>Email delivery rate limit reached (429).</b>
+              <p class="note" style="margin:4px 0 8px">Sign up instantly with <b>Google</b> below (no email code needed) or configure Brevo / Resend + Supabase Service Role on the server.</p>
               <button type="button" class="btn sm sun" onclick="oauthSignIn('google',true)">Continue with Google (Instant) →</button>
             </div>`;
           }
-          throw Error("Email limit reached (429). Sign up with Google right below or enable Custom SMTP in Supabase.");
+          throw Error("Email limit reached (429). Sign up with Google right below or retry shortly.");
         }
         throw Error(dedupeErrorMessage(r.error.message));
       }
@@ -5442,7 +5662,7 @@ async function doAuth(e, su) {
             </div>`;
           }
           verifyModal(f.em, true, { rateLimited: !cd.allowed });
-          toast("Email not confirmed yet — check your inbox, use Google Sign-In, or resend after cooldown.");
+          toast("Email not confirmed yet — check your inbox, use Google Sign-In, or resend.");
           return;
         }
         if (/invalid login credentials/i.test(r.error.message)) {
@@ -5505,6 +5725,7 @@ function verifyModal(em, again, opts = {}) {
   const sbRef = SB_URL.replace(/^https?:\/\//i, "").split(".")[0] || "hqyasaqcvmziooegipap";
   const rateLimited = !!(opts.rateLimited || !cd.allowed);
   const isGmail = /@gmail\.com$/i.test(String(em || "").trim());
+  const viaNote = opts.provider ? ` (dispatched via ${String(opts.provider).toUpperCase()})` : "";
   modal(`<div class="formal-verify-head">
       <img src="${esc(b.logoUrl)}" alt="${esc(b.senderName)}" width="44" height="44" style="border-radius:12px;border:2px solid var(--sun)">
       <div>
@@ -5512,7 +5733,7 @@ function verifyModal(em, again, opts = {}) {
         <h2 style="margin:0">${again ? "Verify Your Official Email" : "Confirmation Email Sent"}</h2>
       </div>
     </div>
-    <p>${again ? "Your email address isn't confirmed yet. " : ""}We sent an official verification email to <b>${esc(em)}</b>.</p>
+    <p>${again ? "Your email address isn't confirmed yet. " : ""}We sent an official verification email to <b>${esc(em)}</b>${esc(viaNote)}.</p>
     <div class="card" style="box-shadow:none;background:var(--pale);margin:10px 0">
       <b>What to look for in your inbox:</b>
       <div class="note" style="margin-top:4px">Sender: <b>${esc(b.senderName)}</b> · Subject: <i>${esc(b.templates.confirmSignup.subject)}</i></div>
@@ -5520,11 +5741,11 @@ function verifyModal(em, again, opts = {}) {
     </div>
     ${rateLimited ? `<div class="warnbox" style="margin:10px 0">
       <b>⏳ Email Resend Cooldown Active (${cd.remainingSec || 60}s left)</b>
-      <p class="note" style="margin:4px 0 0">Supabase's default mailer blocks repeated sends (<code>429: email rate limit exceeded</code>, ~2 emails/hour without Custom SMTP).${isGmail ? " Since you're using Gmail, tap <b>Continue with Google</b> below to verify and log in instantly!" : " Wait for the timer or use Google Sign-In below."}</p>
+      <p class="note" style="margin:4px 0 0">${isGmail ? "Need instant verification right now? Tap <b>Continue with Google</b> below to verify your Gmail and sign in immediately!" : "Please wait for the cooldown timer to finish before requesting another email."}</p>
       ${role() === "admin" ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
         <a class="btn sm alt" href="https://supabase.com/dashboard/project/${sbRef}/auth/users" target="_blank" rel="noopener">↗ Confirm User Manually</a>
-        <a class="btn sm alt" href="https://supabase.com/dashboard/project/${sbRef}/auth/smtp" target="_blank" rel="noopener">↗ Enable Custom SMTP</a>
-        <a class="btn sm alt" href="https://supabase.com/dashboard/project/${sbRef}/auth/rate-limits" target="_blank" rel="noopener">↗ Raise Rate Limits</a>
+        <a class="btn sm alt" href="https://supabase.com/dashboard/project/${sbRef}/auth/smtp" target="_blank" rel="noopener">↗ SMTP Settings</a>
+        <a class="btn sm alt" href="https://supabase.com/dashboard/project/${sbRef}/auth/rate-limits" target="_blank" rel="noopener">↗ Rate Limits</a>
       </div>` : ""}
     </div>` : ""}
     <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
@@ -5542,17 +5763,38 @@ async function resend(em) {
   if (RESEND_IN_FLIGHT) return;
   const cd = getResendCooldownState(email);
   if (!cd.allowed) {
-    toast(`Please wait ${cd.remainingSec}s before resending so Supabase doesn't block with 429.`);
+    toast(`Please wait ${cd.remainingSec}s before resending.`);
     return;
   }
   RESEND_IN_FLIGHT = true;
   try {
+    const srvResend = await postAuthEmailRecovery({
+      action: "resend_confirm",
+      email,
+      redirectTo: location.origin,
+      branding: getEmailBranding(),
+    });
+    if (srvResend.ok) {
+      setResendCooldown(email, 65000);
+      if ($("#mod")) verifyModal(email, true, { provider: srvResend.provider });
+      toast(srvResend.message || "Verification email sent! Check Spam/Promotions if it takes 30–60s.");
+      return;
+    }
+    if (!srvResend.fallbackRequired) {
+      if (srvResend.status === 429) {
+        setResendCooldown(email, 300000);
+        verifyModal(email, true, { rateLimited: true });
+      }
+      toast(dedupeErrorMessage(srvResend.error || "Could not resend verification email."));
+      return;
+    }
+
     const r = await sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: location.origin } });
     if (r.error) {
       if (isEmailRateLimitError(r.error)) {
         setResendCooldown(email, 300000);
         verifyModal(email, true, { rateLimited: true });
-        toast("429: Supabase email rate limit reached. Wait 5 min, use Google Sign-In, or enable Custom SMTP.");
+        toast("429: Supabase email rate limit reached. Wait 5 min, use Google Sign-In, or configure server mailer.");
         return;
       }
       setResendCooldown(email, 30000);
@@ -5578,16 +5820,33 @@ async function sendReset(e) {
   if (b) b.disabled = true;
   try {
     const em = String(new FormData(e.target).get("em") || "").trim().toLowerCase();
+    const srvReset = await postAuthEmailRecovery({
+      action: "reset_password",
+      email: em,
+      redirectTo: location.origin,
+      branding: getEmailBranding(),
+    });
+    if (srvReset.ok) {
+      closeM();
+      toast(srvReset.message || "If that email has an account, a reset link is on its way.");
+      go("login");
+      return;
+    }
+    if (!srvReset.fallbackRequired) {
+      toast(dedupeErrorMessage(srvReset.error || "Could not send password reset email."));
+      return;
+    }
+
     const r = await sb.auth.resetPasswordForEmail(em, { redirectTo: location.origin });
     closeM();
     if (r.error) {
       toast(
         isEmailRateLimitError(r.error)
-          ? "429: Supabase email limit reached. Wait a few minutes or enable Custom SMTP in Supabase."
+          ? "429: Email limit reached. Wait a few minutes or configure Brevo / Resend on server."
           : dedupeErrorMessage(r.error.message)
       );
     } else {
-      toast("If that Gmail has an account, a reset link is on its way.");
+      toast("If that email has an account, a reset link is on its way.");
       go("login");
     }
   } finally {
@@ -6201,7 +6460,7 @@ async function apply(id, btn) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "apply", gigId: id, startTime: sel.startTime, endTime: sel.endTime }),
       });
-      if (vr.status === 409) {
+      if (vr.status === 409 || vr.status === 400) {
         const vj = await vr.json().catch(() => ({}));
         return toast(vj.error || "Selected hours conflict or are no longer available.");
       }
@@ -6747,7 +7006,7 @@ async function postGig(e) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "validate_post", gig: gigPostDraft }),
       });
-      if (vr.status === 400) {
+      if (vr.status === 400 || vr.status === 409) {
         const vj = await vr.json().catch(() => ({}));
         return toast(vj.error || "Invalid staffing settings.");
       }
@@ -6946,6 +7205,27 @@ function renderEmpShiftCategoryToggle(gigsList = []) {
     .join("")}</div>`;
 }
 
+function setTxFilter(f) {
+  TX_FILTER = ["all", "escrow", "gcash", "completed"].includes(f) ? f : "all";
+  render();
+}
+
+function setEmpAnalyticsRange(gran) {
+  EMP_ANALYTICS_RANGE = ["day", "week", "month"].includes(gran) ? gran : "week";
+  render();
+}
+
+function renderEmployerAnalytics() {
+  const host = $("#emp-analytics-chart");
+  if (!host || !S.user) return;
+  const data = buildEmployerAnalyticsSeries(S.apps, S.gigs, {
+    employerId: S.user.id,
+    granularity: EMP_ANALYTICS_RANGE,
+    feePerGig: FEE,
+  });
+  mountEmployerAnalyticsChart(host, data);
+}
+
 function empOv() {
   const mg = S.gigs.filter((g) => g.eid === S.user.id);
   const act2 = mg.filter((g) => g.st !== "closed" && g.d >= tdy());
@@ -6974,7 +7254,7 @@ function empOv() {
       : inv.isPostingLocked
         ? `<div class="payout-banner" style="margin:14px 0"><div><b>⛔ ₱${inv.dueFeesPhp} Unpaid / Overdue Platform Fees</b><div class="note">New gig postings are paused (${inv.unpaidCount} unpaid / ${inv.overdueCount} overdue worker-gig fees). Settle under Fees to resume posting.</div></div><button class="btn sm sun" onclick="TB.e='f';render()">Settle Fees →</button></div>`
         : !S.p?.verified
-          ? `<div class="card" style="margin:14px 0;border-left:4px solid var(--sun)"><b>🔒 Business Verification Required Before Publishing</b><p class="note" style="margin:4px 0 0">${S.p?.verification_path ? "Your business document is submitted and pending manual Admin review. Publishing unlocks as soon as approved." : "Upload your Business Permit, DTI Certificate, Barangay Clearance, or Gov ID above to unlock gig publishing."}</p></div>`
+          ? `<div class="card notice-accent-sun" style="margin:14px 0"><b>🔒 Business Verification Required Before Publishing</b><p class="note" style="margin:4px 0 0">${S.p?.verification_path ? "Your business document is submitted and pending manual Admin review. Publishing unlocks as soon as approved." : "Upload your Business Permit, DTI Certificate, Barangay Clearance, or Gov ID above to unlock gig publishing."}</p></div>`
           : ""
   }<div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:14px">
     ${gigi("happy", "hat", 84)}
@@ -6999,6 +7279,18 @@ function empOv() {
     <div class="card stat ${ep.unpaid > 0 ? "warn" : ""}">To pay / Total pay<b>₱${ep.unpaid} / ₱${ep.totalCompleted}</b></div>
     <div class="card stat">Confirmed paid<b>₱${ep.confirmed}</b></div>
     <div class="card stat">Rating<b style="font-size:1.5rem">${rt ? "⭐ " + rt : "New"}</b></div>
+  </div>
+  <div class="card analytics-card">
+    <div class="analytics-head">
+      <div>
+        <h3>📊 Completed Gigs &amp; Wage Expenditure</h3>
+        <p class="note" style="margin:2px 0 0">Completed shifts vs. total wage outlay over time (${esc(EMP_ANALYTICS_RANGE === "day" ? "Daily" : EMP_ANALYTICS_RANGE === "month" ? "Monthly" : "Weekly")} view)</p>
+      </div>
+      <div class="analytics-range" role="group" aria-label="Analytics time range">
+        ${[["day", "Day"], ["week", "Week"], ["month", "Month"]].map(([k, lbl]) => `<button type="button" class="${EMP_ANALYTICS_RANGE === k ? "on" : ""}" onclick="setEmpAnalyticsRange('${k}')">${lbl}</button>`).join("")}
+      </div>
+    </div>
+    <div id="emp-analytics-chart"><p class="note">Loading chart…</p></div>
   </div>
   <div class="grid">
     <div class="card"><h3>Applicants per gig (${S.apps.length} total)</h3>${hbars(mg.map((g) => [g.t, S.apps.filter((a) => a.gig_id === g.id).length]).filter((x) => x[1]).slice(0, 6))}${S.apps.length ? "" : '<p class="note">No applicants yet.</p>'}</div>
@@ -7408,6 +7700,7 @@ async function setApp(id, s) {
         }
         await recalculateGigFillStatus(g.id);
         await load();
+        fireTransactionalEmail({ kind: "app_status", applicationId: id });
         toast(`Confirmed for ${formatClockLabel(fit.window.startTime)} – ${formatClockLabel(fit.window.endTime)}! Shift coverage updated.`);
         render();
         return true;
@@ -7417,7 +7710,10 @@ async function setApp(id, s) {
     }
   }
   const ok = await act(sb.from("applications").update({ status: s }).eq("id", id), "Status: " + s);
-  if (ok && g) await recalculateGigFillStatus(g.id);
+  if (ok) {
+    if (g) await recalculateGigFillStatus(g.id);
+    fireTransactionalEmail({ kind: "app_status", applicationId: id });
+  }
   return ok;
 }
 const withdrawApp = (id) => openReasonActionModal("withdraw", id);
@@ -8032,7 +8328,7 @@ function setGigiHeadMood(mood = "happy", pop = false) {
   const el = $("#gigi-head-ava");
   if (!el) return;
   el.innerHTML = mood === "happy"
-    ? '<img src="/assets/gigi-logo.png?v=32" alt="Gigi" class="logo-img" width="28" height="28">'
+    ? '<img src="/assets/gigi-logo.png?v=36" alt="Gigi" class="logo-img" width="28" height="28">'
     : gigi(mood, "", 26);
   if (pop) {
     el.classList.remove("pop");
@@ -9197,6 +9493,10 @@ async function fin(id) {
   });
   const missingRpc = r.error && /Could not find the function|complete_application_with_escrow|42883|PGRST202/i.test(r.error.message || "");
   if (missingRpc) {
+    if (a?.escrow_status === "held") {
+      toast("Database escrow release RPC is missing — run the latest SQL migration before releasing held escrow.");
+      return;
+    }
     r = await sb.from("applications").update(o).eq("id", id);
     if (r.error && /actual_hours|column/i.test(r.error.message || "")) {
       const legacy = { ...o };
@@ -9206,6 +9506,11 @@ async function fin(id) {
   }
   if (r.error) return toast(r.error.message);
   await load();
+  if (r.data?.escrow_released) {
+    fireTransactionalEmail({ kind: "escrow_notice", applicationId: id });
+  } else {
+    fireTransactionalEmail({ kind: "app_status", applicationId: id });
+  }
   confetti();
   toast(r.data?.escrow_released ? "Passport stamped & Digital Escrow released! 🐸🔒" : "Passport stamped! Another milestone unlocked! 🐸");
   render();
@@ -9350,6 +9655,7 @@ async function submitManualEscrowHold(e, appId) {
     if (r.error) return toast(r.error.message);
     closeM();
     await load();
+    fireTransactionalEmail({ kind: "escrow_notice", applicationId: appId });
     confetti(45);
     toast(`🔒 Digital Escrow locked for ₱${r.data?.total_php || wageAmt + FEE} via ${channel}!`);
     render();
@@ -10017,6 +10323,7 @@ async function savePay(id) {
   closeM();
   const ok = await act(sb.from("applications").update({ pay_status: "paid", pay_method: m, pay_ref: ref || null, paid_at: new Date().toISOString(), pay_proof_path: path }).eq("id", id), "Payment recorded! Gigler notified to confirm.");
   if (ok && a && S.user) {
+    fireTransactionalEmail({ kind: "payout_notice", applicationId: id, method: m, ref });
     await sb.from("messages").insert({
       gig_id: a.gig_id,
       student_id: a.student_id,
@@ -10032,6 +10339,7 @@ async function confPay(id) {
   const wPay = a && g ? appPay(a, g) : 0;
   const ok = await act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payout confirmed! Counter updated 💚");
   if (ok && a && S.user) {
+    fireTransactionalEmail({ kind: "payout_notice", applicationId: id });
     await sb.from("messages").insert({
       gig_id: a.gig_id,
       student_id: S.user.id,
@@ -11840,10 +12148,16 @@ function toggleResumeContact(show) {
 
 function openThemeCustomizer() {
   const canSave = !!S.user;
-  const saved = getSiteTheme() || { ...SITE_THEME_PRESETS[0], presetId: "meadow", custom: false };
+  const isDarkNow = ls("theme", "light") === "dark";
+  const saved = getSiteTheme() || {
+    ...(SITE_THEME_PRESETS.find((x) => x.id === (isDarkNow ? "midnight" : "meadow")) || SITE_THEME_PRESETS[0]),
+    presetId: isDarkNow ? "midnight" : "meadow",
+    custom: false,
+  };
   THEME_PREVIEW = { ...saved };
 
   const cur = THEME_PREVIEW;
+  const { defaultThemes, customThemes } = getGroupedThemePresets();
   const colorFields = [
     ["bg", "Website Background", "Outer pond page backdrop"],
     ["card", "Card Surface", "Modals, listings & panels"],
@@ -11851,24 +12165,38 @@ function openThemeCustomizer() {
     ["forest", "Primary Brand Accent", "Buttons, nav & headers"],
     ["sun", "Highlight Accent", "Primary CTA & badges"],
   ];
+  const renderSwatch = (p) => `<button type="button" class="theme-swatch-card ${cur.presetId === p.id && !cur.custom ? "active" : ""}" data-preset="${p.id}" onclick="previewThemePreset('${p.id}')">
+    <div class="theme-swatch-dots">
+      <i style="background:${p.bg}"></i>
+      <i style="background:${p.card}"></i>
+      <i style="background:${p.pale}"></i>
+      <i style="background:${p.forest}"></i>
+      <i style="background:${p.sun}"></i>
+    </div>
+    <b>${esc(p.name)}</b>
+    <small>${esc(p.tag)}</small>
+  </button>`;
 
   modal(`<h2>🎨 Website Theme Studio <span class="chip v">100% Free</span></h2>
-    <p class="note">${canSave ? "Pick any curated palette or fine-tune custom hex colors — 100% free for every Giglet student and employer! Text readability and borders auto-adapt in real time." : "Preview custom Giglet colors live right now! Sign in or create a free account to save your custom theme."}</p>
-    <h3 style="margin:10px 0 6px">Curated Palettes</h3>
-    <div class="theme-studio-grid">
-      ${SITE_THEME_PRESETS.map((p) => `<button type="button" class="theme-swatch-card ${cur.presetId === p.id && !cur.custom ? "active" : ""}" data-preset="${p.id}" onclick="previewThemePreset('${p.id}')">
-        <div class="theme-swatch-dots">
-          <i style="background:${p.bg}"></i>
-          <i style="background:${p.card}"></i>
-          <i style="background:${p.pale}"></i>
-          <i style="background:${p.forest}"></i>
-          <i style="background:${p.sun}"></i>
-        </div>
-        <b>${esc(p.name)}</b>
-        <small>${esc(p.tag)}</small>
-      </button>`).join("")}
+    <p class="note">${canSave ? "Switch between Giglet Default Light &amp; Dark or explore customized palettes and custom hex colors." : "Preview themes live right now! Sign in to save your customized theme across devices."}</p>
+    <div class="theme-group-head">
+      <h3>1. Default Themes (Light &amp; Dark)</h3>
+      <span class="theme-group-sub">Standard Giglet modes</span>
     </div>
-    <h3 style="margin:14px 0 6px">Fine-Tune Any Color</h3>
+    <div class="theme-studio-grid">
+      ${defaultThemes.map(renderSwatch).join("")}
+    </div>
+    <div class="theme-group-head">
+      <h3>2. More · Customized Themes</h3>
+      <span class="theme-group-sub">Curated palettes</span>
+    </div>
+    <div class="theme-studio-grid">
+      ${customThemes.map(renderSwatch).join("")}
+    </div>
+    <div class="theme-group-head">
+      <h3>3. Fine-Tune Custom Colors</h3>
+      <span class="theme-group-sub">Auto-contrast protection</span>
+    </div>
     <div class="theme-colors-list">
       ${colorFields.map(([k, lbl, hint]) => `<label class="theme-color-row">
         <div><b>${lbl}</b><span class="note" style="display:block;font-size:.76rem">${hint}</span></div>
@@ -11882,7 +12210,7 @@ function openThemeCustomizer() {
       ${canSave
         ? `<button type="button" class="btn sun" onclick="saveSiteThemeNow()">💾 Save Website Theme</button>`
         : `<button type="button" class="btn sun" onclick="closeM();go('login')">🔐 Sign in to Save Free Theme</button>`}
-      <button type="button" class="btn alt" onclick="resetSiteThemeNow()">↺ Reset Default</button>
+      <button type="button" class="btn alt" onclick="resetSiteThemeNow()">↺ Reset Default Light</button>
       <button type="button" class="btn alt" onclick="closeM()">Close</button>
     </p>`);
 }
@@ -11903,7 +12231,13 @@ function syncThemeStudioInputs() {
 function previewThemePreset(presetId) {
   const preset = SITE_THEME_PRESETS.find((x) => x.id === presetId) || SITE_THEME_PRESETS[0];
   THEME_PREVIEW = { presetId: preset.id, custom: false, bg: preset.bg, card: preset.card, pale: preset.pale, forest: preset.forest, sun: preset.sun };
-  applySiteTheme(preset.id === "meadow" ? null : THEME_PREVIEW);
+  if (preset.id === "midnight") {
+    ss("theme", "dark");
+    applySiteTheme(null);
+    document.documentElement.dataset.theme = "dark";
+  } else {
+    applySiteTheme(preset.id === "meadow" ? null : THEME_PREVIEW);
+  }
   syncThemeStudioInputs();
 }
 
@@ -11919,24 +12253,38 @@ function saveSiteThemeNow() {
     toast("Log in first to save your custom website theme.");
     return;
   }
+  if (THEME_PREVIEW?.presetId === "midnight" && !THEME_PREVIEW.custom) {
+    ss("theme", "dark");
+    saveSiteTheme({ presetId: "midnight", custom: false, bg: THEME_PREVIEW.bg, card: THEME_PREVIEW.card, pale: THEME_PREVIEW.pale, forest: THEME_PREVIEW.forest, sun: THEME_PREVIEW.sun });
+    THEME_PREVIEW = null;
+    applySiteTheme(null);
+    document.documentElement.dataset.theme = "dark";
+    closeM();
+    toast("🌙 Saved Default Dark theme!");
+    render();
+    return;
+  }
   const toSave = THEME_PREVIEW && (THEME_PREVIEW.presetId !== "meadow" || THEME_PREVIEW.custom) ? THEME_PREVIEW : null;
+  if (!toSave) ss("theme", "light");
+  else ss("theme", isThemeDark(toSave) ? "dark" : "light");
   saveSiteTheme(toSave);
   THEME_PREVIEW = null;
-  applySiteTheme();
+  applyTheme();
   closeM();
   confetti(35);
-  toast("🎨 Custom website theme saved across your Giglet workspace!");
+  toast(toSave ? "🎨 Customized website theme saved!" : "☀️ Saved Default Light theme!");
   render();
 }
 
 function resetSiteThemeNow() {
   THEME_PREVIEW = { ...SITE_THEME_PRESETS[0], presetId: "meadow", custom: false };
+  ss("theme", "light");
   if (S.user) {
     saveSiteTheme(null);
   }
   applySiteTheme(null);
   syncThemeStudioInputs();
-  toast("Reset to Meadow Classic theme.");
+  toast("Reset to Default Light (Meadow Classic) theme.");
 }
 
 async function passPub(id) {
@@ -12514,6 +12862,9 @@ async function sendFB(e) {
   try {
     const r = await sb.from("feedback").insert({ name: f.name, email: f.email, topic: f.topic, message: f.message });
     if (r.error) return toast("Could not send. " + r.error.message);
+    if (S.user) {
+      fireTransactionalEmail({ kind: "support_ack", topic: f.topic });
+    }
     e.target.reset();
     toast("Message sent. Salamat! 🐸");
     confetti(30);
@@ -12571,14 +12922,30 @@ function docReport() {
 function ics(id) {
   const g = gg(id);
   if (!g) return;
+  const escIcs = (v) => String(v || "").replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/([,;])/g, "\\$1");
   const n = new Date(+g.d.slice(0, 4), +g.d.slice(5, 7) - 1, +g.d.slice(8, 10) + 1);
   const e = n.getFullYear() + pad2(n.getMonth() + 1) + pad2(n.getDate());
   const where = g.mode === "online" ? "Online (Remote)" : `${g.loc ? g.loc + ", " : ""}${g.m}, South Cotabato`;
-  const t = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Giglet//EN", "BEGIN:VEVENT", "UID:g" + id + "@giglet", "DTSTAMP:" + new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z", "DTSTART;VALUE=DATE:" + g.d.replace(/-/g, ""), "DTEND;VALUE=DATE:" + e, "SUMMARY:Giglet: " + g.t, "DESCRIPTION:" + g.h + " with " + en(g), "LOCATION:" + where, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  const t = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Giglet//EN",
+    "BEGIN:VEVENT",
+    "UID:g" + id + "@giglet",
+    "DTSTAMP:" + new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z",
+    "DTSTART;VALUE=DATE:" + g.d.replace(/-/g, ""),
+    "DTEND;VALUE=DATE:" + e,
+    "SUMMARY:" + escIcs("Giglet: " + g.t),
+    "DESCRIPTION:" + escIcs((g.h || "") + " with " + en(g)),
+    "LOCATION:" + escIcs(where),
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([t], { type: "text/calendar" }));
   a.download = "giglet-" + id + ".ics";
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
 /* ---------- Core Render & Boot (Fixes Refresh Logout + Inbox Blank Bug!) ---------- */
@@ -12712,6 +13079,11 @@ function afterRender(r) {
     THF = "";
     renderConvs();
     renderThread();
+  }
+  if (r === "employer" && TB.e === "o") {
+    renderEmployerAnalytics();
+  } else {
+    unmountEmployerAnalyticsChart($("#emp-analytics-chart"));
   }
   if (r === "employer" && TB.e === "p") {
     est();
@@ -13081,11 +13453,12 @@ async function sendTestBrandedEmail() {
     });
     const j = await res.json().catch(() => ({}));
     if (res.ok && j.ok) {
-      if (outEl) outEl.innerHTML = `<span class="chip v">✔ Sent via Brevo to ${esc(to)}!</span>`;
-      toast("📨 Test branded email sent to " + to + "!");
+      const provName = String(j.provider || "email").toUpperCase();
+      if (outEl) outEl.innerHTML = `<span class="chip v">✔ Sent via ${esc(provName)} to ${esc(to)}!</span>`;
+      toast(`📨 Test branded email sent via ${provName} to ${to}!`);
     } else if (j.skipped || res.status === 503) {
-      if (outEl) outEl.innerHTML = `<span class="chip sun">ℹ️ Preview verified! Add BREVO_API_KEY in server/Cloudflare env to deliver live emails.</span>`;
-      toast("BREVO_API_KEY is not set on this server yet — template preview & HTML export are ready.");
+      if (outEl) outEl.innerHTML = `<span class="chip sun">ℹ️ ${esc(j.error || "Configure MAIL_FROM + BREVO_API_KEY or RESEND_API_KEY in server env to deliver live emails.")}</span>`;
+      toast(j.error || "Configure MAIL_FROM + BREVO_API_KEY or RESEND_API_KEY in server env.");
     } else {
       if (outEl) outEl.innerHTML = `<span class="chip warn">⚠ ${esc(j.error || "Send failed")}</span>`;
       toast(j.error || "Failed to send test email.");
@@ -13398,50 +13771,163 @@ async function submitAiAnswerReport(e) {
   toast("🤖 Thank you! Your AI accuracy report helps keep Gigi safe.");
 }
 
-let PENDING_PHONE_OTP = null;
+let PHONE_OTP_CHALLENGE = null;
+let PHONE_OTP_TIMER = null;
+
+function stopPhoneOtpTimer() {
+  if (PHONE_OTP_TIMER) {
+    clearInterval(PHONE_OTP_TIMER);
+    PHONE_OTP_TIMER = null;
+  }
+}
+
+function updatePhoneCooldownUi() {
+  const btn = $("#vp-resend");
+  if (!btn || !PHONE_OTP_CHALLENGE) return;
+  const rem = Math.max(0, Math.ceil((PHONE_OTP_CHALLENGE.cooldownUntil - Date.now()) / 1000));
+  if (rem > 0) {
+    btn.disabled = true;
+    btn.textContent = `Resend SMS in ${rem}s`;
+  } else {
+    btn.disabled = false;
+    btn.textContent = "↻ Resend SMS Code";
+    stopPhoneOtpTimer();
+  }
+}
+
 function verifyPhoneModal() {
   if (!S.user) return toast("Log in first.");
-  PENDING_PHONE_OTP = null;
-  modal(`<h2>📱 Mobile Number Verification</h2>
-    <p class="note">Verifying your Philippine 11-digit mobile number helps prevent duplicate/fake accounts and enables urgent shift coordination.</p>
+  stopPhoneOtpTimer();
+  PHONE_OTP_CHALLENGE = null;
+  modal(`<h2>📱 Real SMS Mobile Verification</h2>
+    <p class="note">We send an actual 6-digit SMS code to your Philippine mobile number to confirm ownership and coordinate urgent shifts.</p>
+    <p class="note" id="vp-gw-status"></p>
     <form onsubmit="submitPhoneVerify(event)">
-      <label>11-digit Mobile Number (09XXXXXXXXX)</label>
+      <label>Philippine Mobile Number (09XXXXXXXXX or +639XXXXXXXXX)</label>
       <input name="phone" id="vp-phone" value="${esc(S.p?.phone || "")}" required ${PHA}>
       <div id="vp-otp-step" style="display:none;margin-top:10px">
-        <label>Enter 6-digit Verification Code</label>
-        <input name="otp" id="vp-otp" inputmode="numeric" maxlength="6" placeholder="6-digit code">
-        <p class="note" id="vp-otp-hint" style="margin:4px 0 0"></p>
+        <label>Enter 6-digit SMS Code</label>
+        <input name="otp" id="vp-otp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit SMS code">
+        <p class="note" id="vp-otp-hint" style="margin:6px 0 0"></p>
       </div>
       <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
-        <button type="submit" id="vp-btn" class="btn sun">📲 Send Verification Code</button>
-        <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
+        <button type="submit" id="vp-btn" class="btn sun">📲 Send Real SMS Code</button>
+        <button type="button" id="vp-resend" class="btn alt" style="display:none" onclick="resendPhoneOtp()">↻ Resend SMS Code</button>
+        <button type="button" class="btn alt" onclick="stopPhoneOtpTimer();closeM()">Cancel</button>
       </p>
     </form>`);
+  fetch(apiUrl("/api/sms-verify"))
+    .then((r) => (r.ok ? r.json() : null))
+    .then((st) => {
+      const el = $("#vp-gw-status");
+      if (!el || !st) return;
+      if (!st.configured) {
+        el.innerHTML = `<span class="chip warn">⚠ Server SMS gateway not configured yet (set SEMAPHORE_API_KEY / TWILIO_* / TEXTBEE_*, SMS_OTP_SECRET &amp; SUPABASE_SERVICE_ROLE_KEY).</span>`;
+      } else {
+        const active = Object.entries(st.providers || {}).filter(([, v]) => v).map(([k]) => k.toUpperCase()).join(", ");
+        el.innerHTML = `<span class="chip v">✔ SMS Gateway ready (${esc(active || "SMS")})</span>`;
+      }
+    })
+    .catch(() => {});
+}
+
+async function sendPhoneOtpChallenge(phone) {
+  const { data } = await sb.auth.getSession();
+  const token = data?.session?.access_token;
+  if (!token) return toast("Please log in again to verify your mobile number.");
+  const btn = $("#vp-btn");
+  const resendBtn = $("#vp-resend");
+  if (btn) btn.disabled = true;
+  if (resendBtn) resendBtn.disabled = true;
+  try {
+    const res = await fetch(apiUrl("/api/sms-verify"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action: "send", phone }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.ok || !j.challengeToken) {
+      toast(j.error || "Could not send SMS verification code.");
+      if ($("#vp-otp-hint")) $("#vp-otp-hint").textContent = j.error || "";
+      return;
+    }
+    PHONE_OTP_CHALLENGE = {
+      phone: j.phone || phone,
+      challengeToken: j.challengeToken,
+      expiresAt: Date.now() + (Number(j.expiresInSec) || 600) * 1000,
+      cooldownUntil: Date.now() + (Number(j.cooldownSec) || 60) * 1000,
+      provider: j.provider || "sms",
+    };
+    if ($("#vp-otp-step")) $("#vp-otp-step").style.display = "block";
+    if ($("#vp-phone")) $("#vp-phone").readOnly = true;
+    if ($("#vp-otp-hint")) {
+      $("#vp-otp-hint").innerHTML = `SMS sent to <b>${esc(j.maskedPhone || phone)}</b> via <b>${esc(String(j.provider || "SMS").toUpperCase())}</b>. Check your text messages (expires in 10 min).`;
+    }
+    if (btn) btn.textContent = "✔ Verify SMS Code";
+    if (resendBtn) resendBtn.style.display = "inline-flex";
+    stopPhoneOtpTimer();
+    PHONE_OTP_TIMER = setInterval(updatePhoneCooldownUi, 1000);
+    updatePhoneCooldownUi();
+    $("#vp-otp")?.focus();
+    toast("📲 SMS verification code sent! Check your phone.");
+  } catch (err) {
+    toast(err?.message || "Network error sending SMS.");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function resendPhoneOtp() {
+  const norm = normalizePhMobileE164($("#vp-phone")?.value || "");
+  if (!norm.ok) return toast(norm.error);
+  await sendPhoneOtpChallenge(norm.local);
 }
 
 async function submitPhoneVerify(e) {
   e.preventDefault();
-  const phone = String($("#vp-phone")?.value || "").trim();
-  if (!isPH(phone)) return toast("Enter a valid 11-digit number starting with 09.");
-  if (!PENDING_PHONE_OTP || PENDING_PHONE_OTP.phone !== phone) {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    PENDING_PHONE_OTP = { phone, code };
-    if ($("#vp-otp-step")) $("#vp-otp-step").style.display = "block";
-    if ($("#vp-otp-hint")) $("#vp-otp-hint").innerHTML = `Your verification code for <b>${esc(phone)}</b> is <code>${code}</code> (enter above to confirm ownership).`;
-    if ($("#vp-btn")) $("#vp-btn").textContent = "✔ Confirm Mobile Number";
+  const norm = normalizePhMobileE164($("#vp-phone")?.value || "");
+  if (!norm.ok) return toast(norm.error);
+  if (!PHONE_OTP_CHALLENGE || PHONE_OTP_CHALLENGE.phone !== norm.local) {
+    await sendPhoneOtpChallenge(norm.local);
     return;
   }
-  const entered = String($("#vp-otp")?.value || "").trim();
-  if (entered !== PENDING_PHONE_OTP.code) return toast("Verification code does not match. Check the 6-digit code shown above.");
-  const verifiedAt = new Date().toISOString();
-  const nextState = { ...(S.p?.app_state || {}), phone_verified_at: verifiedAt };
-  const r = await sb.from("profiles").update({ phone, app_state: nextState }).eq("id", S.user.id);
-  if (r.error) return toast(r.error.message);
-  if (S.p) { S.p.phone = phone; S.p.app_state = nextState; }
-  PENDING_PHONE_OTP = null;
-  closeM();
-  toast("📱 Mobile number verified and linked to your profile!");
-  render();
+  const entered = String($("#vp-otp")?.value || "").replace(/\D/g, "");
+  if (entered.length !== 6) return toast("Enter the 6-digit SMS code sent to your mobile number.");
+  const { data } = await sb.auth.getSession();
+  const token = data?.session?.access_token;
+  if (!token) return toast("Session expired. Please log in again.");
+  const btn = $("#vp-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(apiUrl("/api/sms-verify"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        action: "verify",
+        phone: norm.local,
+        code: entered,
+        challengeToken: PHONE_OTP_CHALLENGE.challengeToken,
+      }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.ok) {
+      toast(j.error || "Invalid or expired SMS code.");
+      return;
+    }
+    if (S.p) {
+      S.p.phone = j.phone || norm.local;
+      S.p.app_state = { ...(S.p.app_state || {}), phone_verified_at: j.verifiedAt || new Date().toISOString() };
+    }
+    stopPhoneOtpTimer();
+    PHONE_OTP_CHALLENGE = null;
+    closeM();
+    toast("📱 Mobile number verified via SMS!");
+    render();
+  } catch (err) {
+    toast(err?.message || "Network error verifying SMS code.");
+  } finally {
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
 }
 
 function openAppealModal() {
@@ -13535,10 +14021,20 @@ async function logoutAllDevices() {
   S.user = null;
   S.p = null;
   S.apps = [];
+  S.escrowTxns = [];
   S.msgs = [];
   S.notes = [];
+  S.profs = [];
+  S.reps = [];
+  S.cr = null;
+  S.crs_me = [];
+  S.crs = [];
+  S.fbs = [];
+  S.anns = [];
+  S.safetyAlerts = [];
   S.adminDbSyncNeeded = false;
-  applySiteTheme(null);
+  THEME_PREVIEW = null;
+  applySiteTheme(undefined);
   go("home");
   toast("🔒 Signed out across all devices.");
 }
@@ -13553,8 +14049,8 @@ function openReasonActionModal(kind, appId) {
   const a = S.apps.find((x) => x.id === appId);
   const g = a ? gg(a.gig_id) : null;
   const wNotice = kind === "withdraw" && g ? evaluateWithdrawalNotice(g, new Date(), false) : null;
-  const lateBox = wNotice && wNotice.isLate
-    ? `<div class="warnbox" style="margin:8px 0"><b>⚠️ Late Withdrawal (&lt;24h Notice)</b><br>${esc(wNotice.warningText)} The employer will be notified immediately so they can promote a standby Gigler from their Backup List.</div>`
+  const lateBox = wNotice && wNotice.isLateDrop
+    ? `<div class="warnbox" style="margin:8px 0"><b>⚠️ Late Withdrawal (&lt;24h Notice)</b><br>${esc(wNotice.warning)} The employer will be notified immediately so they can promote a standby Gigler from their Backup List.</div>`
     : "";
   modal(`<h2>${esc(title)}</h2>
     <p class="note">Transparent explanations prevent silent disputes and protect both sides.</p>
@@ -14401,8 +14897,9 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   refreshEmailVerificationStatus, handleVerifyAction, verifyModal, toggleAlertPref, saveAlertFilters, setDispatchFilter, saveNotificationSettingsPanel, requestBrowserPushPermission, testInstantAlert, dismissInstantBanner, openInstantBannerTarget, openAvailabilityPingModal, sendAvailabilityPing, openAnnounceGigModal, sendGigStudentAlert,
   openFeeInvoiceModal, openWageDisputeModal, submitWageDispute, openReviewDisputeModal, submitReviewDispute,
   reportPassportRecord, submitPassportReport, reportAiAnswer, submitAiAnswerReport,
-  verifyPhoneModal, submitPhoneVerify, openAppealModal, submitSuspensionAppeal,
+  verifyPhoneModal, submitPhoneVerify, resendPhoneOtp, openAppealModal, submitSuspensionAppeal,
   requestAccountDeletion, submitAccountDeletion, openCodesOfConduct,
+  setTxFilter, setEmpAnalyticsRange,
   openReasonActionModal, submitReasonAction, promoteWaitlisted, submitCheckOutPrompt, submitCheckInOverride,
   confirmCheckOutPrompt, reportEmployer, submitEmployerReport, requestBizReupload, respondEarlyCheckOut,
   pickGapSlot, refreshDetailCoverage, onPostSchedModeChange, onWorkerLimitInput, onSimStaffInput, togglePerkPreset, syncPerksPicker, markGigFilled, openIncreaseLimitModal, submitIncreaseLimit, openAcceptPartialModal, submitAcceptPartial, openAdjustScheduleModal, submitAdjustSchedule, openModifyScheduleModal, submitScheduleModification, respondScheduleMod, openCancelGigModal, submitCancelGig, openReplaceWorkerModal, submitReplaceWorker, previewFinPay,

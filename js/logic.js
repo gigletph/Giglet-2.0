@@ -1572,8 +1572,11 @@ export function computeEffectiveFeeDue(completedApps = [], _unused = {}, feePerG
 export const SITE_THEME_PRESETS = [
   {
     id: "meadow",
-    name: "Meadow Classic",
-    tag: "Default",
+    group: "default",
+    mode: "light",
+    name: "Default Light",
+    subtitle: "Meadow Classic",
+    tag: "Default · Light",
     bg: "#FAF8F2",
     card: "#FFFFFF",
     pale: "#E8F2E2",
@@ -1581,9 +1584,25 @@ export const SITE_THEME_PRESETS = [
     sun: "#F6C453",
   },
   {
+    id: "midnight",
+    group: "default",
+    mode: "dark",
+    name: "Default Dark",
+    subtitle: "Firefly Night",
+    tag: "Default · Dark",
+    bg: "#0F1722",
+    card: "#172231",
+    pale: "#203044",
+    forest: "#5FD38D",
+    sun: "#F6C453",
+  },
+  {
     id: "sakura",
+    group: "custom",
+    mode: "light",
     name: "Sakura Pond",
-    tag: "Free Theme",
+    subtitle: "Rose Blossom",
+    tag: "Customized",
     bg: "#FFF5F8",
     card: "#FFFFFF",
     pale: "#FCE7F0",
@@ -1592,8 +1611,11 @@ export const SITE_THEME_PRESETS = [
   },
   {
     id: "sunset",
+    group: "custom",
+    mode: "light",
     name: "Mango Sunset",
-    tag: "Free Theme",
+    subtitle: "Warm Harvest",
+    tag: "Customized",
     bg: "#FFF8EC",
     card: "#FFFFFF",
     pale: "#FCEBD2",
@@ -1602,8 +1624,11 @@ export const SITE_THEME_PRESETS = [
   },
   {
     id: "ocean",
+    group: "custom",
+    mode: "light",
     name: "Lake Sebu Mist",
-    tag: "Free Theme",
+    subtitle: "Cool Lagoon",
+    tag: "Customized",
     bg: "#F1FAFC",
     card: "#FFFFFF",
     pale: "#DDF3F8",
@@ -1612,25 +1637,31 @@ export const SITE_THEME_PRESETS = [
   },
   {
     id: "lavender",
+    group: "custom",
+    mode: "light",
     name: "T'boli Twilight",
-    tag: "Free Theme",
+    subtitle: "Soft Orchid",
+    tag: "Customized",
     bg: "#F7F3FF",
     card: "#FFFFFF",
     pale: "#ECE3FC",
     forest: "#5B32A3",
     sun: "#FBBF24",
   },
-  {
-    id: "midnight",
-    name: "Firefly Night",
-    tag: "Free Dark",
-    bg: "#0F1722",
-    card: "#172231",
-    pale: "#203044",
-    forest: "#5FD38D",
-    sun: "#F6C453",
-  },
 ];
+
+export function getGroupedThemePresets() {
+  return {
+    defaultThemes: SITE_THEME_PRESETS.filter((p) => p.group === "default"),
+    customThemes: SITE_THEME_PRESETS.filter((p) => p.group === "custom"),
+  };
+}
+
+export function isThemeDark(raw = null) {
+  const norm = normalizeSiteTheme(raw);
+  if (!norm) return false;
+  return relLuminance(norm.bg) < 0.22 || relLuminance(norm.card) < 0.22;
+}
 
 function sanitizeHexColor(v, fallback) {
   const s = String(v || "").trim();
@@ -2335,8 +2366,10 @@ export function formatTrustDisplay(st) {
   };
 }
 
-const escMail = (s) =>
+export const escapeHtmlText = (s) =>
   String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+const escMail = escapeHtmlText;
 
 function cleanMailSiteUrl(site) {
   const raw = String(site || "https://giglet.site").trim().replace(/\/+$/, "");
@@ -4754,3 +4787,412 @@ export function shouldSuppressSelfNotification(note, userId = "", roleName = "",
   }
   return false;
 }
+
+export function normalizePhMobileE164(rawPhone = "") {
+  const digits = String(rawPhone || "").replace(/\D/g, "");
+  let local = "";
+  if (/^09\d{9}$/.test(digits)) {
+    local = digits;
+  } else if (/^639\d{9}$/.test(digits)) {
+    local = "0" + digits.slice(2);
+  } else if (/^9\d{9}$/.test(digits)) {
+    local = "0" + digits;
+  }
+  if (!/^09\d{9}$/.test(local)) {
+    return {
+      ok: false,
+      local: "",
+      e164: "",
+      masked: "",
+      error: "Enter a valid Philippine mobile number (09XXXXXXXXX or +639XXXXXXXXX).",
+    };
+  }
+  return {
+    ok: true,
+    local,
+    e164: `+63${local.slice(1)}`,
+    masked: `${local.slice(0, 4)}•••${local.slice(-4)}`,
+    error: "",
+  };
+}
+
+export function parseMailFrom(rawMailFrom = "", fallbackName = "Giglet Official") {
+  const raw = String(rawMailFrom || "").trim();
+  const m = raw.match(/^(?:"?([^"<>]*)"?\s*)?<([^@\s<>]+@[^@\s<>]+\.[^@\s<>]+)>$/);
+  if (m) {
+    return {
+      name: String(m[1] || fallbackName).trim() || fallbackName,
+      email: String(m[2] || "").trim(),
+    };
+  }
+  if (/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(raw)) {
+    return { name: String(fallbackName || "Giglet Official").trim() || "Giglet Official", email: raw };
+  }
+  return { name: String(fallbackName || "Giglet Official").trim() || "Giglet Official", email: "" };
+}
+
+function getTxGig(gigLookup, gigId) {
+  if (typeof gigLookup === "function") return gigLookup(gigId);
+  if (gigLookup && typeof gigLookup === "object") return gigLookup[gigId] || null;
+  return null;
+}
+
+function txEscrowLabel(st) {
+  const v = String(st || "none").toLowerCase();
+  if (v === "held") return "Escrow Held";
+  if (v === "released") return "Escrow Released";
+  if (v === "refunded") return "Escrow Refunded";
+  return "Direct Pay";
+}
+
+function normalizePayStatus(status) {
+  const v = String(status || "unpaid").trim().toLowerCase();
+  if (v === "confirmed" || v === "completed" || v === "settled") return "confirmed";
+  if (v === "paid" || v === "sent") return "paid";
+  return "unpaid";
+}
+
+function txPayLabel(st) {
+  const v = normalizePayStatus(st);
+  if (v === "confirmed") return "Completed Payout";
+  if (v === "paid") return "Sent · Confirm Receipt";
+  return "Unpaid / Pending";
+}
+
+export function buildStudentTransactionHistory(
+  apps = [],
+  escrowTxns = [],
+  cashOuts = [],
+  gigLookup = {},
+  employerLookup = {}
+) {
+  const appList = Array.isArray(apps) ? apps : [];
+  const txnList = Array.isArray(escrowTxns) ? escrowTxns : [];
+  const coList = Array.isArray(cashOuts) ? cashOuts : [];
+  const appById = Object.fromEntries(appList.map((a) => [Number(a.id), a]));
+
+  const rows = [];
+  const coveredApps = new Set();
+
+  // 1. Add itemized ledger records from escrow_transactions (digital escrow holds, releases, refunds, cashouts)
+  for (const tx of txnList) {
+    if (!tx) continue;
+    const kind = String(tx.kind || "").toLowerCase();
+    if (kind === "fee_settlement") continue; // employer ₱20 platform fee ledger item, not student payout
+    const appId = Number(tx.application_id || 0);
+    const a = appId ? appById[appId] : null;
+    const g = getTxGig(gigLookup, tx.gig_id || a?.gig_id);
+    const channel = normalizePayoutMethod(tx.channel || a?.pay_method || a?.escrow_channel || "GCash") || String(tx.channel || "GCash");
+    const escrowStatus = String(
+      tx.status === "held" || tx.status === "released" || tx.status === "refunded"
+        ? tx.status
+        : a?.escrow_status || (kind === "escrow_fund" ? "held" : kind === "escrow_release" ? "released" : "none")
+    ).toLowerCase();
+    const payStatus = normalizePayStatus(a?.pay_status);
+    const amountPhp = Math.max(0, Math.round(Number(tx.wages_php ?? tx.total_php ?? 0) || (a && g ? calculateApplicationPay(a, g) : 0)));
+    const isGcash = /gcash/i.test(channel);
+    const timestamp = tx.created_at || a?.escrow_released_at || a?.escrow_funded_at || a?.paid_at || g?.d || "";
+    const kindLabel =
+      kind === "escrow_fund"
+        ? "Escrow Funded & Locked"
+        : kind === "escrow_release"
+          ? payStatus === "confirmed"
+            ? "Completed Payout (Escrow Released)"
+            : "Escrow Released · Confirm Receipt"
+          : kind === "cashout_request"
+            ? payStatus === "confirmed"
+              ? "Cash Out Completed"
+              : "Cash Out Requested"
+            : kind === "refund" || escrowStatus === "refunded"
+              ? "Escrow Refunded"
+              : txPayLabel(payStatus);
+
+    if (appId && ["escrow_fund", "escrow_release"].includes(kind)) {
+      coveredApps.add(appId);
+    }
+
+    rows.push({
+      id: `tx-${tx.id || `${appId}-${kind}`}`,
+      source: "escrow_transactions",
+      appId: appId || null,
+      gigId: Number(tx.gig_id || a?.gig_id || 0) || null,
+      gigTitle: g?.t || g?.title || `Gig #${tx.gig_id || appId}`,
+      employerName: employerLookup[tx.employer_id || g?.eid]?.business_name || employerLookup[tx.employer_id || g?.eid]?.full_name || g?.en || "Verified Employer",
+      workDate: g?.d || g?.work_date || "",
+      createdAt: timestamp,
+      amountPhp,
+      feePhp: 0,
+      netPhp: amountPhp,
+      channel,
+      isGcash,
+      reference: String(tx.reference || a?.pay_ref || a?.escrow_ref || "").trim(),
+      escrowStatus,
+      escrowLabel: txEscrowLabel(escrowStatus),
+      payStatus,
+      payLabel: txPayLabel(payStatus),
+      kind,
+      kindLabel,
+      note: String(tx.note || "").trim(),
+      statusTone: escrowStatus === "held" ? "sun" : payStatus === "confirmed" || escrowStatus === "released" ? "v" : escrowStatus === "refunded" ? "warn" : "alt",
+    });
+  }
+
+  // 2. Include applications with escrow/payout state not already represented in escrow_transactions
+  for (const a of appList) {
+    if (!a || (a.status !== "Completed" && String(a.escrow_status || "none").toLowerCase() === "none")) continue;
+    const appId = Number(a.id);
+    if (coveredApps.has(appId) && String(a.pay_status || "unpaid").toLowerCase() !== "confirmed") continue;
+    const hasConfirmedAlready = rows.some((r) => r.appId === appId && r.payStatus === "confirmed");
+    const escrowStatus = String(a.escrow_status || "none").toLowerCase();
+    const payStatus = normalizePayStatus(a.pay_status);
+    if (coveredApps.has(appId) && (!hasConfirmedAlready ? payStatus !== "confirmed" : true)) continue;
+    if (coveredApps.has(appId) && payStatus === "confirmed" && rows.some((r) => r.appId === appId && r.kind === "escrow_release")) continue;
+
+    const g = getTxGig(gigLookup, a.gig_id);
+    const amountPhp = Math.max(0, Math.round(Number(a.escrow_amount_php || a.escrow_amount || 0) || (g ? calculateApplicationPay(a, g) : 0)));
+    const channel = normalizePayoutMethod(a.pay_method || a.escrow_channel || "GCash") || "GCash";
+    const isGcash = /gcash/i.test(channel);
+    const ref = String(a.pay_ref || a.escrow_ref || a.cashout_ref || "").trim();
+    rows.push({
+      id: `app-${appId}`,
+      source: "application",
+      appId,
+      gigId: Number(a.gig_id || 0) || null,
+      gigTitle: g?.t || g?.title || `Gig #${a.gig_id}`,
+      employerName: employerLookup[g?.eid]?.business_name || employerLookup[g?.eid]?.full_name || g?.en || "Verified Employer",
+      workDate: g?.d || g?.work_date || "",
+      createdAt: a.paid_at || a.escrow_released_at || a.escrow_funded_at || a.created_at || g?.d || "",
+      amountPhp,
+      feePhp: 0,
+      netPhp: amountPhp,
+      channel,
+      isGcash,
+      reference: ref,
+      escrowStatus,
+      escrowLabel: txEscrowLabel(escrowStatus),
+      payStatus,
+      payLabel: txPayLabel(payStatus),
+      kind: escrowStatus !== "none" ? `escrow_${escrowStatus}` : "payout",
+      kindLabel:
+        payStatus === "confirmed"
+          ? isGcash
+            ? "Completed GCash Payout"
+            : `Completed ${channel} Payout`
+          : escrowStatus === "held"
+            ? "Held in Digital Escrow"
+            : escrowStatus === "released"
+              ? "Escrow Released · Confirm Receipt"
+              : txPayLabel(payStatus),
+      note: "",
+      statusTone: escrowStatus === "held" ? "sun" : payStatus === "confirmed" || escrowStatus === "released" ? "v" : escrowStatus === "refunded" ? "warn" : "alt",
+    });
+  }
+
+  // 3. Fallback local cashout records if not already tracked in escrow_transactions
+  for (const co of coList) {
+    if (!co || !co.ref) continue;
+    if (rows.some((r) => r.reference === co.ref)) continue;
+    const channel = normalizePayoutMethod(co.method || "GCash") || String(co.method || "GCash");
+    rows.push({
+      id: `co-${co.ref}`,
+      source: "cashout_local",
+      appId: Array.isArray(co.appIds) ? co.appIds[0] || null : null,
+      gigId: null,
+      gigTitle: Array.isArray(co.gigTitles) && co.gigTitles.length ? co.gigTitles.join(", ") : "Cash Out Request",
+      employerName: "Giglet Employer Payout",
+      workDate: "",
+      createdAt: co.createdAt || "",
+      amountPhp: Math.max(0, Math.round(Number(co.amount || 0))),
+      feePhp: 0,
+      netPhp: Math.max(0, Math.round(Number(co.amount || 0))),
+      channel,
+      isGcash: /gcash/i.test(channel),
+      reference: String(co.ref),
+      escrowStatus: "none",
+      escrowLabel: "Direct Pay",
+      payStatus: "unpaid",
+      payLabel: "Cash Out Requested",
+      kind: "cashout_request",
+      kindLabel: "Cash Out Requested",
+      note: co.accountNum ? `Wallet: ${co.accountNum}` : "",
+      statusTone: "alt",
+    });
+  }
+
+  rows.sort((a, b) => String(b.createdAt || b.workDate || "").localeCompare(String(a.createdAt || a.workDate || "")));
+
+  // Deduplicate summary by application id for crisp totals
+  let escrowHeldPhp = 0;
+  let escrowHeldCount = 0;
+  let escrowReleasedPhp = 0;
+  let completedGcashPhp = 0;
+  let completedGcashCount = 0;
+  let completedAllPhp = 0;
+  let pendingConfirmPhp = 0;
+  let refundedPhp = 0;
+
+  for (const a of appList) {
+    if (!a) continue;
+    const g = getTxGig(gigLookup, a.gig_id);
+    const amt = Math.max(0, Math.round(Number(a.escrow_amount_php || a.escrow_amount || 0) || (g ? calculateApplicationPay(a, g) : 0)));
+    const esc = String(a.escrow_status || "none").toLowerCase();
+    const ps = normalizePayStatus(a.pay_status);
+    const ch = normalizePayoutMethod(a.pay_method || a.escrow_channel || "") || "";
+
+    if (esc === "held") {
+      escrowHeldPhp += amt;
+      escrowHeldCount += 1;
+    } else if (esc === "released") {
+      escrowReleasedPhp += amt;
+    } else if (esc === "refunded") {
+      refundedPhp += amt;
+    }
+    if (a.status === "Completed") {
+      if (ps === "confirmed") {
+        completedAllPhp += amt;
+        if (/gcash/i.test(ch)) {
+          completedGcashPhp += amt;
+          completedGcashCount += 1;
+        }
+      } else if (ps === "paid") {
+        pendingConfirmPhp += amt;
+      }
+    }
+  }
+
+  return {
+    rows,
+    summary: {
+      escrowHeldPhp,
+      escrowHeldCount,
+      escrowReleasedPhp,
+      completedGcashPhp,
+      completedGcashCount,
+      completedAllPhp,
+      pendingConfirmPhp,
+      refundedPhp,
+    },
+  };
+}
+
+function getIsoWeekKey(dateStr) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ""))) return "";
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((d - yearStart) / 86400000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+function formatAnalyticsBucketLabel(key, granularity) {
+  if (!key) return "—";
+  if (granularity === "month") {
+    const [y, m] = key.split("-");
+    const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return `${names[(Number(m) || 1) - 1] || m} ${y}`;
+  }
+  if (granularity === "week") {
+    return key.replace(/^(\d{4})-W(\d{2})$/, "W$2 '$1").replace("'20", "'");
+  }
+  const [, mm, dd] = key.split("-");
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${names[(Number(mm) || 1) - 1] || mm} ${Number(dd) || dd}`;
+}
+
+export function buildEmployerAnalyticsSeries(apps = [], gigs = [], options = {}) {
+  const granularity = ["day", "week", "month"].includes(options?.granularity) ? options.granularity : "week";
+  const employerId = options?.employerId || "";
+  const feePerGig = Number(options?.feePerGig ?? FEE) || 20;
+  const gigList = Array.isArray(gigs) ? gigs.filter((g) => !employerId || (g.eid || g.employer_id) === employerId) : [];
+  const gigMap = Object.fromEntries(gigList.map((g) => [Number(g.id), g]));
+  const appList = Array.isArray(apps) ? apps : [];
+
+  const bucketsMap = new Map();
+  const categoryWages = new Map();
+  let completedShifts = 0;
+  let totalWagePhp = 0;
+  let totalFeesPhp = 0;
+  let escrowReleasedPhp = 0;
+
+  for (const a of appList) {
+    if (!a || a.status !== "Completed" || a.no_show) continue;
+    const g = gigMap[Number(a.gig_id)];
+    if (!g) continue;
+    const rawDate = String(g.d || g.work_date || a.paid_at || a.created_at || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) continue;
+    const bucketKey =
+      granularity === "month"
+        ? rawDate.slice(0, 7)
+        : granularity === "week"
+          ? getIsoWeekKey(rawDate)
+          : rawDate;
+    if (!bucketKey) continue;
+
+    const wage = Math.max(0, Math.round(Number(calculateApplicationPay(a, g) || 0)));
+    const fee = a.fee_waived ? 0 : feePerGig;
+    const isEscrowReleased = String(a.escrow_status || "").toLowerCase() === "released";
+
+    completedShifts += 1;
+    totalWagePhp += wage;
+    totalFeesPhp += fee;
+    if (isEscrowReleased) escrowReleasedPhp += wage;
+
+    const cat = String(g.c || g.category || "General").trim() || "General";
+    categoryWages.set(cat, (categoryWages.get(cat) || 0) + wage);
+
+    if (!bucketsMap.has(bucketKey)) {
+      bucketsMap.set(bucketKey, {
+        key: bucketKey,
+        label: formatAnalyticsBucketLabel(bucketKey, granularity),
+        completedGigs: 0,
+        wageExpenditure: 0,
+        platformFees: 0,
+        escrowProtectedWage: 0,
+        gigIds: new Set(),
+      });
+    }
+    const row = bucketsMap.get(bucketKey);
+    row.completedGigs += 1;
+    row.wageExpenditure += wage;
+    row.platformFees += fee;
+    if (isEscrowReleased) row.escrowProtectedWage += wage;
+    row.gigIds.add(Number(g.id));
+  }
+
+  const buckets = [...bucketsMap.values()]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((b) => ({
+      key: b.key,
+      label: b.label,
+      completedGigs: b.completedGigs,
+      uniqueListings: b.gigIds.size,
+      wageExpenditure: b.wageExpenditure,
+      platformFees: b.platformFees,
+      escrowProtectedWage: b.escrowProtectedWage,
+    }));
+
+  let topCategory = "";
+  let topCatVal = -1;
+  for (const [cat, val] of categoryWages.entries()) {
+    if (val > topCatVal) {
+      topCatVal = val;
+      topCategory = cat;
+    }
+  }
+
+  return {
+    granularity,
+    buckets,
+    totals: {
+      completedShifts,
+      totalWagePhp,
+      totalFeesPhp,
+      escrowReleasedPhp,
+      avgWagePerShiftPhp: completedShifts ? Math.round(totalWagePhp / completedShifts) : 0,
+      topCategory: topCategory || "—",
+    },
+  };
+}
+

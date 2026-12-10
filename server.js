@@ -3,7 +3,13 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { buildNotifyEmailHtml } from "./functions/api/notify.js";
+import {
+  buildNotifyEmailHtml,
+  onRequestGet as notifyWorkerGet,
+  onRequestPost as notifyWorkerPost,
+} from "./functions/api/notify.js";
+import { handleAuthEmailRequest } from "./functions/api/auth-email.js";
+import { handleSmsVerifyRequest } from "./functions/api/sms-verify.js";
 import { buildGigiSystemPrompt, checkSimpleRateLimit } from "./functions/api/gigi.js";
 import { parseSafetyAiVerdict } from "./functions/api/safety-monitor.js";
 import { isTrustedGigletOrigin } from "./functions/_cors.js";
@@ -279,64 +285,95 @@ Rules:
   return res.json({ ...ruleCheck, monitoredBy: "rules" });
 });
 
-// Email notification webhook & Admin test sender via Brevo (shared customizable HTML template with functions/api/notify.js)
-app.get("/api/notify", (req, res) => {
-  const configured = !!(process.env.BREVO_API_KEY && process.env.MAIL_FROM);
-  res.json({ ok: true, configured });
+function buildExpressWebRequest(req, methodOverride = null) {
+  const rawHost = String(req.get("host") || "");
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : "localhost:3000";
+  const url = `${req.protocol}://${safeHost}${req.originalUrl || req.url || "/"}`;
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers || {})) {
+    if (Array.isArray(v)) headers.set(k, v.join(", "));
+    else if (v != null) headers.set(k, String(v));
+  }
+  const method = methodOverride || req.method || "GET";
+  if (method === "GET" || method === "HEAD") {
+    return new Request(url, { method, headers });
+  }
+  return new Request(url, {
+    method,
+    headers,
+    body: JSON.stringify(req.body && typeof req.body === "object" ? req.body : {}),
+  });
+}
+
+// Email notification webhook, authenticated transactional relay & Admin test sender (Brevo + Resend fallback)
+app.get("/api/notify", async (req, res) => {
+  try {
+    const out = await notifyWorkerGet({ env: process.env });
+    const data = await out.json().catch(() => ({ ok: false }));
+    return res.status(out.status || 200).json(data);
+  } catch (err) {
+    console.error("Notify status error:", err);
+    return res.status(500).json({ ok: false, configured: false });
+  }
 });
 
 app.post("/api/notify", async (req, res) => {
-  const { NOTIFY_SECRET, BREVO_API_KEY, MAIL_FROM, SITE_URL } = process.env;
-  const hasSecret = sameSecret(String(req.headers["x-secret"] || ""), String(NOTIFY_SECRET || ""));
-  const authCheck = hasSecret ? { ok: true } : await verifyAdminSession(req.headers.authorization).catch(() => ({ ok: false, status: 401 }));
-  if (!hasSecret && !authCheck.ok) {
-    return res.status(401).json({ ok: false, error: "Unauthorized" });
-  }
-  if (!BREVO_API_KEY || !MAIL_FROM) {
-    return res.status(503).json({ ok: false, configured: false, error: "Email is not configured on this host (set BREVO_API_KEY and MAIL_FROM)." });
-  }
-  const b = req.body;
-  if (!b || !b.to || !b.body || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.to)) {
-    return res.status(400).json({ ok: false, error: "Valid recipient email and body are required." });
-  }
-  const rawHost = String(req.get("host") || "");
-  const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : "localhost:3000";
-  const site = SITE_URL || `${req.protocol}://${safeHost}`;
-  const branding = b.branding && typeof b.branding === "object" ? normalizeEmailBranding({ ...b.branding, siteUrl: site }) : null;
-  const senderName = branding?.senderName || "Giglet Official";
-  const html = buildNotifyEmailHtml(
-    b.body,
-    site,
-    {
-      badge: b.badge,
-      heading: b.heading,
-      ctaText: b.ctaText,
-      ctaUrl: b.ctaUrl,
-      ref: b.ref,
-      logoUrl: b.logoUrl,
-    },
-    branding
-  );
-
   try {
-    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: {
-        "api-key": BREVO_API_KEY,
-        "content-type": "application/json",
-        accept: "application/json",
-      },
-      body: JSON.stringify({
-        sender: { name: senderName, email: MAIL_FROM },
-        to: [{ email: b.to }],
-        subject: String(b.subject || `${senderName}: ${String(b.body).slice(0, 68)}`),
-        htmlContent: html,
-      }),
-    });
-    return res.status(r.ok ? 200 : 502).json({ ok: r.ok, status: r.ok ? "sent" : "failed" });
+    const webReq = buildExpressWebRequest(req, "POST");
+    const out = await notifyWorkerPost({ request: webReq, env: process.env });
+    const data = await out.json().catch(() => ({ ok: false, status: "failed" }));
+    return res.status(out.status || 200).json(data);
   } catch (err) {
     console.error("Notify error:", err);
-    return res.status(502).json({ ok: false, status: "failed" });
+    return res.status(502).json({ ok: false, status: "failed", error: err?.message || "Email relay failed" });
+  }
+});
+
+// Reliable branded verification/reset email delivery via Brevo / Resend + Supabase Admin Auth
+app.get("/api/auth-email", async (req, res) => {
+  const { MAIL_FROM, BREVO_API_KEY, RESEND_API_KEY, SUPABASE_SERVICE_ROLE_KEY } = process.env;
+  const hasMailer = Boolean(MAIL_FROM && (BREVO_API_KEY || RESEND_API_KEY));
+  const hasServiceRole = Boolean(SUPABASE_SERVICE_ROLE_KEY);
+  return res.json({ ok: true, configured: hasMailer && hasServiceRole, hasMailer, hasServiceRole });
+});
+
+app.post("/api/auth-email", async (req, res) => {
+  try {
+    const webReq = buildExpressWebRequest(req, "POST");
+    const result = await handleAuthEmailRequest(webReq, process.env, req.body || {});
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+    }
+    return res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error("Auth email error:", err);
+    return res.status(502).json({ ok: false, error: err?.message || "Auth email delivery failed" });
+  }
+});
+
+// Real SMS verification OTP delivery & cryptographic server validation (Semaphore PH / Twilio / TextBee)
+app.get("/api/sms-verify", async (req, res) => {
+  try {
+    const webReq = buildExpressWebRequest(req, "GET");
+    const result = await handleSmsVerifyRequest(webReq, process.env);
+    return res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error("SMS verify status error:", err);
+    return res.status(500).json({ ok: false, configured: false });
+  }
+});
+
+app.post("/api/sms-verify", async (req, res) => {
+  try {
+    const webReq = buildExpressWebRequest(req, "POST");
+    const result = await handleSmsVerifyRequest(webReq, process.env, req.body || {});
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+    }
+    return res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error("SMS verify error:", err);
+    return res.status(502).json({ ok: false, error: err?.message || "SMS verification failed" });
   }
 });
 

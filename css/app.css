@@ -5863,3 +5863,171 @@ body.vip-mode .passport-rank-pill {
   border-color: #22c55e;
 }
 
+/* Notice Card Accents */
+.notice-accent-sun {
+  border-left: 4px solid var(--sun);
+}
+.notice-accent-danger {
+  border-left: 4px solid #DC2626;
+}
+
+/* Grouped Theme Studio Headers */
+.theme-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+.theme-group-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.theme-group-sub {
+  font-size: 0.78rem;
+  color: var(--mute);
+  font-weight: 700;
+}
+
+/* Employer Recharts Analytics Card */
+.analytics-card {
+  margin-top: 16px;
+}
+.analytics-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.analytics-head h3 {
+  margin: 0;
+}
+.analytics-range {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  border: 1.5px solid var(--bd);
+  background: var(--pale);
+}
+.analytics-range button {
+  border: 0;
+  background: transparent;
+  color: var(--mute);
+  font-size: 0.78rem;
+  font-weight: 800;
+  padding: 5px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.analytics-range button.on {
+  background: var(--forest);
+  color: var(--on);
+}
+.analytics-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.analytics-kpi {
+  background: var(--pale);
+  border: 1.5px solid var(--bd);
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.analytics-kpi span {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--mute);
+}
+.analytics-kpi b {
+  display: block;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--ink);
+  margin-top: 2px;
+}
+.analytics-chart-canvas {
+  width: 100%;
+  min-height: 270px;
+}
+.analytics-empty {
+  padding: 20px 14px;
+  border-radius: 12px;
+  background: var(--pale);
+  border: 1.5px dashed var(--bd);
+  text-align: center;
+}
+
+/* Student Transaction History Ledger */
+.tx-filter-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.tx-amt {
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.tx-ref {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.76rem;
+  color: var(--mute);
+  word-break: break-all;
+}
+.tx-table th {
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mute);
+}
+.tx-table td {
+  vertical-align: middle;
+}
+.tx-escrow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  border: 1px solid var(--bd);
+  background: var(--pale);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.tx-escrow-pill.held {
+  border-color: var(--sun-deep);
+  background: var(--ev-pen-bg);
+  color: var(--ev-pen-ink);
+}
+.tx-escrow-pill.released {
+  border-color: #16a34a;
+  background: #dcfce7;
+  color: #14532d;
+}
+.tx-escrow-pill.refunded {
+  border-color: #dc2626;
+  background: #fee2e2;
+  color: #7f1d1d;
+}
+:root[data-theme="dark"] .tx-escrow-pill.released {
+  background: rgba(22, 163, 74, 0.22);
+  color: #bbf7d0;
+  border-color: #22c55e;
+}
+:root[data-theme="dark"] .tx-escrow-pill.refunded {
+  background: rgba(220, 38, 38, 0.2);
+  color: #fecaca;
+  border-color: #f87171;
+}
+
+

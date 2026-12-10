@@ -756,12 +756,23 @@ begin
      or new.verification_path is distinct from old.verification_path then
     raise exception 'Not allowed to modify protected profile fields directly';
   end if;
-  -- Strip privileged or legacy tier keys from user-editable app_state
+  -- Strip or preserve server-verified fields from user-editable app_state
   if new.app_state is not null and (new.app_state ? 'plus') then
     if old.app_state is not null and (old.app_state ? 'plus') then
       new.app_state := jsonb_set(new.app_state, '{plus}', old.app_state->'plus', true);
     else
       new.app_state := new.app_state - 'plus';
+    end if;
+  end if;
+  if new.phone is distinct from old.phone then
+    if new.app_state is not null then
+      new.app_state := new.app_state - 'phone_verified_at';
+    end if;
+  elsif new.app_state is not null and (new.app_state ? 'phone_verified_at') then
+    if old.app_state is not null and (old.app_state ? 'phone_verified_at') then
+      new.app_state := jsonb_set(new.app_state, '{phone_verified_at}', old.app_state->'phone_verified_at', true);
+    else
+      new.app_state := new.app_state - 'phone_verified_at';
     end if;
   end if;
   return new;
@@ -1116,7 +1127,7 @@ begin
   end if;
 
   select * into g from gigs where id = new.gig_id;
-  if not found or g.status <> 'open' or coalesce(g.partial_coverage_accepted, false) or coalesce(g.review_status, 'approved') <> 'approved' or g.work_date < current_date or (g.application_deadline is not null and g.application_deadline < current_date) then
+  if not found or g.status <> 'open' or coalesce(g.partial_coverage_accepted, false) or coalesce(g.review_status, 'approved') <> 'approved' or g.work_date < (now() at time zone 'Asia/Manila')::date or (g.application_deadline is not null and g.application_deadline < (now() at time zone 'Asia/Manila')::date) then
     raise exception 'This gig is not open for applications';
   end if;
 
@@ -1750,8 +1761,8 @@ begin
   select * into g from gigs where id = new.gig_id;
   select full_name into sn from profiles where id = new.sender_id;
   rec := case when new.sender_id = new.student_id then g.employer_id else new.student_id end;
-  insert into notifications (user_id, body)
-  values (rec, coalesce(sn, 'Someone') || ' sent a message about ' || g.title || '.');
+  insert into notifications (user_id, body, kind, link)
+  values (rec, coalesce(sn, 'Someone') || ' sent a message about ' || g.title || '.', 'msg', 'chat:' || new.gig_id::text || '|' || new.student_id::text);
   return new;
 end $$;
 drop trigger if exists notify_msg_t on messages;

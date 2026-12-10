@@ -132,6 +132,12 @@ import {
   canFundEscrow,
   summarizeEmployerEscrow,
   computeEmployerFeeSamples,
+  getGroupedThemePresets,
+  isThemeDark,
+  normalizePhMobileE164,
+  parseMailFrom,
+  buildStudentTransactionHistory,
+  buildEmployerAnalyticsSeries,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { encodeQrMatrix, renderQrSvg } from "./qr.js";
@@ -2004,6 +2010,99 @@ test("Digital Escrow quote/eligibility, PayMongo session verification, PIN throt
   assert.equal(samples[0].totalFeePhp, 20);
   assert.equal(samples[1].totalFeePhp, 40);
 });
+
+test("Grouped theme presets separate Default Light & Dark from customized themes and detect dark palettes", () => {
+  const grouped = getGroupedThemePresets();
+  assert.deepEqual(grouped.defaultThemes.map((t) => t.id), ["meadow", "midnight"]);
+  assert.equal(grouped.customThemes.length >= 4, true);
+  assert.equal(grouped.customThemes.some((t) => t.id === "meadow" || t.id === "midnight"), false);
+
+  assert.equal(isThemeDark({ presetId: "midnight", custom: false }), true);
+  assert.equal(isThemeDark({ presetId: "meadow", custom: false }), false);
+  assert.equal(isThemeDark({ presetId: "custom", custom: true, bg: "#0E1712" }), true);
+  assert.equal(isThemeDark({ presetId: "custom", custom: true, bg: "#FFF5F8" }), false);
+});
+
+test("normalizePhMobileE164 and parseMailFrom handle PH mobile formats and display-name email headers", () => {
+  const n1 = normalizePhMobileE164("0917-123-4567");
+  assert.equal(n1.ok, true);
+  assert.equal(n1.local, "09171234567");
+  assert.equal(n1.e164, "+639171234567");
+
+  const n2 = normalizePhMobileE164("+639189998877");
+  assert.equal(n2.ok, true);
+  assert.equal(n2.local, "09189998877");
+  assert.equal(n2.e164, "+639189998877");
+
+  assert.equal(normalizePhMobileE164("08171234567").ok, false);
+
+  assert.deepEqual(parseMailFrom("Giglet Official <noreply@giglet.site>"), {
+    name: "Giglet Official",
+    email: "noreply@giglet.site",
+  });
+  assert.deepEqual(parseMailFrom("verify@giglet.site", "Giglet Desk"), {
+    name: "Giglet Desk",
+    email: "verify@giglet.site",
+  });
+  assert.deepEqual(parseMailFrom(""), { name: "Giglet Official", email: "" });
+});
+
+test("buildStudentTransactionHistory tracks Digital Escrow statuses and deduplicated completed GCash payouts", () => {
+  const gigs = {
+    1: { id: 1, eid: "e1", t: "Booth Crew", d: "2026-12-05", r: 100, stt: "09:00", ett: "13:00", hr: 4 },
+    2: { id: 2, eid: "e1", t: "Coffee Barista", d: "2026-12-06", r: 90, stt: "10:00", ett: "14:00", hr: 4 },
+    3: { id: 3, eid: "e2", t: "Trade Fair", d: "2026-12-07", r: 100, stt: "08:00", ett: "12:00", hr: 4 },
+  };
+  const apps = [
+    { id: 11, gig_id: 1, status: "Accepted", escrow_status: "held", escrow_amount_php: 400, escrow_channel: "GCash" },
+    { id: 12, gig_id: 2, status: "Completed", escrow_status: "released", pay_status: "confirmed", pay_method: "GCash", pay_ref: "GC-111", paid_at: "2026-12-06T18:00:00Z" },
+    { id: 13, gig_id: 3, status: "Completed", escrow_status: "none", pay_status: "confirmed", pay_method: "Maya", pay_ref: "MY-222", paid_at: "2026-12-07T18:00:00Z" },
+  ];
+  const escrowTxns = [
+    { id: 501, kind: "escrow_fund", application_id: 11, gig_id: 1, employer_id: "e1", wages_php: 400, status: "held", channel: "GCash", reference: "ESC-11", created_at: "2026-12-05T07:00:00Z" },
+    { id: 502, kind: "escrow_release", application_id: 12, gig_id: 2, employer_id: "e1", wages_php: 360, status: "released", channel: "GCash", reference: "GC-111", created_at: "2026-12-06T18:00:00Z" },
+    { id: 503, kind: "fee_settlement", application_id: 12, gig_id: 2, employer_id: "e1", wages_php: 0, total_php: 20, status: "settled", channel: "GCash", reference: "FEE-2", created_at: "2026-12-06T18:05:00Z" },
+  ];
+  const hist = buildStudentTransactionHistory(apps, escrowTxns, [], gigs, { e1: { business_name: "KCC Cafe" }, e2: { business_name: "Aqua Booth" } });
+  assert.equal(hist.rows.some((r) => r.kind === "fee_settlement"), false);
+  assert.equal(hist.rows.length, 3);
+  assert.equal(hist.summary.escrowHeldPhp, 400);
+  assert.equal(hist.summary.escrowHeldCount, 1);
+  assert.equal(hist.summary.escrowReleasedPhp, 360);
+  assert.equal(hist.summary.completedGcashPhp, 360);
+  assert.equal(hist.summary.completedGcashCount, 1);
+  assert.equal(hist.summary.completedAllPhp, 760);
+});
+
+test("buildEmployerAnalyticsSeries buckets completed gigs and wage expenditure by day, week, and month", () => {
+  const gigs = [
+    { id: 10, eid: "emp-1", t: "Morning Booth", c: "Events & Bazaars", d: "2026-12-01", r: 100, stt: "08:00", ett: "12:00", hr: 4 },
+    { id: 11, eid: "emp-1", t: "Evening Promo", c: "Retail", d: "2026-12-01", r: 100, stt: "14:00", ett: "17:00", hr: 3 },
+    { id: 12, eid: "emp-1", t: "Next Month Crew", c: "Events & Bazaars", d: "2027-01-05", r: 120, stt: "09:00", ett: "13:00", hr: 4 },
+    { id: 99, eid: "other-emp", t: "Foreign Gig", c: "Retail", d: "2026-12-01", r: 100, stt: "08:00", ett: "12:00", hr: 4 },
+  ];
+  const apps = [
+    { id: 1, gig_id: 10, status: "Completed", escrow_status: "released" },
+    { id: 2, gig_id: 11, status: "Completed", fee_waived: true },
+    { id: 3, gig_id: 12, status: "Completed" },
+    { id: 4, gig_id: 12, status: "Accepted" },
+    { id: 5, gig_id: 99, status: "Completed" },
+  ];
+
+  const daySeries = buildEmployerAnalyticsSeries(apps, gigs, { employerId: "emp-1", granularity: "day", feePerGig: 20 });
+  assert.equal(daySeries.buckets.length, 2);
+  assert.equal(daySeries.buckets[0].completedGigs, 2);
+  assert.equal(daySeries.buckets[0].wageExpenditure, 700);
+  assert.equal(daySeries.buckets[0].platformFees, 20);
+
+  const monthSeries = buildEmployerAnalyticsSeries(apps, gigs, { employerId: "emp-1", granularity: "month", feePerGig: 20 });
+  assert.equal(monthSeries.buckets.length, 2);
+  assert.equal(monthSeries.totals.completedShifts, 3);
+  assert.equal(monthSeries.totals.totalWagePhp, 1180);
+  assert.equal(monthSeries.totals.escrowReleasedPhp, 400);
+  assert.equal(monthSeries.totals.topCategory, "Events & Bazaars");
+});
+
 
 
 

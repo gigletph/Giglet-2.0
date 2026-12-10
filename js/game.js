@@ -620,7 +620,7 @@ export function mountPondGame(container, { stats, xpMultiplier = 1, onSaveStats,
     ctx.fill();
     ctx.stroke();
 
-    // Cute 3D-inspired chubby Gigi body
+    // Glossy chubby Gigi frog body matching original logo
     ctx.fillStyle = "#7AD62E";
     ctx.strokeStyle = "#152C14";
     ctx.lineWidth = 2.6;
