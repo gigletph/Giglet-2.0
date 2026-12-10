@@ -8,7 +8,27 @@ import { buildGigiSystemPrompt } from "./functions/api/gigi.js";
 import { parseSafetyAiVerdict } from "./functions/api/safety-monitor.js";
 import { isTrustedGigletOrigin } from "./functions/_cors.js";
 import { applySeoToHtml, getSeoMetaForPath } from "./functions/_seo.js";
-import { FEE, analyzeMinorSafetyText, buildGatewayPaymentSummary, calculatePay, normalizeEmailBranding } from "./js/logic.js";
+import {
+  FEE,
+  analyzeMinorSafetyText,
+  buildCoverageTimelineFromPublicRows,
+  buildGatewayPaymentSummary,
+  buildShiftCoverageTimeline,
+  calculateApplicationPay,
+  calculatePay,
+  canAcceptPartialCoverage,
+  canMarkGigFullyStaffed,
+  evaluateApplicantCoverageFit,
+  getGigStaffingSettings,
+  hydrateGigStaffingForCalc,
+  normalizeEmailBranding,
+  sanitizeCoverageForPublic,
+  validateGigPostingInput,
+  validateScheduleModificationRequest,
+  validateStudentShiftSelection,
+  validateTotalWorkerLimitIncrease,
+  verifyPayMongoCheckoutSessionResult,
+} from "./js/logic.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -286,6 +306,274 @@ app.post("/api/notify", async (req, res) => {
   }
 });
 
+// Smart Shift Coverage & Live Shift Availability API (privacy-safe & server-enforced)
+
+async function fetchSupabaseGigById(gigId, token = "") {
+  const headers = { apikey: SB_PK, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+  let r = await fetch(
+    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,status,description,requirements`,
+    { headers }
+  );
+  if (!r.ok) {
+    r = await fetch(
+      `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,work_date,hours,hours_text,start_time,end_time,slots,rate,comp_type,status,description,requirements`,
+      { headers }
+    );
+  }
+  if (!r.ok) return null;
+  const rows = await r.json().catch(() => []);
+  const row = Array.isArray(rows) ? rows[0] || null : null;
+  return row ? hydrateGigStaffingForCalc(row) : null;
+}
+
+async function fetchSupabaseAppsForGig(gigId, token) {
+  if (!token) return [];
+  const headers = { apikey: SB_PK, Authorization: `Bearer ${token}` };
+  let r = await fetch(
+    `${SB_URL}/rest/v1/applications?gig_id=eq.${gigId}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,no_show`,
+    { headers }
+  );
+  if (!r.ok) {
+    r = await fetch(
+      `${SB_URL}/rest/v1/applications?gig_id=eq.${gigId}&select=id,gig_id,student_id,status,availability,no_show`,
+      { headers }
+    );
+  }
+  if (!r.ok) return [];
+  const rows = await r.json().catch(() => []);
+  return Array.isArray(rows) ? rows : [];
+}
+
+app.get("/api/shift-coverage/:gigId", async (req, res) => {
+  const gigId = Number(req.params.gigId);
+  if (!Number.isInteger(gigId) || gigId <= 0) {
+    return res.status(400).json({ ok: false, error: "Invalid gig ID" });
+  }
+  const auth = String(req.headers.authorization || "");
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  try {
+    const gig = await fetchSupabaseGigById(gigId, token);
+    if (!gig) return res.status(404).json({ ok: false, error: "Gig not found" });
+
+    // 1. Prefer privacy-safe SECURITY DEFINER RPC `get_gig_coverage`
+    const rpcRes = await fetch(`${SB_URL}/rest/v1/rpc/get_gig_coverage`, {
+      method: "POST",
+      headers: {
+        apikey: SB_PK,
+        "content-type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ p_gig_id: gigId }),
+    });
+    if (rpcRes.ok) {
+      const rows = await rpcRes.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length) {
+        const tl = buildCoverageTimelineFromPublicRows(gig, rows);
+        return res.json({ ok: true, source: "rpc", coverage: sanitizeCoverageForPublic(tl) });
+      }
+    }
+
+    // 2. Fallback: if employer/admin token can read gig applications directly, compute and strip PII
+    const apps = await fetchSupabaseAppsForGig(gigId, token);
+    const tl = buildShiftCoverageTimeline(gig, apps);
+    return res.json({ ok: true, source: apps.length ? "applications" : "default", coverage: sanitizeCoverageForPublic(tl) });
+  } catch (err) {
+    console.error("Shift coverage error:", err);
+    return res.status(502).json({ ok: false, error: "Failed to compute live shift coverage" });
+  }
+});
+
+app.post("/api/shift-coverage", (req, res) => {
+  const gig = req.body?.gig;
+  const apps = Array.isArray(req.body?.apps) ? req.body.apps : [];
+  if (!gig || typeof gig !== "object") {
+    return res.status(400).json({ ok: false, error: "Gig schedule payload is required" });
+  }
+  const tl = buildShiftCoverageTimeline(gig, apps);
+  return res.json({ ok: true, coverage: sanitizeCoverageForPublic(tl) });
+});
+
+app.post("/api/shift-validate", async (req, res) => {
+  const auth = String(req.headers.authorization || "");
+  if (!auth.startsWith("Bearer ")) {
+    return res.status(401).json({ ok: false, error: "Sign in required" });
+  }
+  const token = auth.slice(7).trim();
+  if (!token) return res.status(401).json({ ok: false, error: "Sign in required" });
+
+  const action = String(req.body?.action || "");
+  const allowedActions = [
+    "validate_post",
+    "apply",
+    "accept",
+    "mark_filled",
+    "modify_schedule",
+    "increase_limit",
+    "accept_partial",
+    "adjust_schedule",
+  ];
+  const gigId = Number(req.body?.gigId);
+  if (!allowedActions.includes(action) || (action !== "validate_post" && (!Number.isInteger(gigId) || gigId <= 0))) {
+    return res.status(400).json({ ok: false, error: "Invalid validation request" });
+  }
+
+  try {
+    const uRes = await fetch(`${SB_URL}/auth/v1/user`, {
+      headers: { apikey: SB_PK, Authorization: `Bearer ${token}` },
+    });
+    if (!uRes.ok) return res.status(401).json({ ok: false, error: "Invalid session" });
+    const user = await uRes.json();
+    if (!user?.id) return res.status(401).json({ ok: false, error: "Invalid session" });
+
+    if (action === "validate_post") {
+      const check = validateGigPostingInput(req.body?.gig || {}, null, []);
+      return res.status(check.ok ? 200 : 400).json({
+        ok: check.ok,
+        error: check.errors[0] || "",
+        errors: check.errors,
+        schedulingMode: check.schedulingMode,
+        simultaneousStaff: check.simultaneousStaff,
+        totalWorkerLimit: check.totalWorkerLimit,
+        feePerCompletedWorker: check.feePerCompletedWorker,
+        estimatedMaxFeePhp: check.estimatedMaxFeePhp,
+        capacitySummary: check.capacitySummary,
+      });
+    }
+
+    const gig = await fetchSupabaseGigById(gigId, token);
+    if (!gig) return res.status(404).json({ ok: false, error: "Gig not found" });
+
+    const headers = { apikey: SB_PK, Authorization: `Bearer ${token}` };
+
+    if (action === "apply") {
+      let timeline = null;
+      const rpcRes = await fetch(`${SB_URL}/rest/v1/rpc/get_gig_coverage`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ p_gig_id: gigId }),
+      });
+      if (rpcRes.ok) {
+        const rows = await rpcRes.json().catch(() => []);
+        if (Array.isArray(rows) && rows.length) timeline = buildCoverageTimelineFromPublicRows(gig, rows);
+      }
+      let stuAppsRes = await fetch(
+        `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,gigs(id,title,work_date,hours,hours_text,start_time,end_time,scheduling_mode)`,
+        { headers }
+      );
+      if (!stuAppsRes.ok) {
+        stuAppsRes = await fetch(
+          `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,gigs(id,title,work_date,hours,hours_text,start_time,end_time)`,
+          { headers }
+        );
+      }
+      const stuApps = stuAppsRes.ok ? await stuAppsRes.json().catch(() => []) : [];
+      const gigLookup = {};
+      for (const sa of Array.isArray(stuApps) ? stuApps : []) {
+        if (sa?.gigs?.id) gigLookup[sa.gigs.id] = { ...sa.gigs, d: sa.gigs.work_date, t: sa.gigs.title };
+      }
+      const check = validateStudentShiftSelection(
+        gig,
+        { startTime: req.body?.startTime, endTime: req.body?.endTime, workDate: gig.work_date },
+        {
+          timeline: timeline || buildShiftCoverageTimeline(gig, []),
+          studentApps: Array.isArray(stuApps) ? stuApps : [],
+          gigLookup,
+        }
+      );
+      return res.status(check.ok ? 200 : 409).json({
+        ok: check.ok,
+        error: check.errors[0] || "",
+        validation: check,
+        coverage: sanitizeCoverageForPublic(timeline),
+      });
+    }
+
+    if (gig.employer_id !== user.id) {
+      if (action !== "modify_schedule") {
+        return res.status(403).json({ ok: false, error: "Only the gig employer can validate staffing actions" });
+      }
+    }
+
+    const gigApps = await fetchSupabaseAppsForGig(gigId, token);
+
+    if (action === "mark_filled") {
+      const verdict = canMarkGigFullyStaffed(gig, gigApps);
+      return res.status(verdict.allowed ? 200 : 409).json({
+        ok: verdict.allowed,
+        error: verdict.reason,
+        uncoveredGaps: verdict.uncoveredGaps,
+        coverage: sanitizeCoverageForPublic(verdict.timeline),
+      });
+    }
+
+    if (action === "increase_limit") {
+      const verdict = validateTotalWorkerLimitIncrease(
+        gig,
+        req.body?.newLimit,
+        gigApps,
+        req.body?.explicitApproval === true || req.body?.approvedExplicitly === true
+      );
+      return res.status(verdict.ok ? 200 : 409).json({
+        ok: verdict.ok,
+        error: verdict.reason,
+        verdict,
+      });
+    }
+
+    if (action === "accept_partial") {
+      const verdict = canAcceptPartialCoverage(gig, gigApps);
+      return res.status(verdict.allowed ? 200 : 409).json({
+        ok: verdict.allowed,
+        error: verdict.reason,
+        estimatedServiceFeePhp: verdict.estimatedServiceFeePhp || 0,
+        uncoveredGaps: verdict.uncoveredGaps || [],
+        coverage: sanitizeCoverageForPublic(verdict.timeline),
+      });
+    }
+
+    const appId = Number(req.body?.applicationId ?? req.body?.appId);
+    const targetApp = gigApps.find((a) => Number(a.id) === appId);
+    if (!targetApp) {
+      return res.status(404).json({ ok: false, error: "Application not found" });
+    }
+
+    if (action === "accept") {
+      const candidate = {
+        ...targetApp,
+        assigned_start: req.body?.startTime || targetApp.assigned_start || targetApp.avail_start,
+        assigned_end: req.body?.endTime || targetApp.assigned_end || targetApp.avail_end,
+      };
+      const fit = evaluateApplicantCoverageFit(candidate, gig, gigApps, [], {});
+      return res.status(fit.canAccept ? 200 : 409).json({
+        ok: fit.canAccept,
+        error: fit.blockReason,
+        fit,
+        settings: getGigStaffingSettings(gig),
+      });
+    }
+
+    if (action === "modify_schedule" || action === "adjust_schedule") {
+      const check = validateScheduleModificationRequest(
+        targetApp,
+        gig,
+        req.body?.newStart ?? req.body?.startTime,
+        req.body?.newEnd ?? req.body?.endTime,
+        { checkCapacity: action === "adjust_schedule" ? true : !!req.body?.checkCapacity, gigApps }
+      );
+      return res.status(check.ok ? 200 : 409).json({
+        ok: check.ok,
+        error: check.reason,
+        modification: check,
+      });
+    }
+
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("Shift validate error:", err);
+    return res.status(502).json({ ok: false, error: "Validation service unavailable" });
+  }
+});
+
 // CSV export for Google Sheets (ported from functions/api/export.js)
 
 app.get("/api/export", async (req, res) => {
@@ -415,24 +703,28 @@ app.post("/api/payout-checkout", async (req, res) => {
       }
       const vJson = await vRes.json();
       const attrs = vJson?.data?.attributes || {};
-      if (attrs.metadata?.uid && attrs.metadata.uid !== user.id) {
-        return res.status(403).json({ error: "Session ownership mismatch" });
+      const expectedKind = req.body?.expectedKind ? String(req.body.expectedKind) : "";
+      const verdict = verifyPayMongoCheckoutSessionResult(attrs, user.id, expectedKind);
+      if (!verdict.ok) {
+        return res.status(verdict.status).json({ error: verdict.error });
       }
-      const piStatus = attrs.payment_intent?.attributes?.status;
-      const payments = Array.isArray(attrs.payments) ? attrs.payments : [];
-      const paid = piStatus === "succeeded" || payments.some((p) => p?.attributes?.status === "paid");
       return res.json({
         ok: true,
-        paid,
-        status: piStatus || attrs.status || "unknown",
-        referenceNumber: attrs.reference_number || "",
-        metadata: attrs.metadata || {},
+        paid: verdict.paid,
+        status: verdict.payState,
+        kind: verdict.kind,
+        amountPhp: verdict.amountPhp,
+        gigsCount: verdict.gigsCount,
+        appId: verdict.appId,
+        sessionId,
+        referenceNumber: verdict.referenceNumber,
+        metadata: verdict.metadata,
       });
     }
 
     if (kind === "fee_settlement") {
       const aRes = await fetch(
-        `${SB_URL}/rest/v1/applications?status=eq.Completed&fee_paid=eq.false&select=id,pay_status,note,gig_id,gigs!inner(id,employer_id)&gigs.employer_id=eq.${encodeURIComponent(user.id)}`,
+        `${SB_URL}/rest/v1/applications?status=eq.Completed&fee_paid=eq.false&select=id,pay_status,fee_waived,note,gig_id,gigs!inner(id,employer_id)&gigs.employer_id=eq.${encodeURIComponent(user.id)}`,
         { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
       );
       if (!aRes.ok) return res.status(403).json({ error: "Could not compute unpaid platform fees" });
@@ -452,10 +744,16 @@ app.post("/api/payout-checkout", async (req, res) => {
         itemName: summary.label,
         amountPhp: summary.amountPhp,
         paymentMethods: ["gcash", "paymaya", "qrph", "dob", "card"],
-        successUrl: `${base}/employer?fee_paid=1&gigs=${dueCount}&ref=${encodeURIComponent(ref)}&session_id={CHECKOUT_SESSION_ID}`,
+        successUrl: `${base}/employer?fee_paid=1&session_id={CHECKOUT_SESSION_ID}`,
         cancelUrl: `${base}/employer`,
         referenceNumber: ref,
-        metadata: { kind: "fee_settlement", uid: user.id, gigsCount: String(dueCount), ref },
+        metadata: {
+          kind: "fee_settlement",
+          uid: user.id,
+          gigsCount: String(dueCount),
+          expectedAmountPhp: String(summary.amountPhp),
+          ref,
+        },
       });
       if (!out.ok) return res.status(502).json({ error: out.error });
       return res.json(out);
@@ -466,10 +764,16 @@ app.post("/api/payout-checkout", async (req, res) => {
     if (!Number.isInteger(appId) || appId <= 0) {
       return res.status(400).json({ error: "Invalid application ID" });
     }
-    const aRes = await fetch(
-      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time)`,
+    let aRes = await fetch(
+      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type,scheduling_mode)`,
       { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
     );
+    if (!aRes.ok) {
+      aRes = await fetch(
+        `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,availability,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type)`,
+        { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+      );
+    }
     if (!aRes.ok) return res.status(403).json({ error: "Could not verify gig application" });
     const rows = await aRes.json();
     const appRow = Array.isArray(rows) ? rows[0] : null;
@@ -483,7 +787,7 @@ app.post("/api/payout-checkout", async (req, res) => {
       return res.status(400).json({ error: "This payout is already confirmed" });
     }
 
-    const amountPhp = calculatePay(appRow.gigs);
+    const amountPhp = calculateApplicationPay(appRow, appRow.gigs);
     if (amountPhp < 20) {
       return res.status(400).json({ error: "Online checkout requires at least ₱20" });
     }
@@ -498,7 +802,12 @@ app.post("/api/payout-checkout", async (req, res) => {
       successUrl: `${base}/employer?paid=${appId}&session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${base}/employer`,
       referenceNumber: `GIGLET-${appId}`,
-      metadata: { kind: "payout", uid: user.id, appId: String(appId) },
+      metadata: {
+        kind: "payout",
+        uid: user.id,
+        appId: String(appId),
+        expectedAmountPhp: String(amountPhp),
+      },
     });
     if (!out.ok) return res.status(502).json({ error: out.error });
     return res.json(out);

@@ -449,7 +449,7 @@ export function computePayoutSummary(apps = [], gigLookup = {}) {
   for (const a of list) {
     if (!a) continue;
     const g = getGig(a.gig_id);
-    const amount = g ? calculatePay(g) : 0;
+    const amount = g ? calculateApplicationPay(a, g) : 0;
     if (a.status === "Accepted") {
       upcomingCount += 1;
       upcoming += amount;
@@ -983,7 +983,7 @@ export function computeAdminRevenueSummary(apps = [], gigs = [], employers = [],
     if (!a || a.status !== "Completed") continue;
     completedCount += 1;
     const g = gigById.get(a.gig_id);
-    const pay = g ? calculatePay(g) : 0;
+    const pay = g ? calculateApplicationPay(a, g) : 0;
     totalGmv += pay;
     const isPaid = Boolean(a.fee_paid);
     if (isPaid) collectedCount += 1;
@@ -1345,7 +1345,7 @@ export function buildSouthCotabatoPayInsights(gigs = [], completedApps = [], opt
   for (const a of apps) {
     if (!a || a.status !== "Completed") continue;
     const g = gigMap.get(a.gig_id);
-    if (g) earnedPhp += calculatePay(g);
+    if (g) earnedPhp += calculateApplicationPay(a, g);
   }
 
   return {
@@ -1706,7 +1706,20 @@ export function validateGigPostingInput(input = {}, employerProfile = null, exis
   const startTime = String(input.start_time ?? input.stt ?? "").trim();
   const endTime = String(input.end_time ?? input.ett ?? "").trim();
   const rate = Number(input.rate ?? input.r ?? 0);
-  const slots = Number(input.slots ?? input.n ?? 0);
+  const rawSlots = Number(input.slots ?? input.n ?? 0);
+  const hasExplicitSim = input.simultaneous_staff != null || input.sim != null;
+  const hasExplicitTwl = input.total_worker_limit != null || input.twl != null;
+  const rawSim = hasExplicitSim
+    ? Number(input.simultaneous_staff ?? input.sim)
+    : hasExplicitTwl
+      ? (input.slots != null && Number(input.slots) > 0 && Number(input.slots) !== Number(input.total_worker_limit ?? input.twl) ? Number(input.slots) : 1)
+      : rawSlots;
+  const rawTwl = hasExplicitTwl
+    ? Number(input.total_worker_limit ?? input.twl)
+    : rawSlots;
+  const simultaneousStaff = Number.isFinite(rawSim) && rawSim > 0 ? Math.round(rawSim) : 0;
+  const totalWorkerLimit = Number.isFinite(rawTwl) && rawTwl > 0 ? Math.round(rawTwl) : 0;
+  const schedulingMode = normalizeSchedulingMode(input.scheduling_mode ?? input.sm);
 
   if (employerProfile && employerProfile.email_verified === false) {
     errors.push("Verify your email address first before publishing a gig.");
@@ -1723,18 +1736,34 @@ export function validateGigPostingInput(input = {}, employerProfile = null, exis
   if (reqs.length < 3) {
     errors.push("Disclose job requirements before posting (write 'None / beginner-friendly' if no prerequisites).");
   }
-  if (!Number.isInteger(slots) || slots < 1 || slots > 50) {
-    errors.push("Specify how many workers are needed (between 1 and 50).");
+  if (!Number.isInteger(simultaneousStaff) || simultaneousStaff < 1 || simultaneousStaff > 50) {
+    errors.push("Specify simultaneous workers needed per interval (between 1 and 50).");
+  }
+  if (!Number.isInteger(totalWorkerLimit) || totalWorkerLimit < 1 || totalWorkerLimit > 50) {
+    errors.push("Specify your Total Worker Limit (maximum unique students to hire, between 1 and 50).");
+  }
+  if (
+    Number.isInteger(simultaneousStaff) &&
+    Number.isInteger(totalWorkerLimit) &&
+    simultaneousStaff >= 1 &&
+    totalWorkerLimit >= 1 &&
+    totalWorkerLimit < simultaneousStaff
+  ) {
+    errors.push("Total Worker Limit must be at least equal to your Simultaneous Staffing Requirement.");
+  }
+  if (!["full", "flexible"].includes(schedulingMode)) {
+    errors.push("Choose Full-Shift or Flexible/Split-Shift scheduling.");
   }
   if (!Number.isFinite(rate) || rate < MIN_RATE) {
     errors.push(`Minimum hourly rate is ₱${MIN_RATE}/hr.`);
   }
   const sMin = toClockMinutes(startTime);
   const eMin = toClockMinutes(endTime);
+  let hrs = 0;
   if (sMin == null || eMin == null || eMin <= sMin) {
     errors.push("Provide valid start and end times (end time must be after start time).");
   } else {
-    const hrs = (eMin - sMin) / 60;
+    hrs = Math.round(((eMin - sMin) / 60) * 100) / 100;
     if (hrs < 0.5 || hrs > 8) errors.push("Shift length must be between 0.5 and 8 hours.");
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate) || workDate < todayIso) {
@@ -1758,43 +1787,123 @@ export function validateGigPostingInput(input = {}, employerProfile = null, exis
   if (safety.risk === "block") {
     errors.push(...safety.reasons);
   }
+  const safeSim = Number.isInteger(simultaneousStaff) && simultaneousStaff > 0 ? simultaneousStaff : 1;
+  const safeTwl = Number.isInteger(totalWorkerLimit) && totalWorkerLimit > 0 ? Math.max(safeSim, totalWorkerLimit) : safeSim;
   return {
     ok: errors.length === 0,
     errors: [...new Set(errors)],
     flagReasons: safety.risk === "flag" ? safety.reasons : [],
+    schedulingMode,
+    simultaneousStaff: safeSim,
+    totalWorkerLimit: safeTwl,
+    feePerCompletedWorker: FEE,
+    estimatedMaxFeePhp: safeTwl * FEE,
+    capacitySummary: {
+      hours: hrs,
+      slots: safeSim,
+      simultaneousStaff: safeSim,
+      totalWorkerLimit: safeTwl,
+      totalWorkerHours: Math.round(hrs * safeSim * 100) / 100,
+      estimatedMaxFeePhp: safeTwl * FEE,
+    },
   };
 }
 
 export function canEditGigCommercialTerms(gig, apps = []) {
   if (!gig) return { locked: false, lockedFields: [], reason: "" };
   const activeAccepted = (Array.isArray(apps) ? apps : []).filter(
-    (a) => a && a.gig_id === gig.id && (a.status === "Accepted" || a.status === "Completed")
+    (a) => a && a.gig_id === gig.id && (a.status === "Accepted" || a.status === "Completed") && !a.no_show
   );
   if (!activeAccepted.length) {
     return { locked: false, lockedFields: [], reason: "" };
   }
   return {
     locked: true,
-    lockedFields: ["rate", "hours", "start_time", "end_time", "work_date", "slots", "description"],
+    lockedFields: ["rate", "hours", "start_time", "end_time", "work_date", "slots", "simultaneous_staff", "total_worker_limit", "description"],
     acceptedCount: activeAccepted.length,
-    reason: `Wage rate, schedule, slots, and core duties are locked once ${activeAccepted.length} Gigler${activeAccepted.length === 1 ? " is" : "s are"} Accepted. You may only adjust perks or close/re-post.`,
+    reason: `Wage rate, shift schedule, simultaneous staffing, and Total Worker Limit are locked once ${activeAccepted.length} Gigler${activeAccepted.length === 1 ? " is" : "s are"} Accepted. Increasing Total Worker Limit requires explicit approval.`,
   };
 }
 
-export function computeSlotAvailability(gig, apps = []) {
-  const slots = Math.max(1, Number(gig?.n ?? gig?.slots ?? 1) || 1);
+export function computeSlotAvailability(gig, apps = [], publicCoverage = null) {
+  const settings = getGigStaffingSettings(gig);
+  const slots = settings.simultaneousStaff;
+  const totalWorkerLimit = settings.totalWorkerLimit;
+  const sm = getGigSchedulingMode(gig);
   const forGig = (Array.isArray(apps) ? apps : []).filter((a) => a && a.gig_id === gig?.id);
-  const acceptedCount = forGig.filter((a) => a.status === "Accepted" || a.status === "Completed").length;
+  const hasFullAppVisibility = forGig.some((a) => ["Accepted", "Completed"].includes(a.status));
+
+  if (sm === "flexible") {
+    const timeline =
+      publicCoverage && Array.isArray(publicCoverage.intervals) && publicCoverage.intervals.length
+        ? publicCoverage
+        : buildShiftCoverageTimeline(gig, forGig);
+    const waitlistedCount = forGig.filter((a) => a.status === "Waitlisted").length;
+    const uniqueAcceptedCount = timeline.uniqueAcceptedCount ?? timeline.acceptedAppsCount ?? forGig.filter((a) => (a.status === "Accepted" || a.status === "Completed") && !a.no_show).length;
+    const remainingWorkerSlots = Math.max(0, totalWorkerLimit - uniqueAcceptedCount);
+    const totalWorkerLimitReached = remainingWorkerSlots <= 0;
+    const isFull = Boolean(timeline.isFullyStaffed);
+    const partialCoverageAccepted = Boolean(settings.partialCoverageAccepted || timeline.partialCoverageAccepted);
+    const minAccepted = timeline.intervals.length
+      ? Math.min(...timeline.intervals.map((iv) => iv.acceptedCount))
+      : 0;
+    const maxRemaining = timeline.intervals.length
+      ? Math.max(...timeline.intervals.map((iv) => iv.remainingPositions))
+      : slots;
+    return {
+      slots,
+      simultaneousStaff: slots,
+      totalWorkerLimit,
+      uniqueAcceptedCount,
+      remainingWorkerSlots,
+      totalWorkerLimitReached,
+      partialCoverageAccepted,
+      canCoverRemainingWithLimit: Boolean(timeline.canCoverRemainingWithLimit),
+      cannotCoverReason: timeline.cannotCoverReason || "",
+      schedulingMode: sm,
+      acceptedCount: uniqueAcceptedCount,
+      waitlistedCount,
+      remainingSlots: isFull || totalWorkerLimitReached || partialCoverageAccepted ? 0 : Math.min(maxRemaining, remainingWorkerSlots),
+      minOccupied: minAccepted,
+      isFull: isFull || totalWorkerLimitReached || partialCoverageAccepted,
+      isFullyStaffed: isFull,
+      shouldWaitlist: isFull || totalWorkerLimitReached || partialCoverageAccepted,
+      coveragePct: timeline.coveragePct,
+      understaffedGaps: timeline.understaffedGaps,
+      intervals: timeline.intervals,
+    };
+  }
+
+  let acceptedCount = forGig.filter((a) => (a.status === "Accepted" || a.status === "Completed") && !a.no_show).length;
+  if (!hasFullAppVisibility && publicCoverage && Number.isFinite(Number(publicCoverage.uniqueAcceptedCount ?? publicCoverage.acceptedCount))) {
+    acceptedCount = Math.max(acceptedCount, Number(publicCoverage.uniqueAcceptedCount ?? publicCoverage.acceptedCount));
+  }
   const waitlistedCount = forGig.filter((a) => a.status === "Waitlisted").length;
-  const remainingSlots = Math.max(0, slots - acceptedCount);
+  const remainingWorkerSlots = Math.max(0, totalWorkerLimit - acceptedCount);
+  const totalWorkerLimitReached = remainingWorkerSlots <= 0;
+  const remainingSimultaneous = Math.max(0, slots - acceptedCount);
+  const remainingSlots = settings.partialCoverageAccepted ? 0 : Math.min(remainingSimultaneous, remainingWorkerSlots);
   const isFull = acceptedCount >= slots;
   return {
     slots,
+    simultaneousStaff: slots,
+    totalWorkerLimit,
+    uniqueAcceptedCount: acceptedCount,
+    remainingWorkerSlots,
+    totalWorkerLimitReached,
+    partialCoverageAccepted: settings.partialCoverageAccepted,
+    canCoverRemainingWithLimit: isFull || remainingWorkerSlots >= remainingSimultaneous,
+    cannotCoverReason: !isFull && totalWorkerLimitReached ? `Total Worker Limit reached (${acceptedCount}/${totalWorkerLimit}).` : "",
+    schedulingMode: sm,
     acceptedCount,
     waitlistedCount,
     remainingSlots,
-    isFull,
-    shouldWaitlist: isFull,
+    isFull: isFull || totalWorkerLimitReached || settings.partialCoverageAccepted,
+    isFullyStaffed: isFull,
+    shouldWaitlist: isFull || totalWorkerLimitReached || settings.partialCoverageAccepted,
+    coveragePct: isFull ? 100 : Math.min(100, Math.round((acceptedCount / slots) * 100)),
+    understaffedGaps: [],
+    intervals: [],
   };
 }
 
@@ -1807,13 +1916,14 @@ export function validateCheckInWindow(gig, app, nowDate = new Date()) {
     return { ok: false, status: "already_used", lateMinutes: 0, isLate: false, reason: "4-digit check-in PIN already used for this shift." };
   }
   const ds = String(gig.d ?? gig.work_date ?? "");
-  const st = String(gig.stt ?? gig.start_time ?? "08:00");
-  const et = String(gig.ett ?? gig.end_time ?? "17:00");
+  const win = parseAppTimeWindow(app, gig);
+  const st = win.startTime || String(gig.stt ?? gig.start_time ?? "08:00");
+  const et = win.endTime || String(gig.ett ?? gig.end_time ?? "17:00");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) {
     return { ok: true, status: "on_time", lateMinutes: 0, isLate: false, reason: "" };
   }
-  const sMin = toClockMinutes(st) ?? 8 * 60;
-  const eMin = toClockMinutes(et) ?? 17 * 60;
+  const sMin = win.startMin ?? toClockMinutes(st) ?? 8 * 60;
+  const eMin = win.endMin ?? toClockMinutes(et) ?? 17 * 60;
   const [y, m, d] = ds.split("-").map(Number);
   const startMs = new Date(y, m - 1, d, Math.floor(sMin / 60), sMin % 60, 0).getTime();
   const endMs = new Date(y, m - 1, d, Math.floor(eMin / 60), eMin % 60, 0).getTime();
@@ -1895,7 +2005,7 @@ export function computeInvoiceBillingSummary(apps = [], gigs = [], employerId = 
     }
     if (a.status !== "Completed") continue;
 
-    const wages = calculatePay(g);
+    const wages = calculateApplicationPay(a, g);
     studentWagesPhp += wages;
     const isPaid = Boolean(a.fee_paid);
     const isWaived = Boolean(a.fee_waived);
@@ -1923,11 +2033,14 @@ export function computeInvoiceBillingSummary(apps = [], gigs = [], employerId = 
     }
     if (isDisputed) disputedCount += 1;
 
+    const appWin = parseAppTimeWindow(a, g);
     lineItems.push({
       appId: a.id,
       gigId: g.id,
       gigTitle: g.t || g.title || "Gig",
       workDate: g.d || g.work_date || "",
+      assignedSchedule: `${formatClockLabel(appWin.startTime)} – ${formatClockLabel(appWin.endTime)}`,
+      workerHours: computeApplicationHours(a, g),
       studentId: a.student_id,
       wagesPhp: wages,
       feePhp: fee,
@@ -2904,7 +3017,8 @@ export function computeDispatchItems(apps = [], gigs = [], roleName = "student",
       stepIndex,
       workerName: workerProfile.full_name || "Gigler",
       employerName: empProfile.business_name || empProfile.full_name || "Employer",
-      payAmount: calculatePay(g),
+      payAmount: calculateApplicationPay(a, g),
+      assignedWindow: parseAppTimeWindow(a, g),
       pin: a.check_in_code || generateCheckInCode(g.id, a.student_id),
     });
   }
@@ -2942,22 +3056,28 @@ export function computeEmployerFeeSamples(counts = [1, 2, 3, 5], feePerGig = FEE
   });
 }
 
-export function estimateGigCostBreakdown({ rate = MIN_RATE, hours = 4, workers = 1, feePerGig = FEE } = {}) {
+export function estimateGigCostBreakdown({ rate = MIN_RATE, hours = 4, workers = 1, simultaneousStaff = null, totalWorkerLimit = null, expectedWorkers = null, feePerGig = FEE } = {}) {
   const r = Math.max(0, Number(rate) || 0);
   const h = Math.max(0, Number(hours) || 0);
-  const w = Math.max(1, Math.round(Number(workers) || 1));
+  const sim = Math.max(1, Math.round(Number(simultaneousStaff ?? workers) || 1));
+  const twl = Math.max(sim, Math.round(Number(totalWorkerLimit ?? workers ?? sim) || sim));
+  const exp = expectedWorkers != null ? Math.max(0, Math.round(Number(expectedWorkers) || 0)) : twl;
   const f = Math.max(0, Number(feePerGig) || FEE);
-  const wagePerWorker = Math.round(r * h);
-  const totalStudentWages = wagePerWorker * w;
-  const maxPlatformFee = w * f;
+  const wagePerFullShift = Math.round(r * h);
+  const totalStudentWages = wagePerFullShift * sim;
+  const maxPlatformFee = exp * f;
   return {
     rate: r,
     hours: h,
-    workers: w,
-    wagePerWorker,
+    workers: exp,
+    simultaneousStaff: sim,
+    totalWorkerLimit: twl,
+    expectedWorkers: exp,
+    wagePerWorker: wagePerFullShift,
     totalStudentWages,
     feePerWorker: f,
     maxPlatformFee,
+    estimatedServiceFeePhp: maxPlatformFee,
     totalOutlayIfAllComplete: totalStudentWages + maxPlatformFee,
   };
 }
@@ -3012,4 +3132,901 @@ export function canSubmitGigReview(app, reviewerId, gig = null) {
   return { allowed: true, reason: "" };
 }
 
+/* ============================================================================
+ * Smart Shift Coverage & Live Shift Availability Engine
+ * ============================================================================ */
 
+export const SCHEDULING_MODES = {
+  full: {
+    id: "full",
+    label: "Full-Shift",
+    shortLabel: "Full-Shift",
+    description: "Workers must cover the entire posted schedule from start to end.",
+  },
+  flexible: {
+    id: "flexible",
+    label: "Flexible / Split-Shift",
+    shortLabel: "Split-Shift",
+    description: "Applicants choose their available time range within your shift; Giglet tracks interval staffing.",
+  },
+};
+
+export const SHIFT_INTERVAL_STEP_MIN = 30;
+
+export function normalizeSchedulingMode(mode) {
+  const s = String(mode || "full").trim().toLowerCase();
+  return s === "flexible" || s === "split" || s === "split_shift" ? "flexible" : "full";
+}
+
+export function getGigSchedulingMode(gig) {
+  return normalizeSchedulingMode(gig?.scheduling_mode ?? gig?.sm ?? "full");
+}
+
+export function minutesToHHMM(mins) {
+  const m = Math.max(0, Math.min(24 * 60, Math.round(Number(mins) || 0)));
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return `${String(h).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+export function getGigBoundsMinutes(gig) {
+  if (!gig) return { startMin: 9 * 60, endMin: 12 * 60, startTime: "09:00", endTime: "12:00", hours: 3 };
+  let startMin = parseTimeToken(gig.stt || gig.start_time);
+  let endMin = parseTimeToken(gig.ett || gig.end_time);
+  if (startMin == null || endMin == null || endMin <= startMin) {
+    const ht = String(gig.h || gig.hours_text || "");
+    const parts = ht.split(/\s*(?:-|–|—|to)\s*/i);
+    if (parts.length === 2) {
+      startMin = parseTimeToken(parts[0]);
+      endMin = parseTimeToken(parts[1]);
+    }
+  }
+  if (startMin == null || endMin == null || endMin <= startMin) {
+    startMin = 9 * 60;
+    const hrs = Math.max(0.5, Number(gig.hr ?? gig.hours ?? 3) || 3);
+    endMin = Math.min(23 * 60 + 30, startMin + Math.round(hrs * 60));
+  }
+  return {
+    startMin,
+    endMin,
+    startTime: minutesToHHMM(startMin),
+    endTime: minutesToHHMM(endMin),
+    hours: Math.round(((endMin - startMin) / 60) * 100) / 100,
+  };
+}
+
+export function parseAppTimeWindow(app, gig = null) {
+  const bounds = getGigBoundsMinutes(gig);
+  if (!app) {
+    return {
+      startMin: bounds.startMin,
+      endMin: bounds.endMin,
+      startTime: bounds.startTime,
+      endTime: bounds.endTime,
+      hours: bounds.hours,
+      isPartial: false,
+      source: "gig_default",
+    };
+  }
+  let sMin = parseTimeToken(app.assigned_start || app.avail_start || app.start_time);
+  let eMin = parseTimeToken(app.assigned_end || app.avail_end || app.end_time);
+  let source = app.assigned_start ? "assigned" : app.avail_start ? "selected" : "availability";
+
+  if ((sMin == null || eMin == null || eMin <= sMin) && app.availability) {
+    const raw = String(app.availability);
+    const rangeMatch = raw.match(/(\d{1,2}(?::\d{2})?\s*(?:AM|PM|NN|MN)?)\s*(?:-|–|—|to)\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM|NN|MN)?)/i);
+    if (rangeMatch) {
+      sMin = parseTimeToken(rangeMatch[1]);
+      eMin = parseTimeToken(rangeMatch[2]);
+    }
+  }
+
+  if (sMin == null || eMin == null || eMin <= sMin) {
+    sMin = bounds.startMin;
+    eMin = bounds.endMin;
+    source = "gig_default";
+  } else if (gig) {
+    sMin = Math.max(bounds.startMin, Math.min(bounds.endMin - 30, sMin));
+    eMin = Math.min(bounds.endMin, Math.max(sMin + 15, eMin));
+  }
+
+  const hours = Math.round(((eMin - sMin) / 60) * 100) / 100;
+  const isPartial = Boolean(gig && (sMin > bounds.startMin || eMin < bounds.endMin));
+  return {
+    startMin: sMin,
+    endMin: eMin,
+    startTime: minutesToHHMM(sMin),
+    endTime: minutesToHHMM(eMin),
+    hours,
+    isPartial,
+    source,
+  };
+}
+
+export function computeApplicationHours(app, gig = null) {
+  const recorded = Number(app?.actual_hours);
+  if (Number.isFinite(recorded) && recorded > 0) {
+    return Math.round(recorded * 100) / 100;
+  }
+  if (app && (app.assigned_start || app.avail_start || app.availability)) {
+    const win = parseAppTimeWindow(app, gig);
+    if (win.hours > 0) return win.hours;
+  }
+  return computeEffectiveHours(gig);
+}
+
+export function calculateApplicationPay(app, gig = null, customHours = null) {
+  if (!gig) return 0;
+  if (customHours != null) {
+    return calculatePay(gig, customHours);
+  }
+  const compType = (gig.ct || gig.comp_type) === "fixed" ? "fixed" : "hourly";
+  const hrs = computeApplicationHours(app, gig);
+  if (compType === "fixed" && gig) {
+    const fullHrs = Math.max(0.5, computeEffectiveHours(gig));
+    const ratio = Math.min(1, hrs / fullHrs);
+    return Math.round(calculatePay(gig, fullHrs) * ratio);
+  }
+  return calculatePay(gig, hrs);
+}
+
+export function getGigStaffingSettings(gig) {
+  const explicitSim = gig?.simultaneous_staff ?? gig?.sim;
+  const explicitTwl = gig?.total_worker_limit ?? gig?.twl;
+  const legacyCount = gig?.n ?? gig?.slots;
+  const simultaneousStaff = Math.max(
+    1,
+    Math.round(Number(explicitSim ?? (explicitTwl != null ? 1 : legacyCount) ?? 1) || 1)
+  );
+  const totalWorkerLimit = Math.max(
+    1,
+    Math.round(Number(explicitTwl ?? legacyCount ?? simultaneousStaff) || simultaneousStaff)
+  );
+  const partialCoverageAccepted = Boolean(gig?.partial_coverage_accepted ?? gig?.pca ?? false);
+  return {
+    simultaneousStaff,
+    totalWorkerLimit,
+    partialCoverageAccepted,
+  };
+}
+
+function countUniqueWorkers(apps = []) {
+  const seen = new Set();
+  let anonymousCount = 0;
+  for (const a of Array.isArray(apps) ? apps : []) {
+    if (!a) continue;
+    if (a.student_id != null && String(a.student_id).trim() !== "") {
+      seen.add(String(a.student_id));
+    } else {
+      anonymousCount += 1;
+    }
+  }
+  return seen.size + anonymousCount;
+}
+
+function buildFeasibilitySummary({ isFullyStaffed, intervals, understaffedGaps, simultaneousStaff, totalWorkerLimit, uniqueAcceptedCount, partialCoverageAccepted }) {
+  const remainingWorkerSlots = Math.max(0, totalWorkerLimit - uniqueAcceptedCount);
+  const totalWorkerLimitReached = remainingWorkerSlots <= 0;
+  const maxIntervalGapNeed = intervals.length ? Math.max(...intervals.map((iv) => iv.remainingPositions), 0) : 0;
+  const peakIntervalRemaining = maxIntervalGapNeed;
+
+  let feasibilityStatus = "open";
+  let canCoverRemainingWithLimit = true;
+  let cannotCoverReason = "";
+
+  if (isFullyStaffed) {
+    feasibilityStatus = "full";
+    canCoverRemainingWithLimit = true;
+  } else if (totalWorkerLimit < simultaneousStaff) {
+    feasibilityStatus = "limit_below_simultaneous";
+    canCoverRemainingWithLimit = false;
+    cannotCoverReason = `Total Worker Limit (${totalWorkerLimit}) is lower than your simultaneous staffing requirement (${simultaneousStaff}/interval).`;
+  } else if (totalWorkerLimitReached) {
+    feasibilityStatus = "limit_reached_partial";
+    canCoverRemainingWithLimit = false;
+    const gapPreview = understaffedGaps.slice(0, 2).map((g) => g.label).join(", ");
+    const more = understaffedGaps.length > 2 ? ` + ${understaffedGaps.length - 2} more` : "";
+    cannotCoverReason = `Total Worker Limit reached (${uniqueAcceptedCount}/${totalWorkerLimit} unique students hired), leaving ${understaffedGaps.length} uncovered interval${understaffedGaps.length === 1 ? "" : "s"}${gapPreview ? ` (${gapPreview}${more})` : ""}. Adjust worker schedules, explicitly approve a limit increase, or accept partial coverage.`;
+  } else if (remainingWorkerSlots < maxIntervalGapNeed) {
+    feasibilityStatus = "limit_insufficient";
+    canCoverRemainingWithLimit = false;
+    const hardest = intervals.find((iv) => iv.remainingPositions === maxIntervalGapNeed);
+    cannotCoverReason = `Only ${remainingWorkerSlots} unique worker slot${remainingWorkerSlots === 1 ? "" : "s"} left (limit ${uniqueAcceptedCount}/${totalWorkerLimit}), but ${hardest ? hardest.label : "an interval"} needs ${maxIntervalGapNeed} more simultaneous workers. Adjust existing schedules or approve a higher Total Worker Limit.`;
+  }
+
+  return {
+    totalWorkerLimit,
+    simultaneousStaff,
+    uniqueAcceptedCount,
+    remainingWorkerSlots,
+    totalWorkerLimitReached,
+    maxIntervalGapNeed,
+    peakIntervalRemaining,
+    partialCoverageAccepted,
+    canCoverRemainingWithLimit,
+    feasibilityStatus,
+    cannotCoverReason,
+  };
+}
+
+export function buildShiftCoverageTimeline(gig, apps = [], opts = {}) {
+  const stepMin = Math.max(15, Number(opts.stepMin) || SHIFT_INTERVAL_STEP_MIN);
+  const bounds = getGigBoundsMinutes(gig);
+  const settings = getGigStaffingSettings(gig);
+  const requiredStaff = settings.simultaneousStaff;
+  const totalWorkerLimit = settings.totalWorkerLimit;
+  const schedulingMode = getGigSchedulingMode(gig);
+  const forGig = (Array.isArray(apps) ? apps : []).filter((a) => a && (!gig?.id || a.gig_id === gig.id));
+
+  const acceptedApps = forGig.filter((a) => (a.status === "Accepted" || a.status === "Completed") && !a.no_show);
+  const pendingApps = forGig.filter((a) => a.status === "Pending");
+  const waitlistedApps = forGig.filter((a) => a.status === "Waitlisted");
+  const uniqueAcceptedCount = countUniqueWorkers(acceptedApps);
+
+  const acceptedWindows = acceptedApps.map((a) => parseAppTimeWindow(a, gig));
+  const pendingWindows = pendingApps.map((a) => parseAppTimeWindow(a, gig));
+  const waitlistedWindows = waitlistedApps.map((a) => parseAppTimeWindow(a, gig));
+
+  const intervals = [];
+  for (let cur = bounds.startMin; cur < bounds.endMin; cur += stepMin) {
+    const nxt = Math.min(bounds.endMin, cur + stepMin);
+    const acceptedCount = acceptedWindows.filter((w) => w.startMin < nxt && w.endMin > cur).length;
+    const pendingCount = pendingWindows.filter((w) => w.startMin < nxt && w.endMin > cur).length;
+    const waitlistedCount = waitlistedWindows.filter((w) => w.startMin < nxt && w.endMin > cur).length;
+    const remainingPositions = Math.max(0, requiredStaff - acceptedCount);
+    const status = acceptedCount >= requiredStaff ? "full" : acceptedCount > 0 ? "partial" : "open";
+    const startTime = minutesToHHMM(cur);
+    const endTime = minutesToHHMM(nxt);
+    intervals.push({
+      startMin: cur,
+      endMin: nxt,
+      startTime,
+      endTime,
+      label: `${formatClockLabel(startTime)} – ${formatClockLabel(endTime)}`,
+      requiredStaff,
+      acceptedCount,
+      pendingCount,
+      waitlistedCount,
+      remainingPositions,
+      status,
+    });
+  }
+
+  const understaffedGaps = [];
+  for (const iv of intervals) {
+    if (iv.remainingPositions <= 0) continue;
+    const prev = understaffedGaps[understaffedGaps.length - 1];
+    if (prev && prev.endMin === iv.startMin && prev.remainingPositions === iv.remainingPositions) {
+      prev.endMin = iv.endMin;
+      prev.endTime = iv.endTime;
+      prev.label = `${formatClockLabel(prev.startTime)} – ${formatClockLabel(prev.endTime)}`;
+      prev.hours = Math.round(((prev.endMin - prev.startMin) / 60) * 100) / 100;
+    } else {
+      understaffedGaps.push({
+        startMin: iv.startMin,
+        endMin: iv.endMin,
+        startTime: iv.startTime,
+        endTime: iv.endTime,
+        label: `${formatClockLabel(iv.startTime)} – ${formatClockLabel(iv.endTime)}`,
+        hours: Math.round(((iv.endMin - iv.startMin) / 60) * 100) / 100,
+        acceptedCount: iv.acceptedCount,
+        requiredStaff,
+        remainingPositions: iv.remainingPositions,
+      });
+    }
+  }
+
+  const totalIntervals = intervals.length;
+  const coveredIntervals = intervals.filter((iv) => iv.remainingPositions === 0).length;
+  const totalSlotsCapacity = intervals.reduce((sum, iv) => sum + requiredStaff, 0);
+  const coveredSlotsCapacity = intervals.reduce((sum, iv) => sum + Math.min(iv.acceptedCount, requiredStaff), 0);
+  const coveragePct = totalSlotsCapacity > 0 ? Math.round((coveredSlotsCapacity / totalSlotsCapacity) * 100) : 0;
+  const isFullyStaffed = totalIntervals > 0 && coveredIntervals === totalIntervals;
+  const maxAcceptedSimultaneous = intervals.reduce((m, iv) => Math.max(m, iv.acceptedCount), 0);
+
+  const feasibility = buildFeasibilitySummary({
+    isFullyStaffed,
+    intervals,
+    understaffedGaps,
+    simultaneousStaff: requiredStaff,
+    totalWorkerLimit,
+    uniqueAcceptedCount,
+    partialCoverageAccepted: settings.partialCoverageAccepted,
+  });
+
+  const expectedFeeWorkers = uniqueAcceptedCount > 0 ? uniqueAcceptedCount : totalWorkerLimit;
+  return {
+    gigId: gig?.id ?? null,
+    schedulingMode,
+    startTime: bounds.startTime,
+    endTime: bounds.endTime,
+    totalHours: bounds.hours,
+    requiredStaff,
+    simultaneousStaff: requiredStaff,
+    totalWorkerLimit,
+    uniqueAcceptedCount,
+    remainingWorkerSlots: feasibility.remainingWorkerSlots,
+    totalWorkerLimitReached: feasibility.totalWorkerLimitReached,
+    maxIntervalGapNeed: feasibility.maxIntervalGapNeed,
+    partialCoverageAccepted: settings.partialCoverageAccepted,
+    canCoverRemainingWithLimit: feasibility.canCoverRemainingWithLimit,
+    feasibilityStatus: feasibility.feasibilityStatus,
+    cannotCoverReason: feasibility.cannotCoverReason,
+    feePerCompletedWorker: FEE,
+    currentCommittedFeePhp: uniqueAcceptedCount * FEE,
+    estimatedMaxFeePhp: totalWorkerLimit * FEE,
+    estimatedServiceFeePhp: expectedFeeWorkers * FEE,
+    totalWorkerHoursRequired: Math.round(bounds.hours * requiredStaff * 100) / 100,
+    totalIntervals,
+    coveredIntervals,
+    understaffedCount: totalIntervals - coveredIntervals,
+    isFullyStaffed,
+    hasAnyCapacityLeft: !isFullyStaffed && !feasibility.totalWorkerLimitReached && !settings.partialCoverageAccepted,
+    coveragePct,
+    acceptedAppsCount: uniqueAcceptedCount,
+    pendingAppsCount: pendingApps.length,
+    waitlistedAppsCount: waitlistedApps.length,
+    maxAcceptedSimultaneous,
+    understaffedGaps,
+    intervals,
+  };
+}
+
+export function sanitizeCoverageForPublic(timeline) {
+  if (!timeline) return null;
+  return {
+    gigId: timeline.gigId,
+    schedulingMode: timeline.schedulingMode,
+    startTime: timeline.startTime,
+    endTime: timeline.endTime,
+    totalHours: timeline.totalHours,
+    requiredStaff: timeline.requiredStaff,
+    simultaneousStaff: timeline.simultaneousStaff ?? timeline.requiredStaff,
+    totalWorkerLimit: timeline.totalWorkerLimit ?? timeline.requiredStaff,
+    uniqueAcceptedCount: timeline.uniqueAcceptedCount ?? timeline.acceptedAppsCount ?? 0,
+    remainingWorkerSlots: timeline.remainingWorkerSlots ?? 0,
+    totalWorkerLimitReached: Boolean(timeline.totalWorkerLimitReached),
+    maxIntervalGapNeed: timeline.maxIntervalGapNeed ?? 0,
+    partialCoverageAccepted: Boolean(timeline.partialCoverageAccepted),
+    canCoverRemainingWithLimit: timeline.canCoverRemainingWithLimit ?? true,
+    feasibilityStatus: timeline.feasibilityStatus || "open",
+    cannotCoverReason: timeline.cannotCoverReason || "",
+    feePerCompletedWorker: FEE,
+    currentCommittedFeePhp: timeline.currentCommittedFeePhp ?? (timeline.uniqueAcceptedCount ?? 0) * FEE,
+    estimatedMaxFeePhp: timeline.estimatedMaxFeePhp ?? (timeline.totalWorkerLimit ?? 1) * FEE,
+    estimatedServiceFeePhp: timeline.estimatedServiceFeePhp ?? (timeline.totalWorkerLimit ?? 1) * FEE,
+    totalIntervals: timeline.totalIntervals,
+    coveredIntervals: timeline.coveredIntervals,
+    understaffedCount: timeline.understaffedCount,
+    isFullyStaffed: timeline.isFullyStaffed,
+    hasAnyCapacityLeft: timeline.hasAnyCapacityLeft,
+    coveragePct: timeline.coveragePct,
+    acceptedCount: timeline.acceptedAppsCount,
+    pendingCount: timeline.pendingAppsCount,
+    waitlistedCount: timeline.waitlistedAppsCount,
+    understaffedGaps: (timeline.understaffedGaps || []).map((g) => ({
+      startTime: g.startTime,
+      endTime: g.endTime,
+      label: g.label,
+      hours: g.hours,
+      remainingPositions: g.remainingPositions,
+      requiredStaff: g.requiredStaff,
+    })),
+    intervals: (timeline.intervals || []).map((iv) => ({
+      startTime: iv.startTime,
+      endTime: iv.endTime,
+      label: iv.label,
+      requiredStaff: iv.requiredStaff,
+      acceptedCount: iv.acceptedCount,
+      pendingCount: iv.pendingCount,
+      remainingPositions: iv.remainingPositions,
+      status: iv.status,
+    })),
+  };
+}
+
+export function buildCoverageTimelineFromPublicRows(gig, rows = []) {
+  const bounds = getGigBoundsMinutes(gig);
+  const settings = getGigStaffingSettings(gig);
+  const requiredStaff = settings.simultaneousStaff;
+  const schedulingMode = getGigSchedulingMode(gig);
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return buildShiftCoverageTimeline(gig, []);
+
+  const first = list[0] || {};
+  const totalWorkerLimit = Math.max(1, Number(first.total_worker_limit ?? first.totalWorkerLimit ?? settings.totalWorkerLimit) || settings.totalWorkerLimit);
+  const simultaneousStaff = Math.max(1, Number(first.simultaneous_staff ?? first.simultaneousStaff ?? requiredStaff) || requiredStaff);
+  const partialCoverageAccepted = Boolean(first.partial_coverage_accepted ?? first.partialCoverageAccepted ?? settings.partialCoverageAccepted);
+
+  const intervals = list.map((r) => {
+    const startTime = String(r.interval_start || r.startTime || "09:00").slice(0, 5);
+    const endTime = String(r.interval_end || r.endTime || "09:30").slice(0, 5);
+    const sMin = toClockMinutes(startTime) ?? bounds.startMin;
+    const eMin = toClockMinutes(endTime) ?? sMin + 30;
+    const req = Math.max(1, Number(r.required_staff ?? r.requiredStaff ?? simultaneousStaff) || simultaneousStaff);
+    const acc = Math.max(0, Number(r.accepted_count ?? r.acceptedCount ?? 0) || 0);
+    const pen = Math.max(0, Number(r.pending_count ?? r.pendingCount ?? 0) || 0);
+    const wait = Math.max(0, Number(r.waitlisted_count ?? r.waitlistedCount ?? 0) || 0);
+    const rem = Math.max(0, req - acc);
+    return {
+      startMin: sMin,
+      endMin: eMin,
+      startTime,
+      endTime,
+      label: `${formatClockLabel(startTime)} – ${formatClockLabel(endTime)}`,
+      requiredStaff: req,
+      acceptedCount: acc,
+      pendingCount: pen,
+      waitlistedCount: wait,
+      remainingPositions: rem,
+      status: acc >= req ? "full" : acc > 0 ? "partial" : "open",
+    };
+  });
+
+  const understaffedGaps = [];
+  for (const iv of intervals) {
+    if (iv.remainingPositions <= 0) continue;
+    const prev = understaffedGaps[understaffedGaps.length - 1];
+    if (prev && prev.endMin === iv.startMin && prev.remainingPositions === iv.remainingPositions) {
+      prev.endMin = iv.endMin;
+      prev.endTime = iv.endTime;
+      prev.label = `${formatClockLabel(prev.startTime)} – ${formatClockLabel(prev.endTime)}`;
+      prev.hours = Math.round(((prev.endMin - prev.startMin) / 60) * 100) / 100;
+    } else {
+      understaffedGaps.push({
+        startMin: iv.startMin,
+        endMin: iv.endMin,
+        startTime: iv.startTime,
+        endTime: iv.endTime,
+        label: `${formatClockLabel(iv.startTime)} – ${formatClockLabel(iv.endTime)}`,
+        hours: Math.round(((iv.endMin - iv.startMin) / 60) * 100) / 100,
+        acceptedCount: iv.acceptedCount,
+        requiredStaff: iv.requiredStaff,
+        remainingPositions: iv.remainingPositions,
+      });
+    }
+  }
+
+  const totalIntervals = intervals.length;
+  const coveredIntervals = intervals.filter((iv) => iv.remainingPositions === 0).length;
+  const totalSlotsCapacity = intervals.reduce((sum, iv) => sum + iv.requiredStaff, 0);
+  const coveredSlotsCapacity = intervals.reduce((sum, iv) => sum + Math.min(iv.acceptedCount, iv.requiredStaff), 0);
+  const coveragePct = totalSlotsCapacity > 0 ? Math.round((coveredSlotsCapacity / totalSlotsCapacity) * 100) : 0;
+  const isFullyStaffed = totalIntervals > 0 && coveredIntervals === totalIntervals;
+  const maxAcc = Math.max(...intervals.map((iv) => iv.acceptedCount), 0);
+  const uniqueAcceptedCount = Math.max(maxAcc, Number(first.unique_accepted_count ?? first.uniqueAcceptedCount ?? maxAcc) || 0);
+
+  const feasibility = buildFeasibilitySummary({
+    isFullyStaffed,
+    intervals,
+    understaffedGaps,
+    simultaneousStaff,
+    totalWorkerLimit,
+    uniqueAcceptedCount,
+    partialCoverageAccepted,
+  });
+  const expectedFeeWorkers = uniqueAcceptedCount > 0 ? uniqueAcceptedCount : totalWorkerLimit;
+
+  return {
+    gigId: gig?.id ?? null,
+    schedulingMode,
+    startTime: bounds.startTime,
+    endTime: bounds.endTime,
+    totalHours: bounds.hours,
+    requiredStaff: simultaneousStaff,
+    simultaneousStaff,
+    totalWorkerLimit,
+    uniqueAcceptedCount,
+    remainingWorkerSlots: feasibility.remainingWorkerSlots,
+    totalWorkerLimitReached: feasibility.totalWorkerLimitReached,
+    maxIntervalGapNeed: feasibility.maxIntervalGapNeed,
+    partialCoverageAccepted,
+    canCoverRemainingWithLimit: feasibility.canCoverRemainingWithLimit,
+    feasibilityStatus: feasibility.feasibilityStatus,
+    cannotCoverReason: feasibility.cannotCoverReason,
+    feePerCompletedWorker: FEE,
+    currentCommittedFeePhp: uniqueAcceptedCount * FEE,
+    estimatedMaxFeePhp: totalWorkerLimit * FEE,
+    estimatedServiceFeePhp: expectedFeeWorkers * FEE,
+    totalWorkerHoursRequired: Math.round(bounds.hours * simultaneousStaff * 100) / 100,
+    totalIntervals,
+    coveredIntervals,
+    understaffedCount: totalIntervals - coveredIntervals,
+    isFullyStaffed,
+    hasAnyCapacityLeft: !isFullyStaffed && !feasibility.totalWorkerLimitReached && !partialCoverageAccepted,
+    coveragePct,
+    acceptedAppsCount: uniqueAcceptedCount,
+    pendingAppsCount: Math.max(...intervals.map((iv) => iv.pendingCount), 0),
+    waitlistedAppsCount: Math.max(...intervals.map((iv) => iv.waitlistedCount), 0),
+    maxAcceptedSimultaneous: maxAcc,
+    understaffedGaps,
+    intervals,
+  };
+}
+
+export function findStudentOverlaps(workDate, startTime, endTime, studentApps = [], gigLookup = {}, excludeAppId = null) {
+  const sMin = parseTimeToken(startTime);
+  const eMin = parseTimeToken(endTime);
+  if (!workDate || sMin == null || eMin == null || eMin <= sMin) {
+    return { confirmedOverlap: null, pendingOverlap: null };
+  }
+  const getGig = typeof gigLookup === "function" ? gigLookup : (id) => gigLookup?.[id] || null;
+  let confirmedOverlap = null;
+  let pendingOverlap = null;
+
+  for (const a of Array.isArray(studentApps) ? studentApps : []) {
+    if (!a || (excludeAppId != null && Number(a.id) === Number(excludeAppId))) continue;
+    if (!["Accepted", "Pending", "Waitlisted"].includes(a.status)) continue;
+    const g = getGig(a.gig_id);
+    if (!g || g.d !== workDate) continue;
+    const w = parseAppTimeWindow(a, g);
+    if (sMin < w.endMin && w.startMin < eMin) {
+      const hit = { app: a, gig: g, window: w };
+      if (a.status === "Accepted" && !confirmedOverlap) confirmedOverlap = hit;
+      else if (!pendingOverlap) pendingOverlap = hit;
+    }
+  }
+  return { confirmedOverlap, pendingOverlap };
+}
+
+export function validateStudentShiftSelection(gig, selection = {}, opts = {}) {
+  const bounds = getGigBoundsMinutes(gig);
+  const sm = getGigSchedulingMode(gig);
+  const startRaw = selection.startTime || selection.avail_start || bounds.startTime;
+  const endRaw = selection.endTime || selection.avail_end || bounds.endTime;
+  const sMin = parseTimeToken(startRaw);
+  const eMin = parseTimeToken(endRaw);
+  const errors = [];
+
+  if (sMin == null || eMin == null || eMin <= sMin) {
+    errors.push("Select a valid start and end time (end must be after start).");
+  } else if (sm === "full") {
+    if (sMin !== bounds.startMin || eMin !== bounds.endMin) {
+      errors.push(`This is a Full-Shift gig (${formatClockLabel(bounds.startTime)} – ${formatClockLabel(bounds.endTime)}). You must cover the entire shift.`);
+    }
+  } else {
+    if (sMin < bounds.startMin || eMin > bounds.endMin) {
+      errors.push(`Your selected hours must stay inside the posted shift (${formatClockLabel(bounds.startTime)} – ${formatClockLabel(bounds.endTime)}).`);
+    }
+    if (eMin - sMin < 30) {
+      errors.push("Minimum split-shift block is 30 minutes.");
+    }
+  }
+
+  const startTime = sMin != null ? minutesToHHMM(sMin) : bounds.startTime;
+  const endTime = eMin != null ? minutesToHHMM(eMin) : bounds.endTime;
+  const selectedHours = sMin != null && eMin != null && eMin > sMin ? Math.round(((eMin - sMin) / 60) * 100) / 100 : 0;
+  const estimatedPay = calculateApplicationPay({ avail_start: startTime, avail_end: endTime }, gig);
+
+  const timeline =
+    opts.timeline ||
+    buildShiftCoverageTimeline(gig, opts.gigApps || []);
+
+  if (timeline.partialCoverageAccepted) {
+    errors.push("This employer accepted partial coverage and closed hiring for this gig.");
+  }
+
+  const overlappingIntervals =
+    sMin != null && eMin != null
+      ? (timeline.intervals || []).filter((iv) => iv.startMin < eMin && iv.endMin > sMin)
+      : [];
+  const fullIntervals = overlappingIntervals.filter((iv) => iv.remainingPositions <= 0);
+  const openIntervals = overlappingIntervals.filter((iv) => iv.remainingPositions > 0);
+  const limitFull = Boolean(timeline.totalWorkerLimitReached);
+  const shouldWaitlist = limitFull || (overlappingIntervals.length > 0 && openIntervals.length === 0);
+  const hasPartialBlock = !limitFull && fullIntervals.length > 0 && openIntervals.length > 0;
+
+  if (sm === "flexible" && hasPartialBlock) {
+    errors.push(
+      `Some intervals in your selection are already fully staffed (${fullIntervals[0].label}${fullIntervals.length > 1 ? ` + ${fullIntervals.length - 1} more` : ""}). Pick an open gap instead.`
+    );
+  }
+
+  const overlaps = findStudentOverlaps(
+    selection.workDate || gig?.d,
+    startTime,
+    endTime,
+    opts.studentApps || [],
+    opts.gigLookup || {},
+    opts.excludeAppId ?? null
+  );
+  if (overlaps.confirmedOverlap) {
+    const cg = overlaps.confirmedOverlap.gig;
+    const cw = overlaps.confirmedOverlap.window;
+    errors.push(
+      `Schedule conflict: You already have a confirmed shift "${cg.t}" (${formatClockLabel(cw.startTime)} – ${formatClockLabel(cw.endTime)}) on ${gig?.d || selection.workDate}.`
+    );
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    schedulingMode: sm,
+    startTime,
+    endTime,
+    selectedHours,
+    estimatedPay,
+    shouldWaitlist,
+    totalWorkerLimitReached: limitFull,
+    hasPartialBlock,
+    fullIntervals,
+    openIntervals,
+    confirmedOverlap: overlaps.confirmedOverlap,
+    pendingOverlap: overlaps.pendingOverlap,
+  };
+}
+
+export function evaluateApplicantCoverageFit(candidateApp, gig, gigApps = [], studentApps = [], gigLookup = {}) {
+  const otherGigApps = (Array.isArray(gigApps) ? gigApps : []).filter((a) => a && a.id !== candidateApp?.id);
+  const timeline = buildShiftCoverageTimeline(gig, otherGigApps);
+  const settings = getGigStaffingSettings(gig);
+
+  // Check Total Worker Limit (unique accepted/completed students excluding candidate)
+  const acceptedStudentIds = new Set(
+    otherGigApps
+      .filter((a) => (a.status === "Accepted" || a.status === "Completed") && !a.no_show && a.student_id != null)
+      .map((a) => String(a.student_id))
+  );
+  const candidateAlreadyAccepted =
+    candidateApp?.student_id != null && acceptedStudentIds.has(String(candidateApp.student_id));
+  const currentUniqueAccepted = candidateAlreadyAccepted
+    ? timeline.uniqueAcceptedCount
+    : timeline.uniqueAcceptedCount;
+  const exceedsWorkerLimit = !candidateAlreadyAccepted && currentUniqueAccepted >= settings.totalWorkerLimit;
+
+  const win = parseAppTimeWindow(candidateApp, gig);
+  const touched = timeline.intervals.filter((iv) => iv.startMin < win.endMin && iv.endMin > win.startMin);
+  const overflowIntervals = touched.filter((iv) => iv.remainingPositions <= 0);
+  const neededIntervals = touched.filter((iv) => iv.remainingPositions > 0);
+  const fillsGapHours = Math.round((neededIntervals.reduce((s, iv) => s + (iv.endMin - iv.startMin), 0) / 60) * 100) / 100;
+
+  const overlaps = findStudentOverlaps(
+    gig?.d,
+    win.startTime,
+    win.endTime,
+    studentApps,
+    gigLookup,
+    candidateApp?.id ?? null
+  );
+
+  const canAccept = !exceedsWorkerLimit && !settings.partialCoverageAccepted && overflowIntervals.length === 0 && !overlaps.confirmedOverlap;
+  let blockReason = "";
+  if (settings.partialCoverageAccepted) {
+    blockReason = "Partial coverage was already accepted for this gig; hiring is closed.";
+  } else if (exceedsWorkerLimit) {
+    blockReason = `Total Worker Limit reached (${currentUniqueAccepted}/${settings.totalWorkerLimit} unique students). Approve a Total Worker Limit increase or adjust an accepted worker's schedule instead.`;
+  } else if (overflowIntervals.length > 0) {
+    blockReason = `Interval ${overflowIntervals[0].label} already has ${timeline.simultaneousStaff}/${timeline.simultaneousStaff} confirmed workers.`;
+  } else if (overlaps.confirmedOverlap) {
+    blockReason = `Worker already has an overlapping confirmed shift ("${overlaps.confirmedOverlap.gig.t}").`;
+  }
+
+  return {
+    canAccept,
+    exceedsWorkerLimit,
+    isComplementary: canAccept && fillsGapHours > 0,
+    fillsGapHours,
+    totalWorkerLimit: settings.totalWorkerLimit,
+    simultaneousStaff: settings.simultaneousStaff,
+    uniqueAcceptedCount: currentUniqueAccepted,
+    remainingWorkerSlots: Math.max(0, settings.totalWorkerLimit - currentUniqueAccepted),
+    window: win,
+    overflowIntervals,
+    neededIntervals,
+    confirmedOverlap: overlaps.confirmedOverlap,
+    blockReason,
+  };
+}
+
+export function validateTotalWorkerLimitIncrease(gig, newLimit, apps = [], approvedExplicitly = false) {
+  if (!gig) return { ok: false, reason: "Gig not found." };
+  const settings = getGigStaffingSettings(gig);
+  const target = Number(newLimit);
+  if (!Number.isInteger(target) || target < 1 || target > 50) {
+    return { ok: false, reason: "Total Worker Limit must be an integer between 1 and 50." };
+  }
+  const forGig = (Array.isArray(apps) ? apps : []).filter(
+    (a) => a && a.gig_id === gig.id && (a.status === "Accepted" || a.status === "Completed") && !a.no_show
+  );
+  const uniqueAccepted = countUniqueWorkers(forGig);
+  if (target < uniqueAccepted) {
+    return { ok: false, reason: `Cannot reduce Total Worker Limit below ${uniqueAccepted} already-accepted worker${uniqueAccepted === 1 ? "" : "s"}.` };
+  }
+  if (target < settings.simultaneousStaff) {
+    return { ok: false, reason: `Total Worker Limit cannot be lower than Simultaneous Staffing (${settings.simultaneousStaff}).` };
+  }
+  if (target > settings.totalWorkerLimit && approvedExplicitly !== true) {
+    return {
+      ok: false,
+      requiresExplicitApproval: true,
+      reason: "Explicit employer approval is required before increasing Total Worker Limit.",
+    };
+  }
+  return {
+    ok: true,
+    previousLimit: settings.totalWorkerLimit,
+    newLimit: target,
+    uniqueAcceptedCount: uniqueAccepted,
+    previousMaxFeePhp: settings.totalWorkerLimit * FEE,
+    newMaxFeePhp: target * FEE,
+    additionalFeePerWorkerPhp: FEE,
+    reason: "",
+  };
+}
+
+export function canAcceptPartialCoverage(gig, apps = []) {
+  if (!gig) return { allowed: false, reason: "Gig not found." };
+  const timeline = buildShiftCoverageTimeline(gig, apps);
+  if (timeline.uniqueAcceptedCount < 1) {
+    return { allowed: false, reason: "Accept at least 1 worker before finalizing partial shift coverage." };
+  }
+  if (timeline.isFullyStaffed) {
+    return { allowed: false, reason: "All intervals are already fully staffed — use Mark Fully Staffed instead." };
+  }
+  return {
+    allowed: true,
+    reason: "",
+    timeline,
+    estimatedServiceFeePhp: timeline.uniqueAcceptedCount * FEE,
+    uncoveredGaps: timeline.understaffedGaps,
+  };
+}
+
+export function canMarkGigFullyStaffed(gig, apps = []) {
+  if (!gig) return { allowed: false, reason: "Gig not found.", uncoveredGaps: [] };
+  const timeline = buildShiftCoverageTimeline(gig, apps);
+  if (timeline.isFullyStaffed) {
+    return { allowed: true, reason: "", uncoveredGaps: [], timeline };
+  }
+  const gapSummary = timeline.understaffedGaps
+    .slice(0, 3)
+    .map((g) => `${g.label} (needs ${g.remainingPositions})`)
+    .join(", ");
+  const more = timeline.understaffedGaps.length > 3 ? ` + ${timeline.understaffedGaps.length - 3} more` : "";
+  return {
+    allowed: false,
+    reason: `Cannot mark fully staffed while required intervals remain uncovered: ${gapSummary}${more}.${timeline.totalWorkerLimitReached ? ` Total Worker Limit (${timeline.uniqueAcceptedCount}/${timeline.totalWorkerLimit}) reached — you can adjust schedules, approve a limit increase, or accept partial coverage.` : ""}`,
+    uncoveredGaps: timeline.understaffedGaps,
+    timeline,
+  };
+}
+
+export function validateScheduleModificationRequest(app, gig, newStart, newEnd, opts = {}) {
+  if (!app || !gig) return { ok: false, reason: "Shift or application missing." };
+  if (app.status !== "Accepted") {
+    return { ok: false, reason: "Schedule modifications apply only to Accepted shifts." };
+  }
+  const bounds = getGigBoundsMinutes(gig);
+  const sm = getGigSchedulingMode(gig);
+  const sMin = parseTimeToken(newStart);
+  const eMin = parseTimeToken(newEnd);
+  if (sMin == null || eMin == null || eMin <= sMin) {
+    return { ok: false, reason: "New end time must be after start time." };
+  }
+  if (sm === "full" && (sMin !== bounds.startMin || eMin !== bounds.endMin)) {
+    return { ok: false, reason: "Full-Shift gigs cannot be converted to partial hours." };
+  }
+  if (sMin < bounds.startMin || eMin > bounds.endMin) {
+    return { ok: false, reason: `Modified time must stay within ${formatClockLabel(bounds.startTime)} – ${formatClockLabel(bounds.endTime)}.` };
+  }
+  if (eMin - sMin < 30) {
+    return { ok: false, reason: "Modified shift must be at least 30 minutes." };
+  }
+  const startTime = minutesToHHMM(sMin);
+  const endTime = minutesToHHMM(eMin);
+
+  if (opts.checkCapacity) {
+    const timeline = buildShiftCoverageTimeline(
+      gig,
+      (opts.gigApps || []).filter((a) => a && a.id !== app.id)
+    );
+    const fullIv = timeline.intervals.find((iv) => iv.startMin < eMin && iv.endMin > sMin && iv.remainingPositions <= 0);
+    if (fullIv) {
+      return { ok: false, reason: `Cannot approve: ${fullIv.label} is already fully staffed (${timeline.simultaneousStaff}/${timeline.simultaneousStaff}).` };
+    }
+  }
+  if (opts.studentApps) {
+    const overlaps = findStudentOverlaps(gig.d, startTime, endTime, opts.studentApps, opts.gigLookup || {}, app.id);
+    if (overlaps.confirmedOverlap) {
+      return { ok: false, reason: `Overlaps confirmed shift "${overlaps.confirmedOverlap.gig.t}".` };
+    }
+  }
+
+  return {
+    ok: true,
+    reason: "",
+    startTime,
+    endTime,
+    hours: Math.round(((eMin - sMin) / 60) * 100) / 100,
+    requiresEmployerApproval: true,
+  };
+}
+
+export function hydrateGigStaffingForCalc(gig) {
+  if (!gig || typeof gig !== "object") return null;
+  const reqTxt = String(gig.requirements || gig.q || "");
+  const tagMatch = reqTxt.match(/\[TWL:(\d+)\|SIM:(\d+)(?:\|(PCA))?\]/i);
+  const hasExplicitTwl = gig.total_worker_limit != null || gig.twl != null || Boolean(tagMatch);
+  const simRaw = gig.simultaneous_staff ?? gig.sim ?? (tagMatch ? Number(tagMatch[2]) : (hasExplicitTwl ? 1 : gig.slots ?? gig.n));
+  const sim = Math.max(1, Number(simRaw ?? 1) || 1);
+  const twlRaw = gig.total_worker_limit ?? gig.twl ?? (tagMatch ? Number(tagMatch[1]) : gig.slots ?? gig.n);
+  const twl = Math.max(1, Number(twlRaw ?? sim) || sim);
+  const pca = Boolean(gig.partial_coverage_accepted || gig.pca || (tagMatch && tagMatch[3]));
+  return {
+    ...gig,
+    simultaneous_staff: sim,
+    total_worker_limit: twl,
+    partial_coverage_accepted: pca,
+    d: gig.work_date ?? gig.d,
+    n: sim,
+    sim,
+    twl,
+    pca,
+    r: gig.rate ?? gig.r,
+    hr: gig.hours ?? gig.hr,
+    h: gig.hours_text ?? gig.h,
+    stt: gig.start_time ?? gig.stt,
+    ett: gig.end_time ?? gig.ett,
+    ct: gig.comp_type ?? gig.ct,
+    scheduling_mode: gig.scheduling_mode || (/\[SPLIT_SHIFT\]/i.test(reqTxt) ? "flexible" : "full"),
+  };
+}
+
+export function verifyPayMongoCheckoutSessionResult(attrs, expectedUserId, expectedKind = "") {
+  if (!attrs || typeof attrs !== "object") {
+    return { ok: false, status: 400, paid: false, error: "Invalid PayMongo session payload" };
+  }
+  const meta = attrs.metadata && typeof attrs.metadata === "object" ? attrs.metadata : {};
+  if (!expectedUserId || !meta.uid || String(meta.uid) !== String(expectedUserId)) {
+    return { ok: false, status: 403, paid: false, error: "Session ownership mismatch" };
+  }
+  const actualKind = String(meta.kind || "");
+  if (expectedKind && actualKind !== String(expectedKind)) {
+    return { ok: false, status: 400, paid: false, error: "Payment session type mismatch" };
+  }
+  const piStatus = attrs.payment_intent?.attributes?.status;
+  const payments = Array.isArray(attrs.payments) ? attrs.payments : [];
+  const paidPayment = payments.find((p) => p?.attributes?.status === "paid");
+  const paid = piStatus === "succeeded" || Boolean(paidPayment);
+
+  const lineItems = Array.isArray(attrs.line_items) ? attrs.line_items : [];
+  const lineAmountCentavos = lineItems.reduce((sum, li) => sum + (Number(li?.amount || 0) * Math.max(1, Number(li?.quantity || 1))), 0);
+  const paidAmountCentavos = Number(paidPayment?.attributes?.amount || attrs.payment_intent?.attributes?.amount || lineAmountCentavos || 0);
+  const amountPhp = Math.round((paidAmountCentavos / 100) * 100) / 100;
+  const expectedAmountPhp = meta.expectedAmountPhp != null ? Number(meta.expectedAmountPhp) : null;
+  if (paid && expectedAmountPhp != null && Number.isFinite(expectedAmountPhp) && amountPhp + 0.01 < expectedAmountPhp) {
+    return { ok: false, status: 400, paid: false, error: "Paid amount is lower than expected checkout total" };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    paid,
+    payState: piStatus || attrs.status || "unknown",
+    kind: actualKind,
+    amountPhp,
+    gigsCount: Number(meta.gigsCount || 0) || 0,
+    appId: Number(meta.appId || 0) || 0,
+    referenceNumber: String(attrs.reference_number || meta.ref || ""),
+    metadata: meta,
+  };
+}
+
+export function isSafeSvgBase64Payload(dataUrl = "") {
+  const s = String(dataUrl || "").trim();
+  const m = s.match(/^data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)$/i);
+  if (!m || s.length > 60000) return false;
+  try {
+    const raw =
+      typeof atob === "function"
+        ? decodeURIComponent(escape(atob(m[1])))
+        : Buffer.from(m[1], "base64").toString("utf8");
+    const trimmed = raw.trim();
+    if (!/^<svg[\s>]/i.test(trimmed)) return false;
+    if (/<(?:script|foreignObject|iframe|object|embed|meta|link|base)\b/i.test(trimmed)) return false;
+    if (/\bon[a-z]+\s*=|javascript:|vbscript:|data:text\/html/i.test(trimmed)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}

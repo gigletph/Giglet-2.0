@@ -428,7 +428,7 @@ export const TX = {
       gigiAI: "Smart guide",
       send: "Ipadala",
       placeholder: "Pangutana kang Gigiâ€¦",
-      inboxTitle: "í ½í²¬ Mga Mensahe",
+      inboxTitle: "ï¿½ï¿½ Mga Mensahe",
       searchConvs: "Pangita og estoryaâ€¦",
       selectConv: "Pagpili og estorya aron makasugod og chat.",
       noConvs: "Wala pay estorya. Ablihi ang usa ka gig ug pindota ang Message employer.",

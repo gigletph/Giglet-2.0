@@ -84,6 +84,29 @@ import {
   isEmailRateLimitError,
   computeResendCooldown,
   dedupeErrorMessage,
+  SCHEDULING_MODES,
+  normalizeSchedulingMode,
+  getGigSchedulingMode,
+  getGigStaffingSettings,
+  getGigBoundsMinutes,
+  parseAppTimeWindow,
+  computeApplicationHours,
+  calculateApplicationPay,
+  estimateGigCostBreakdown,
+  buildShiftCoverageTimeline,
+  sanitizeCoverageForPublic,
+  buildCoverageTimelineFromPublicRows,
+  findStudentOverlaps,
+  validateStudentShiftSelection,
+  evaluateApplicantCoverageFit,
+  validateTotalWorkerLimitIncrease,
+  canAcceptPartialCoverage,
+  canMarkGigFullyStaffed,
+  validateScheduleModificationRequest,
+  filterAndSortGigs,
+  hydrateGigStaffingForCalc,
+  verifyPayMongoCheckoutSessionResult,
+  isSafeSvgBase64Payload,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { encodeQrMatrix, renderQrSvg } from "./qr.js";
@@ -978,5 +1001,555 @@ test("isEmailRateLimitError, computeResendCooldown, and dedupeErrorMessage handl
   assert.equal(dedupeErrorMessage("Invalid password, try again"), "Invalid password, try again");
 });
 
+test("Smart Shift Coverage tracks partial split-shift intervals, pending vs accepted, and strips PII", () => {
+  // User scenario: 10 AM - 5 PM needing 2 workers
+  // Student 1: 12 PM - 3 PM; Student 2: 10 AM - 12:30 PM; Student 3 (Pending): 10 AM - 5 PM
+  const gig = {
+    id: 500,
+    eid: "emp-1",
+    t: "Event Booth Crew",
+    d: "2026-12-28",
+    stt: "10:00",
+    ett: "17:00",
+    hr: 7,
+    r: 100,
+    n: 2,
+    scheduling_mode: "flexible",
+  };
+  const apps = [
+    { id: 1, gig_id: 500, student_id: "stu-secret-1", status: "Accepted", avail_start: "12:00", avail_end: "15:00", assigned_start: "12:00", assigned_end: "15:00", availability: "Dec 28, 12:00 PM - 3:00 PM" },
+    { id: 2, gig_id: 500, student_id: "stu-secret-2", status: "Accepted", avail_start: "10:00", avail_end: "12:30", assigned_start: "10:00", assigned_end: "12:30", availability: "Dec 28, 10:00 AM - 12:30 PM" },
+    { id: 3, gig_id: 500, student_id: "stu-secret-3", status: "Pending", avail_start: "10:00", avail_end: "17:00" },
+  ];
+
+  assert.equal(SCHEDULING_MODES.flexible.id, "flexible");
+  assert.equal(getGigSchedulingMode(gig), "flexible");
+  assert.equal(normalizeSchedulingMode("FULL"), "full");
+  assert.equal(getGigBoundsMinutes(gig).hours, 7);
+
+  const tl = buildShiftCoverageTimeline(gig, apps);
+  assert.equal(tl.totalIntervals, 14); // 7 hours * 2 thirty-min intervals
+  assert.equal(tl.totalWorkerHoursRequired, 14); // 7h * 2 workers
+  assert.equal(tl.isFullyStaffed, false);
+
+  // 12:00 - 12:30 is covered by both Student 1 and Student 2 (2/2 full)
+  const overlapIv = tl.intervals.find((iv) => iv.startTime === "12:00" && iv.endTime === "12:30");
+  assert.equal(overlapIv.acceptedCount, 2);
+  assert.equal(overlapIv.remainingPositions, 0);
+  assert.equal(overlapIv.status, "full");
+  assert.equal(overlapIv.pendingCount, 1);
+
+  // 15:00 - 17:00 has 0 accepted workers (still needs 2)
+  const lateIv = tl.intervals.find((iv) => iv.startTime === "15:00");
+  assert.equal(lateIv.acceptedCount, 0);
+  assert.equal(lateIv.remainingPositions, 2);
+  assert.equal(lateIv.status, "open");
+  assert.equal(lateIv.pendingCount, 1);
+
+  // Privacy: sanitizeCoverageForPublic must contain zero student IDs or personal notes
+  const pub = sanitizeCoverageForPublic(tl);
+  const pubJson = JSON.stringify(pub);
+  assert.equal(pubJson.includes("stu-secret"), false);
+  assert.equal(pub.understaffedGaps.length >= 3, true);
+
+  // Rebuilding from public RPC aggregate rows produces matching staffing state
+  const rebuilt = buildCoverageTimelineFromPublicRows(
+    gig,
+    pub.intervals.map((iv) => ({
+      interval_start: iv.startTime,
+      interval_end: iv.endTime,
+      required_staff: iv.requiredStaff,
+      accepted_count: iv.acceptedCount,
+      pending_count: iv.pendingCount,
+    }))
+  );
+  assert.equal(rebuilt.isFullyStaffed, false);
+  assert.equal(rebuilt.coveragePct, tl.coveragePct);
+  assert.equal(rebuilt.intervals.find((iv) => iv.startTime === "12:00").remainingPositions, 0);
+});
+
+test("Student shift selection enforces Full-Shift vs Flexible bounds, blocks overbooking, and hard-blocks confirmed overlaps", () => {
+  const flexGig = { id: 601, t: "Bazaar Crew", d: "2026-12-29", stt: "10:00", ett: "17:00", hr: 7, r: 90, n: 2, simultaneous_staff: 2, total_worker_limit: 5, scheduling_mode: "flexible" };
+  const fullGig = { id: 602, t: "Full Day Cashier", d: "2026-12-29", stt: "09:00", ett: "13:00", hr: 4, r: 100, n: 1, scheduling_mode: "full" };
+
+  // Full-Shift rejects partial window
+  const partialFull = validateStudentShiftSelection(fullGig, { startTime: "09:00", endTime: "12:00" });
+  assert.equal(partialFull.ok, false);
+  assert.match(partialFull.errors[0], /Full-Shift/);
+
+  // Flexible rejects times outside employer bounds
+  const outOfBounds = validateStudentShiftSelection(flexGig, { startTime: "08:00", endTime: "12:00" });
+  assert.equal(outOfBounds.ok, false);
+
+  // Flexible rejects selection touching already-full 12:00-12:30 interval while open gaps exist
+  const existingApps = [
+    { id: 1, gig_id: 601, student_id: "s1", status: "Accepted", assigned_start: "12:00", assigned_end: "15:00" },
+    { id: 2, gig_id: 601, student_id: "s2", status: "Accepted", assigned_start: "10:00", assigned_end: "12:30" },
+  ];
+  const badOverlapSelect = validateStudentShiftSelection(flexGig, { startTime: "10:00", endTime: "13:00" }, { gigApps: existingApps });
+  assert.equal(badOverlapSelect.ok, false);
+  assert.match(badOverlapSelect.errors[0], /already fully staffed/i);
+
+  // Open complementary slot 15:00 - 17:00 succeeds, unless student has overlapping Accepted shift elsewhere
+  const goodGap = validateStudentShiftSelection(flexGig, { startTime: "15:00", endTime: "17:00" }, { gigApps: existingApps });
+  assert.equal(goodGap.ok, true);
+  assert.equal(goodGap.selectedHours, 2);
+  assert.equal(goodGap.estimatedPay, 180);
+
+  const otherConfirmed = [{ id: 99, gig_id: 603, student_id: "me", status: "Accepted", assigned_start: "14:00", assigned_end: "16:00" }];
+  const otherGigs = { 603: { id: 603, t: "Afternoon Tutoring", d: "2026-12-29", stt: "14:00", ett: "16:00" } };
+  const clash = validateStudentShiftSelection(
+    flexGig,
+    { startTime: "15:00", endTime: "17:00" },
+    { gigApps: existingApps, studentApps: otherConfirmed, gigLookup: otherGigs }
+  );
+  assert.equal(clash.ok, false);
+  assert.match(clash.errors[0], /Schedule conflict/i);
+  assert.ok(findStudentOverlaps("2026-12-29", "15:00", "17:00", otherConfirmed, otherGigs).confirmedOverlap);
+});
+
+test("Employer staffing validation blocks premature Filled status, validates complementary applicants, and gates modifications", () => {
+  const gig = { id: 700, t: "Mall Expo", d: "2026-12-30", stt: "10:00", ett: "17:00", hr: 7, r: 80, n: 2, simultaneous_staff: 2, total_worker_limit: 5, scheduling_mode: "flexible" };
+  const partialApps = [
+    { id: 1, gig_id: 700, student_id: "s1", status: "Accepted", assigned_start: "12:00", assigned_end: "15:00" },
+    { id: 2, gig_id: 700, student_id: "s2", status: "Accepted", assigned_start: "10:00", assigned_end: "12:30" },
+  ];
+  assert.equal(canMarkGigFullyStaffed(gig, partialApps).allowed, false);
+
+  // Complementary applicants fill remaining gaps: s3 covers 10-12 & 12:30-17 -> test continuous complementary slots
+  const compA = { id: 3, gig_id: 700, student_id: "s3", status: "Pending", avail_start: "12:30", avail_end: "17:00" };
+  const fitComp = evaluateApplicantCoverageFit(compA, gig, partialApps);
+  assert.equal(fitComp.canAccept, true);
+  assert.equal(fitComp.isComplementary, true);
+  assert.equal(fitComp.fillsGapHours, 4.5);
+
+  // Applicant overlapping full 12:00-12:30 cannot be accepted
+  const overComp = { id: 4, gig_id: 700, student_id: "s4", status: "Pending", avail_start: "11:00", avail_end: "14:00" };
+  assert.equal(evaluateApplicantCoverageFit(overComp, gig, partialApps).canAccept, false);
+
+  // Complete coverage with 4 complementary workers covering 2 slots across 10:00-17:00
+  const fullApps = [
+    ...partialApps, // s1: 12-15, s2: 10-12:30
+    { id: 3, gig_id: 700, student_id: "s3", status: "Accepted", assigned_start: "10:00", assigned_end: "12:00" },
+    { id: 4, gig_id: 700, student_id: "s4", status: "Accepted", assigned_start: "12:30", assigned_end: "17:00" },
+    { id: 5, gig_id: 700, student_id: "s5", status: "Accepted", assigned_start: "15:00", assigned_end: "17:00" },
+  ];
+  assert.equal(canMarkGigFullyStaffed(gig, fullApps).allowed, true);
+
+  // Schedule modification validation
+  const modDenied = validateScheduleModificationRequest(fullApps[0], gig, "12:00", "16:00", { checkCapacity: true, gigApps: fullApps });
+  assert.equal(modDenied.ok, false); // 15:00-16:00 already has 2/2 workers (s4 & s5)
+
+  const modApproved = validateScheduleModificationRequest(partialApps[0], gig, "13:00", "16:00", { checkCapacity: true, gigApps: partialApps });
+  assert.equal(modApproved.ok, true);
+  assert.equal(modApproved.requiresEmployerApproval, true);
+  assert.equal(modApproved.hours, 3);
+});
+
+test("Pro-rated worker payouts and ₱20 per completed worker-gig fee follow completion & cancellation policies", () => {
+  const gig = { id: 800, eid: "emp-1", t: "Trade Fair", d: "2026-12-01", stt: "10:00", ett: "17:00", hr: 7, r: 100, n: 2, scheduling_mode: "flexible" };
+  const apps = [
+    { id: 1, gig_id: 800, student_id: "s1", status: "Completed", assigned_start: "12:00", assigned_end: "15:00", pay_status: "confirmed", fee_paid: true }, // 3h -> ₱300
+    { id: 2, gig_id: 800, student_id: "s2", status: "Completed", assigned_start: "10:00", assigned_end: "12:30", actual_hours: 2.5, pay_status: "unpaid", fee_paid: false }, // 2.5h -> ₱250
+    { id: 3, gig_id: 800, student_id: "s3", status: "Cancelled", no_show: true, assigned_start: "15:00", assigned_end: "17:00" }, // ₱0 fee
+  ];
+
+  assert.equal(computeApplicationHours(apps[0], gig), 3);
+  assert.equal(calculateApplicationPay(apps[0], gig), 300);
+  assert.equal(calculateApplicationPay(apps[1], gig), 250);
+
+  const payout = computePayoutSummary(apps, { 800: gig });
+  assert.equal(payout.confirmed, 300);
+  assert.equal(payout.unpaid, 250);
+  assert.equal(payout.totalCompleted, 550);
+
+  const inv = computeInvoiceBillingSummary(apps, [gig], "emp-1", 20, { todayIso: "2026-12-20" });
+  assert.equal(inv.completedWorkersCount, 2); // 2 completed worker-gigs, not 1 per posting
+  assert.equal(inv.paidFeesPhp, 20);
+  assert.equal(inv.dueFeesPhp, 20);
+  assert.equal(inv.waivedCount, 1); // cancelled/no-show = ₱0
+  assert.equal(inv.studentWagesPhp, 550);
+
+  // Posting input includes scheduling_mode and capacitySummary
+  const postCheck = validateGigPostingInput(
+    {
+      title: "Weekend Trade Fair",
+      description: "Assist booth visitors, restock brochures, and handle queue counter.",
+      requirements: "Punctual and polite",
+      mode: "physical",
+      location_address: "KCC Mall Atrium, Koronadal City",
+      work_date: "2026-12-30",
+      start_time: "10:00",
+      end_time: "17:00",
+      rate: 100,
+      slots: 2,
+      scheduling_mode: "flexible",
+      affordability_confirmed: true,
+    },
+    { id: "emp-1", email_verified: true, verified: true },
+    [],
+    "2026-12-20"
+  );
+  assert.equal(postCheck.ok, true);
+  assert.equal(postCheck.schedulingMode, "flexible");
+  assert.equal(postCheck.capacitySummary.totalWorkerHours, 14);
+});
+
+test("Total Worker Limit vs Simultaneous Staffing blocks over-hiring, flags uncovered feasibility gaps, requires explicit approval to increase, and bills ₱20 per unique completed worker", () => {
+  // Independent validation on posting: total_worker_limit < simultaneous_staff is rejected
+  const invalidPost = validateGigPostingInput(
+    {
+      title: "Event Booth Helpers",
+      description: "Assist booth visitors, manage pamphlets, and log customer signups.",
+      requirements: "Punctual and polite",
+      mode: "physical",
+      location_address: "KCC Mall Atrium, Koronadal City",
+      work_date: "2026-12-30",
+      start_time: "10:00",
+      end_time: "17:00",
+      rate: 100,
+      simultaneous_staff: 3,
+      total_worker_limit: 2,
+      scheduling_mode: "flexible",
+      affordability_confirmed: true,
+    },
+    { id: "emp-1", email_verified: true, verified: true },
+    [],
+    "2026-12-20"
+  );
+  assert.equal(invalidPost.ok, false);
+  assert.match(invalidPost.errors[0], /Total Worker Limit/i);
+
+  // Scenario: Total Worker Limit = 2, Simultaneous Staff = 2, split-shift 10 AM - 5 PM
+  const cappedGig = {
+    id: 901,
+    t: "Split-Shift Kiosk",
+    d: "2026-12-30",
+    stt: "10:00",
+    ett: "17:00",
+    hr: 7,
+    r: 100,
+    simultaneous_staff: 2,
+    total_worker_limit: 2,
+    scheduling_mode: "flexible",
+  };
+  const twoApps = [
+    { id: 1, gig_id: 901, student_id: "s1", status: "Accepted", assigned_start: "12:00", assigned_end: "15:00" },
+    { id: 2, gig_id: 901, student_id: "s2", status: "Accepted", assigned_start: "10:00", assigned_end: "12:30" },
+  ];
+  const tlCapped = buildShiftCoverageTimeline(cappedGig, twoApps);
+  assert.equal(tlCapped.totalWorkerLimit, 2);
+  assert.equal(tlCapped.simultaneousStaff, 2);
+  assert.equal(tlCapped.uniqueAcceptedCount, 2);
+  assert.equal(tlCapped.remainingWorkerSlots, 0);
+  assert.equal(tlCapped.totalWorkerLimitReached, true);
+  assert.equal(tlCapped.canCoverRemainingWithLimit, false);
+  assert.match(tlCapped.cannotCoverReason, /Total Worker Limit reached \(2\/2/i);
+  assert.equal(tlCapped.currentCommittedFeePhp, 40); // 2 workers = ₱40
+  assert.equal(tlCapped.estimatedMaxFeePhp, 40);
+
+  // 3rd unique applicant is blocked from being accepted (never auto-recruits or exceeds limit)
+  const thirdApp = { id: 3, gig_id: 901, student_id: "s3", status: "Pending", avail_start: "15:00", avail_end: "17:00" };
+  const fit3 = evaluateApplicantCoverageFit(thirdApp, cappedGig, twoApps);
+  assert.equal(fit3.canAccept, false);
+  assert.equal(fit3.exceedsWorkerLimit, true);
+  assert.match(fit3.blockReason, /Total Worker Limit reached/i);
+
+  // Explicit employer approval required to increase Total Worker Limit from 2 -> 3
+  const silentInc = validateTotalWorkerLimitIncrease(cappedGig, 3, twoApps, false);
+  assert.equal(silentInc.ok, false);
+  assert.equal(silentInc.requiresExplicitApproval, true);
+
+  const reduceBelowAccepted = validateTotalWorkerLimitIncrease(cappedGig, 1, twoApps, true);
+  assert.equal(reduceBelowAccepted.ok, false);
+
+  const approvedInc = validateTotalWorkerLimitIncrease(cappedGig, 3, twoApps, true);
+  assert.equal(approvedInc.ok, true);
+  assert.equal(approvedInc.newLimit, 3);
+  assert.equal(approvedInc.newMaxFeePhp, 60); // 3 workers = ₱60
+
+  // After increasing limit to 3, 3rd applicant can be accepted and fee scales strictly per unique worker (₱60), not hours/intervals
+  const expandedGig = { ...cappedGig, total_worker_limit: 3 };
+  assert.equal(evaluateApplicantCoverageFit(thirdApp, expandedGig, twoApps).canAccept, true);
+  const threeApps = [...twoApps, { ...thirdApp, status: "Accepted", assigned_start: "15:00", assigned_end: "17:00" }];
+  const tlThree = buildShiftCoverageTimeline(expandedGig, threeApps);
+  assert.equal(tlThree.uniqueAcceptedCount, 3);
+  assert.equal(tlThree.currentCommittedFeePhp, 60);
+
+  // Fee breakdown is always ₱20 * completed workers regardless of hours (e.g. 2h vs 8h)
+  const shortFee = estimateGigCostBreakdown({ rate: 100, hours: 2, simultaneousStaff: 2, totalWorkerLimit: 3, expectedWorkers: 3 });
+  const longFee = estimateGigCostBreakdown({ rate: 100, hours: 8, simultaneousStaff: 2, totalWorkerLimit: 3, expectedWorkers: 3 });
+  assert.equal(shortFee.estimatedServiceFeePhp, 60);
+  assert.equal(longFee.estimatedServiceFeePhp, 60);
+  assert.equal(longFee.maxPlatformFee, 60);
+
+  // Partial coverage acceptance closes hiring cleanly without forcing full staffing
+  const partialCheck = canAcceptPartialCoverage(cappedGig, twoApps);
+  assert.equal(partialCheck.allowed, true);
+  assert.equal(partialCheck.estimatedServiceFeePhp, 40);
+  const closedPartialGig = { ...cappedGig, partial_coverage_accepted: true, status: "closed" };
+  const stuApplyClosed = validateStudentShiftSelection(closedPartialGig, { startTime: "15:00", endTime: "17:00" }, { gigApps: twoApps });
+  assert.equal(stuApplyClosed.ok, false);
+  assert.match(stuApplyClosed.errors[0], /partial coverage/i);
+
+  // Commercial terms lock includes simultaneous_staff and total_worker_limit
+  const lock = canEditGigCommercialTerms(cappedGig, twoApps);
+  assert.equal(lock.locked, true);
+  assert.equal(lock.lockedFields.includes("total_worker_limit"), true);
+  assert.equal(lock.lockedFields.includes("simultaneous_staff"), true);
+  assert.equal(getGigStaffingSettings(cappedGig).totalWorkerLimit, 2);
+});
+
+test("Independent staffing settings: Total Worker Limit never auto-sets Simultaneous Staff in Full-Shift or Flexible-Shift", () => {
+  // 1. Omitting simultaneous_staff when total_worker_limit = 2 defaults simultaneousStaff to 1 (never 2)
+  const settingsOnlyTwl = getGigStaffingSettings({ total_worker_limit: 2, slots: 2 });
+  assert.equal(settingsOnlyTwl.totalWorkerLimit, 2);
+  assert.equal(settingsOnlyTwl.simultaneousStaff, 1);
+
+  // 2. Posting with total_worker_limit = 2 and simultaneous_staff = 1 validates independently
+  const postSplit = validateGigPostingInput(
+    {
+      title: "Split Shift Store Assistant",
+      description: "Assist walk-in customers, pack orders, and tidy counter displays.",
+      requirements: "Punctual and polite",
+      mode: "physical",
+      location_address: "KCC Mall Atrium, Koronadal City",
+      work_date: "2026-12-30",
+      start_time: "10:00",
+      end_time: "17:00",
+      rate: 90,
+      simultaneous_staff: 1,
+      total_worker_limit: 2,
+      scheduling_mode: "flexible",
+      affordability_confirmed: true,
+    },
+    { id: "emp-1", email_verified: true, verified: true },
+    [],
+    "2026-12-20"
+  );
+  assert.equal(postSplit.ok, true);
+  assert.equal(postSplit.simultaneousStaff, 1);
+  assert.equal(postSplit.totalWorkerLimit, 2);
+  assert.equal(postSplit.estimatedMaxFeePhp, 40);
+
+  // Posting with total_worker_limit = 2 without simultaneous_staff never sets simultaneousStaff = 2
+  const postDefaultSim = validateGigPostingInput(
+    {
+      title: "Single-Desk Booth Helper",
+      description: "Greet visitors, hand out flyers, and assist with booth check-ins.",
+      requirements: "Punctual and polite",
+      mode: "physical",
+      location_address: "KCC Mall Atrium, Koronadal City",
+      work_date: "2026-12-30",
+      start_time: "10:00",
+      end_time: "17:00",
+      rate: 90,
+      total_worker_limit: 2,
+      scheduling_mode: "flexible",
+      affordability_confirmed: true,
+    },
+    { id: "emp-1", email_verified: true, verified: true },
+    [],
+    "2026-12-20"
+  );
+  assert.equal(postDefaultSim.ok, true);
+  assert.equal(postDefaultSim.totalWorkerLimit, 2);
+  assert.equal(postDefaultSim.simultaneousStaff, 1);
+
+  // 3. Split-shift 10am-5pm with 2 total workers and 1 simultaneous worker/interval reaches 100% with complementary shifts
+  const splitGig = {
+    id: 950,
+    t: "Two-Shift Kiosk",
+    d: "2026-12-30",
+    stt: "10:00",
+    ett: "17:00",
+    hr: 7,
+    r: 90,
+    simultaneous_staff: 1,
+    total_worker_limit: 2,
+    scheduling_mode: "flexible",
+  };
+  const complementaryTwo = [
+    { id: 1, gig_id: 950, student_id: "stu-a", status: "Accepted", assigned_start: "10:00", assigned_end: "13:30" },
+    { id: 2, gig_id: 950, student_id: "stu-b", status: "Accepted", assigned_start: "13:30", assigned_end: "17:00" },
+  ];
+  const tlSplit = buildShiftCoverageTimeline(splitGig, complementaryTwo);
+  assert.equal(tlSplit.simultaneousStaff, 1);
+  assert.equal(tlSplit.totalWorkerLimit, 2);
+  assert.equal(tlSplit.uniqueAcceptedCount, 2);
+  assert.equal(tlSplit.isFullyStaffed, true);
+  assert.equal(tlSplit.coveragePct, 100);
+  assert.equal(tlSplit.intervals.every((iv) => iv.requiredStaff === 1 && iv.acceptedCount === 1), true);
+  assert.equal(tlSplit.currentCommittedFeePhp, 40);
+
+  // 4. Full-Shift mode with total_worker_limit = 2 and simultaneous_staff = 1 does NOT force 2 simultaneous workers
+  const fullGig = {
+    ...splitGig,
+    id: 951,
+    scheduling_mode: "full",
+  };
+  const tlFullEmpty = buildShiftCoverageTimeline(fullGig, []);
+  assert.equal(tlFullEmpty.simultaneousStaff, 1);
+  assert.equal(tlFullEmpty.totalWorkerLimit, 2);
+  assert.equal(tlFullEmpty.intervals.every((iv) => iv.requiredStaff === 1 && iv.remainingPositions === 1), true);
+  const tlFullOne = buildShiftCoverageTimeline(fullGig, [
+    { id: 10, gig_id: 951, student_id: "stu-a", status: "Accepted", assigned_start: "10:00", assigned_end: "17:00" },
+  ]);
+  assert.equal(tlFullOne.isFullyStaffed, true);
+  assert.equal(tlFullOne.coveragePct, 100);
+  assert.equal(tlFullOne.currentCommittedFeePhp, 20);
+});
+
+test("verifyPayMongoCheckoutSessionResult rejects foreign sessions, wrong kind, and underpayments while validating legitimate sessions", () => {
+  const validFeeAttrs = {
+    status: "active",
+    reference_number: "GIGFEE-EMP1-1234",
+    payment_intent: { attributes: { status: "succeeded", amount: 4000 } },
+    payments: [{ attributes: { status: "paid", amount: 4000 } }],
+    metadata: { uid: "emp-1", kind: "fee_settlement", gigsCount: "2", expectedAmountPhp: "40", ref: "GIGFEE-EMP1-1234" },
+  };
+  const okFee = verifyPayMongoCheckoutSessionResult(validFeeAttrs, "emp-1", "fee_settlement");
+  assert.equal(okFee.ok, true);
+  assert.equal(okFee.paid, true);
+  assert.equal(okFee.kind, "fee_settlement");
+  assert.equal(okFee.gigsCount, 2);
+  assert.equal(okFee.amountPhp, 40);
+
+  // Ownership spoof / missing uid
+  const foreign = verifyPayMongoCheckoutSessionResult(validFeeAttrs, "emp-attacker", "fee_settlement");
+  assert.equal(foreign.ok, false);
+  assert.equal(foreign.status, 403);
+
+  const missingUid = verifyPayMongoCheckoutSessionResult({ ...validFeeAttrs, metadata: { kind: "fee_settlement" } }, "emp-1", "fee_settlement");
+  assert.equal(missingUid.ok, false);
+  assert.equal(missingUid.status, 403);
+
+  // Cross-kind session replay (using a ₱20 fee_settlement session to spoof a ₱500 payout return)
+  const wrongKind = verifyPayMongoCheckoutSessionResult(validFeeAttrs, "emp-1", "payout");
+  assert.equal(wrongKind.ok, false);
+  assert.equal(wrongKind.status, 400);
+
+  // Underpayment rejected when paid amount centavos < expectedAmountPhp * 100
+  const underpaid = verifyPayMongoCheckoutSessionResult(
+    {
+      ...validFeeAttrs,
+      payment_intent: { attributes: { status: "succeeded", amount: 2000 } },
+      payments: [{ attributes: { status: "paid", amount: 2000 } }],
+    },
+    "emp-1",
+    "fee_settlement"
+  );
+  assert.equal(underpaid.ok, false);
+  assert.match(underpaid.error, /lower than expected/i);
+
+  // Valid payout session verification returns authoritative appId & amountPhp
+  const payoutAttrs = {
+    reference_number: "GIGPAY-99-ABCD",
+    payment_intent: { attributes: { status: "succeeded", amount: 35000 } },
+    metadata: { uid: "emp-1", kind: "payout", appId: "99", expectedAmountPhp: "350" },
+  };
+  const okPayout = verifyPayMongoCheckoutSessionResult(payoutAttrs, "emp-1", "payout");
+  assert.equal(okPayout.ok, true);
+  assert.equal(okPayout.paid, true);
+  assert.equal(okPayout.appId, 99);
+  assert.equal(okPayout.amountPhp, 350);
+});
+
+test("isSafeSvgBase64Payload allows safe SVG frog avatars and rejects active script or HTML payloads", () => {
+  const safeSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><circle cx="60" cy="60" r="50" fill="#2A7A2A"/></svg>', "utf8").toString("base64");
+  assert.equal(isSafeSvgBase64Payload(`data:image/svg+xml;base64,${safeSvg}`), true);
+
+  const scriptSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8").toString("base64");
+  assert.equal(isSafeSvgBase64Payload(`data:image/svg+xml;base64,${scriptSvg}`), false);
+
+  const onloadSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="fetch(1)"><circle cx="10" cy="10" r="5"/></svg>', "utf8").toString("base64");
+  assert.equal(isSafeSvgBase64Payload(`data:image/svg+xml;base64,${onloadSvg}`), false);
+
+  const foreignObjSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><body><iframe src="https://evil.test"></iframe></body></foreignObject></svg>', "utf8").toString("base64");
+  assert.equal(isSafeSvgBase64Payload(`data:image/svg+xml;base64,${foreignObjSvg}`), false);
+
+  const rawHtml = Buffer.from('<html><script>alert(1)</script></html>', "utf8").toString("base64");
+  assert.equal(isSafeSvgBase64Payload(`data:image/svg+xml;base64,${rawHtml}`), false);
+});
+
+test("hydrateGigStaffingForCalc & filterAndSortGigs preserve independent staffing limits and support compType, scheduleWindow, skill, newest, and nearest", () => {
+  const hydrated = hydrateGigStaffingForCalc({
+    id: 404,
+    work_date: "2027-01-15",
+    start_time: "10:00",
+    end_time: "17:00",
+    hours: 7,
+    rate: 100,
+    slots: 2,
+    requirements: "[TWL:2|SIM:1] [SPLIT_SHIFT] Friendly booth helper",
+  });
+  assert.equal(hydrated.total_worker_limit, 2);
+  assert.equal(hydrated.simultaneous_staff, 1);
+  assert.equal(hydrated.scheduling_mode, "flexible");
+
+  const gigs = [
+    {
+      id: 1,
+      eid: "e1",
+      t: "Canva Poster Designer",
+      c: "Creative & Media",
+      m: "Polomolok",
+      mode: "online",
+      ct: "fixed",
+      d: "2027-02-01",
+      stt: "16:30",
+      ett: "19:30",
+      hr: 3,
+      r: 350,
+      sk: ["Canva", "Poster Design"],
+      st: "open",
+      rs: "approved",
+      ca: "2026-12-09T09:00:00Z",
+    },
+    {
+      id: 2,
+      eid: "e2",
+      t: "Koronadal Morning Booth",
+      c: "Events & Bazaars",
+      m: "Koronadal City",
+      mode: "physical",
+      ct: "hourly",
+      d: "2027-02-02",
+      stt: "08:00",
+      ett: "12:00",
+      hr: 4,
+      r: 100,
+      sk: ["Customer Service"],
+      st: "open",
+      rs: "approved",
+      ca: "2026-12-10T09:00:00Z",
+    },
+    {
+      id: 3,
+      eid: "e1",
+      t: "Tupi Weekend Helper",
+      c: "Store Helper",
+      m: "Tupi",
+      mode: "physical",
+      ct: "hourly",
+      d: "2027-02-07",
+      stt: "09:00",
+      ett: "13:00",
+      hr: 4,
+      r: 95,
+      sk: ["Packing"],
+      st: "open",
+      rs: "approved",
+      ca: "2026-12-08T09:00:00Z",
+    },
+  ];
+  const opts = { empMap: { e1: { verified: true }, e2: { verified: true } }, todayIso: "2026-12-10", origin: "Koronadal City" };
+
+  assert.deepEqual(filterAndSortGigs(gigs, { compType: "fixed" }, opts).map((g) => g.id), [1]);
+  assert.deepEqual(filterAndSortGigs(gigs, { scheduleWindow: "after_class" }, opts).map((g) => g.id), [1]);
+  assert.deepEqual(filterAndSortGigs(gigs, { skill: "canva" }, opts).map((g) => g.id), [1]);
+  assert.deepEqual(filterAndSortGigs(gigs, { sort: "newest" }, opts).map((g) => g.id), [2, 1, 3]);
+  assert.deepEqual(filterAndSortGigs(gigs, { sort: "nearest" }, opts).map((g) => g.id), [2, 3, 1]);
+});
 
 

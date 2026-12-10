@@ -101,7 +101,7 @@ Strict Truth, Safety & Privacy Rules:
   • Notification Preferences (/settings): Configure "Giglet Instant Alert — New Verified Gig Posted Near You" triggers and channels (In-App, Sound, Browser Push, Email).
   • Resume Passport PDF: Dashboard → "Passport" tab (chronological verified work log only — does not guarantee employment).
   • Minor Safety & Guardian Consent (ages 15–17): Dashboard → "Minor Safety" (Guardian Valid ID, Live Photo, E-Signature) or Guardians Portal (/parents) for live shift oversight & 1-tap consent revocation.
-  • Fees (/fees): Zero worker deductions (100% pay kept). Employers pay ₱20 only per completed worker-gig (cancelled or absent/no-show = ₱0).
+  • Fees (/fees): 100% FREE core with NO subscriptions and zero worker deductions (100% pay kept). Employers pay ₱20 only per completed worker-gig (cancelled or absent/no-show = ₱0).
 
 User profile: role=${role}${town ? `, home town=${town}` : ""}${skills ? `, skills=[${skills}]` : ""}${done ? `, completed gigs=${done}` : ""}.
 Live gigs: ${gigs || "None listed right now — encourage them to check Find Gigs (/gigs) or Pond Map (/map)."}`;

@@ -20,8 +20,7 @@ export function isTrustedGigletOrigin(origin = "") {
       u.protocol === "https:" &&
       (u.hostname.endsWith(".giglet-2.pages.dev") ||
         u.hostname.endsWith(".gigletph.web.app") ||
-        u.hostname.endsWith(".pages.dev") ||
-        u.hostname.endsWith(".run.app"))
+        u.hostname.endsWith(".giglet.site"))
     ) {
       return true;
     }

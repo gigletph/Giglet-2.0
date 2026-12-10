@@ -51,12 +51,16 @@ create table if not exists gigs (
   hours numeric not null default 1,
   rate numeric not null default 65,
   slots int not null default 1,
+  simultaneous_staff int not null default 1,
+  total_worker_limit int not null default 1,
+  partial_coverage_accepted boolean not null default false,
   perks text,
   requirements text,
   description text,
   status text not null default 'open' check (status in ('open', 'filled', 'closed', 'completed')),
   featured boolean default false,
   mode text default 'physical' check (mode in ('physical', 'online')),
+  scheduling_mode text not null default 'full' check (scheduling_mode in ('full', 'flexible')),
   start_time text,
   end_time text,
   review_status text default 'approved' check (review_status in ('approved', 'flagged', 'rejected')),
@@ -77,8 +81,15 @@ create table if not exists applications (
   gig_id bigint not null references gigs(id) on delete cascade,
   student_id uuid not null references profiles(id) on delete cascade,
   availability text,
+  avail_start text,
+  avail_end text,
+  assigned_start text,
+  assigned_end text,
+  actual_hours numeric,
+  schedule_change_status text default 'none' check (schedule_change_status in ('none', 'pending', 'approved', 'rejected')),
+  schedule_change_request jsonb,
   message text,
-  status text not null default 'Pending' check (status in ('Pending', 'Accepted', 'Rejected', 'Completed', 'Cancelled', 'Withdrawn')),
+  status text not null default 'Pending' check (status in ('Pending', 'Accepted', 'Waitlisted', 'Rejected', 'Completed', 'Cancelled', 'Withdrawn')),
   checked_in timestamptz,
   checked_out timestamptz,
   no_show boolean default false,
@@ -224,9 +235,20 @@ alter table gigs add column if not exists review_status text default 'approved';
 alter table gigs add column if not exists review_note text;
 alter table gigs add column if not exists application_deadline date;
 alter table gigs add column if not exists affordability_confirmed boolean default false;
+alter table gigs add column if not exists scheduling_mode text default 'full';
 alter table gigs add column if not exists comp_type text default 'hourly';
 alter table gigs add column if not exists required_skills text[] default '{}';
+alter table gigs add column if not exists simultaneous_staff int not null default 1;
+alter table gigs add column if not exists total_worker_limit int not null default 1;
+alter table gigs add column if not exists partial_coverage_accepted boolean not null default false;
 
+alter table applications add column if not exists avail_start text;
+alter table applications add column if not exists avail_end text;
+alter table applications add column if not exists assigned_start text;
+alter table applications add column if not exists assigned_end text;
+alter table applications add column if not exists actual_hours numeric;
+alter table applications add column if not exists schedule_change_status text default 'none';
+alter table applications add column if not exists schedule_change_request jsonb;
 alter table applications add column if not exists pay_status text default 'unpaid';
 alter table applications add column if not exists pay_method text;
 alter table applications add column if not exists pay_ref text;
@@ -276,6 +298,40 @@ end $$;
 do $$ begin
   alter table gigs add constraint min_rate check (rate >= 65) not valid;
 exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  alter table gigs drop constraint if exists gigs_scheduling_mode_check;
+  alter table gigs add constraint gigs_scheduling_mode_check check (scheduling_mode in ('full', 'flexible'));
+exception when others then null;
+end $$;
+
+update gigs
+set simultaneous_staff = greatest(1, least(50, coalesce(nullif(simultaneous_staff, 0), case when total_worker_limit is null or total_worker_limit <= 1 then slots else 1 end, 1)))
+where simultaneous_staff is null or simultaneous_staff < 1;
+
+update gigs
+set total_worker_limit = greatest(coalesce(simultaneous_staff, 1), least(50, coalesce(nullif(total_worker_limit, 0), slots, simultaneous_staff, 1)))
+where total_worker_limit is null or total_worker_limit < greatest(1, coalesce(simultaneous_staff, 1));
+
+do $$ begin
+  alter table gigs drop constraint if exists gigs_simultaneous_staff_check;
+  alter table gigs add constraint gigs_simultaneous_staff_check check (simultaneous_staff >= 1 and simultaneous_staff <= 50);
+  alter table gigs drop constraint if exists gigs_total_worker_limit_check;
+  alter table gigs add constraint gigs_total_worker_limit_check check (total_worker_limit >= 1 and total_worker_limit <= 50 and total_worker_limit >= simultaneous_staff);
+exception when others then null;
+end $$;
+
+do $$ begin
+  alter table applications drop constraint if exists applications_status_check;
+  alter table applications add constraint applications_status_check check (status in ('Pending', 'Accepted', 'Waitlisted', 'Rejected', 'Completed', 'Cancelled', 'Withdrawn'));
+exception when others then null;
+end $$;
+
+do $$ begin
+  alter table applications drop constraint if exists applications_schedule_change_status_check;
+  alter table applications add constraint applications_schedule_change_status_check check (schedule_change_status in ('none', 'pending', 'approved', 'rejected'));
+exception when others then null;
 end $$;
 
 -- 2b. Self-Healing Security Repair Migration (downgrades accounts approved without required docs)
@@ -599,19 +655,249 @@ begin
      or new.verification_path is distinct from old.verification_path then
     raise exception 'Not allowed to modify protected profile fields directly';
   end if;
+  -- Strip privileged or legacy tier keys from user-editable app_state
+  if new.app_state is not null and (new.app_state ? 'plus') then
+    if old.app_state is not null and (old.app_state ? 'plus') then
+      new.app_state := jsonb_set(new.app_state, '{plus}', old.app_state->'plus', true);
+    else
+      new.app_state := new.app_state - 'plus';
+    end if;
+  end if;
   return new;
 end $$;
 drop trigger if exists profile_guard_t on profiles;
 create trigger profile_guard_t before update on profiles for each row execute function profile_guard();
 
+create or replace function parse_hhmm_minutes(p_txt text) returns int
+language plpgsql immutable as $$
+declare
+  raw text := upper(trim(coalesce(p_txt, '')));
+  m text[];
+  hh int;
+  mm int;
+  ampm text;
+begin
+  if raw = '' then return null; end if;
+  m := regexp_match(raw, '^(\d{1,2})(?::(\d{2}))?\s*(AM|PM|NN|MN)?');
+  if m is null then return null; end if;
+  hh := m[1]::int;
+  mm := coalesce(nullif(m[2], ''), '0')::int;
+  ampm := coalesce(m[3], '');
+  if ampm in ('PM', 'NN') and hh < 12 then hh := hh + 12; end if;
+  if ampm in ('AM', 'MN') and hh = 12 then hh := 0; end if;
+  if hh < 0 or hh > 24 or mm < 0 or mm > 59 then return null; end if;
+  return least(1440, hh * 60 + mm);
+end $$;
+
+create or replace function minutes_to_hhmm(p_mins int) returns text
+language sql immutable as $$
+  select lpad((greatest(0, least(1440, p_mins)) / 60)::text, 2, '0') || ':' || lpad((greatest(0, least(1440, p_mins)) % 60)::text, 2, '0');
+$$;
+
+create or replace function gig_bounds_minutes(g gigs)
+returns table(start_min int, end_min int)
+language plpgsql immutable as $$
+declare
+  s int;
+  e int;
+  parts text[];
+begin
+  s := parse_hhmm_minutes(g.start_time);
+  e := parse_hhmm_minutes(g.end_time);
+  if s is null or e is null or e <= s then
+    parts := regexp_split_to_array(coalesce(g.hours_text, ''), '\s*(?:-|–|—|\bto\b)\s*');
+    if array_length(parts, 1) >= 2 then
+      s := parse_hhmm_minutes(parts[1]);
+      e := parse_hhmm_minutes(parts[2]);
+    end if;
+  end if;
+  if s is null or e is null or e <= s then
+    s := 540;
+    e := least(1410, s + greatest(30, round(coalesce(g.hours, 3) * 60)::int));
+  end if;
+  return query select s, e;
+end $$;
+
+create or replace function app_window_minutes(
+  g gigs,
+  p_avail text,
+  p_avail_start text,
+  p_avail_end text,
+  p_assigned_start text,
+  p_assigned_end text
+) returns table(start_min int, end_min int)
+language plpgsql immutable as $$
+declare
+  gs int;
+  ge int;
+  s int;
+  e int;
+  m text[];
+begin
+  select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
+  s := coalesce(parse_hhmm_minutes(p_assigned_start), parse_hhmm_minutes(p_avail_start));
+  e := coalesce(parse_hhmm_minutes(p_assigned_end), parse_hhmm_minutes(p_avail_end));
+  if s is null or e is null or e <= s then
+    m := regexp_match(coalesce(p_avail, ''), '(\d{1,2}(?::\d{2})?\s*(?:AM|PM|NN|MN)?)\s*(?:-|–|—|\bto\b)\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM|NN|MN)?)', 'i');
+    if m is not null then
+      s := parse_hhmm_minutes(m[1]);
+      e := parse_hhmm_minutes(m[2]);
+    end if;
+  end if;
+  if s is null or e is null or e <= s then
+    return query select gs, ge;
+  else
+    s := greatest(gs, least(ge - 30, s));
+    e := least(ge, greatest(s + 15, e));
+    return query select s, e;
+  end if;
+end $$;
+
+create or replace function gig_unique_accepted_count(p_gig_id bigint) returns integer
+language sql security definer stable set search_path = public as $$
+  select count(distinct student_id)::int
+  from applications
+  where gig_id = p_gig_id
+    and status in ('Accepted', 'Completed')
+    and not coalesce(no_show, false);
+$$;
+
+create or replace function gig_is_fully_staffed(p_gig_id bigint) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare
+  g gigs;
+  gs int;
+  ge int;
+  cur int;
+  nxt int;
+  req int;
+  cnt int;
+begin
+  select * into g from gigs where id = p_gig_id;
+  if g.id is null then return false; end if;
+  req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
+  if coalesce(g.scheduling_mode, 'full') = 'full' then
+    select count(distinct student_id)::int into cnt from applications
+    where gig_id = g.id and status in ('Accepted', 'Completed') and not coalesce(no_show, false);
+    return cnt >= req;
+  end if;
+  select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
+  cur := gs;
+  while cur < ge loop
+    nxt := least(ge, cur + 30);
+    select count(*)::int into cnt
+    from applications a,
+         lateral app_window_minutes(g, a.availability, a.avail_start, a.avail_end, a.assigned_start, a.assigned_end) w
+    where a.gig_id = g.id
+      and a.status in ('Accepted', 'Completed')
+      and not coalesce(a.no_show, false)
+      and w.start_min < nxt
+      and w.end_min > cur;
+    if cnt < req then
+      return false;
+    end if;
+    cur := nxt;
+  end loop;
+  return true;
+end $$;
+
+drop function if exists get_gig_coverage(bigint);
+create or replace function get_gig_coverage(p_gig_id bigint default null)
+returns table(
+  gig_id bigint,
+  interval_start text,
+  interval_end text,
+  required_staff int,
+  simultaneous_staff int,
+  total_worker_limit int,
+  unique_accepted_count int,
+  remaining_worker_slots int,
+  partial_coverage_accepted boolean,
+  accepted_count int,
+  pending_count int,
+  waitlisted_count int,
+  remaining_positions int
+)
+language plpgsql security definer set search_path = public as $$
+declare
+  g gigs;
+  gs int;
+  ge int;
+  cur int;
+  nxt int;
+  req int;
+  twl int;
+  uniq_acc int;
+  rem_workers int;
+  acc int;
+  pen int;
+  wait_c int;
+begin
+  for g in
+    select * from gigs
+    where (p_gig_id is not null and id = p_gig_id)
+       or (p_gig_id is null and status in ('open', 'filled', 'closed') and coalesce(review_status, 'approved') = 'approved')
+  loop
+    req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
+    twl := greatest(req, coalesce(g.total_worker_limit, g.slots, req));
+    uniq_acc := gig_unique_accepted_count(g.id);
+    rem_workers := greatest(0, twl - uniq_acc);
+    select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
+    cur := gs;
+    while cur < ge loop
+      nxt := least(ge, cur + 30);
+      select
+        count(*) filter (where a.status in ('Accepted', 'Completed') and not coalesce(a.no_show, false))::int,
+        count(*) filter (where a.status = 'Pending')::int,
+        count(*) filter (where a.status = 'Waitlisted')::int
+      into acc, pen, wait_c
+      from applications a,
+           lateral app_window_minutes(g, a.availability, a.avail_start, a.avail_end, a.assigned_start, a.assigned_end) w
+      where a.gig_id = g.id
+        and a.status in ('Accepted', 'Completed', 'Pending', 'Waitlisted')
+        and w.start_min < nxt
+        and w.end_min > cur;
+      gig_id := g.id;
+      interval_start := minutes_to_hhmm(cur);
+      interval_end := minutes_to_hhmm(nxt);
+      required_staff := req;
+      simultaneous_staff := req;
+      total_worker_limit := twl;
+      unique_accepted_count := uniq_acc;
+      remaining_worker_slots := rem_workers;
+      partial_coverage_accepted := coalesce(g.partial_coverage_accepted, false);
+      accepted_count := coalesce(acc, 0);
+      pending_count := coalesce(pen, 0);
+      waitlisted_count := coalesce(wait_c, 0);
+      remaining_positions := greatest(0, req - coalesce(acc, 0));
+      return next;
+      cur := nxt;
+    end loop;
+  end loop;
+end $$;
+grant execute on function get_gig_coverage(bigint) to anon, authenticated;
+
 create or replace function gig_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
+declare
+  uniq_acc int := 0;
 begin
-  if auth.uid() is null or is_admin() then return new; end if;
+  if auth.uid() is null or is_admin() or current_setting('giglet.trusted_rpc', true) = '1' then return new; end if;
+  new.scheduling_mode := case when lower(trim(coalesce(new.scheduling_mode, 'full'))) = 'flexible' then 'flexible' else 'full' end;
+  new.simultaneous_staff := greatest(1, coalesce(new.simultaneous_staff, case when new.total_worker_limit is null then new.slots else 1 end, 1));
+  new.total_worker_limit := greatest(1, coalesce(new.total_worker_limit, new.slots, new.simultaneous_staff));
+  new.slots := new.simultaneous_staff;
+
   if coalesce(new.rate, 0) < 65 then raise exception 'Minimum rate is ₱65/hr'; end if;
   if coalesce(new.hours, 0) <= 0 or coalesce(new.hours, 0) > 8 then raise exception 'Hours must be between 0.5 and 8'; end if;
-  if coalesce(new.slots, 0) < 1 then raise exception 'At least 1 slot is required'; end if;
+  if new.simultaneous_staff < 1 or new.simultaneous_staff > 50 then raise exception 'Simultaneous workers must be between 1 and 50'; end if;
+  if new.total_worker_limit < 1 or new.total_worker_limit > 50 then raise exception 'Total Worker Limit must be between 1 and 50'; end if;
+  if new.total_worker_limit < new.simultaneous_staff then
+    raise exception 'Total Worker Limit (%) must be at least equal to simultaneous staffing (%)', new.total_worker_limit, new.simultaneous_staff;
+  end if;
+
   if tg_op = 'INSERT' then
+    new.partial_coverage_accepted := false;
     if not exists (select 1 from profiles p where p.id = auth.uid() and p.role = 'employer' and not coalesce(p.suspended, false)) then
       raise exception 'Only active employers can post gigs';
     end if;
@@ -619,15 +905,7 @@ begin
        and (select count(*) from gigs where employer_id = auth.uid() and status = 'open') >= 2 then
       raise exception 'Unverified employers can keep at most 2 open booths/listings at once. Upload your business permit or ID to unlock unlimited postings.';
     end if;
-    new.featured := coalesce(new.featured, false) and exists (
-      select 1 from profiles p
-      where p.id = auth.uid()
-        and coalesce(p.app_state->'plus'->>'status', '') = 'active'
-        and (
-          nullif(p.app_state->'plus'->>'expiresAt', '') is null
-          or (p.app_state->'plus'->>'expiresAt')::timestamptz > now()
-        )
-    );
+    new.featured := false;
     if new.review_status not in ('approved', 'flagged') then new.review_status := 'approved'; end if;
     if (coalesce(new.title, '') || ' ' || coalesce(new.description, '') || ' ' || coalesce(new.requirements, '')) ~* '(registration\s*fee|placement\s*fee|processing\s*fee|send\s*(gcash|maya)|pyramiding|binary\s*option|telegram\s*only)' then
       new.review_status := 'flagged';
@@ -637,8 +915,19 @@ begin
     if new.featured is distinct from old.featured
        or new.employer_id <> old.employer_id
        or new.review_status is distinct from old.review_status
-       or new.review_note is distinct from old.review_note then
+       or new.review_note is distinct from old.review_note
+       or new.partial_coverage_accepted is distinct from old.partial_coverage_accepted then
       raise exception 'Not allowed';
+    end if;
+    if new.total_worker_limit > coalesce(old.total_worker_limit, old.slots, 1) then
+      raise exception 'Explicit employer approval via approve_worker_limit_increase is required before increasing Total Worker Limit';
+    end if;
+    uniq_acc := gig_unique_accepted_count(old.id);
+    if new.total_worker_limit < uniq_acc then
+      raise exception 'Cannot reduce Total Worker Limit below % already-accepted worker(s)', uniq_acc;
+    end if;
+    if new.status = 'filled' and coalesce(old.status, 'open') <> 'filled' and not gig_is_fully_staffed(old.id) then
+      raise exception 'Cannot mark gig fully staffed while required time intervals remain uncovered';
     end if;
     if (
       new.rate is distinct from old.rate
@@ -647,12 +936,11 @@ begin
       or new.end_time is distinct from old.end_time
       or new.work_date is distinct from old.work_date
       or new.slots is distinct from old.slots
+      or new.simultaneous_staff is distinct from old.simultaneous_staff
       or new.comp_type is distinct from old.comp_type
-    ) and exists (
-      select 1 from applications a
-      where a.gig_id = old.id and a.status in ('Accepted', 'Completed')
-    ) then
-      raise exception 'Cannot change agreed compensation, schedule, or slots after a Gigler has been accepted';
+      or new.scheduling_mode is distinct from old.scheduling_mode
+    ) and uniq_acc > 0 then
+      raise exception 'Cannot change agreed compensation, schedule, or simultaneous staffing after a Gigler has been accepted';
     end if;
   end if;
   return new;
@@ -664,11 +952,16 @@ create or replace function app_insert_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
   sp record;
-  g record;
+  g gigs;
   emp record;
   stu_age int;
   day_hrs numeric := 0;
   txt_blob text := '';
+  gs int;
+  ge int;
+  s_min int;
+  e_min int;
+  sel_hrs numeric := 0;
 begin
   if auth.uid() is null or is_admin() then return new; end if;
   if new.student_id <> auth.uid() then raise exception 'Not allowed'; end if;
@@ -685,7 +978,7 @@ begin
   end if;
 
   select * into g from gigs where id = new.gig_id;
-  if not found or g.status <> 'open' or coalesce(g.review_status, 'approved') <> 'approved' or g.work_date < current_date then
+  if not found or g.status <> 'open' or coalesce(g.partial_coverage_accepted, false) or coalesce(g.review_status, 'approved') <> 'approved' or g.work_date < current_date or (g.application_deadline is not null and g.application_deadline < current_date) then
     raise exception 'This gig is not open for applications';
   end if;
 
@@ -694,18 +987,54 @@ begin
     raise exception 'This employer is not verified yet';
   end if;
 
-  if stu_age < 18 then
-    if (coalesce(trim(g.start_time), '') ~ '^\d{1,2}:\d{2}' and left(trim(g.start_time), 5)::time < time '06:00')
-       or (coalesce(trim(g.end_time), '') ~ '^\d{1,2}:\d{2}' and left(trim(g.end_time), 5)::time > time '20:00') then
-      raise exception 'Minor shifts must be within daytime hours (6:00 AM - 8:00 PM)';
+  select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
+  select aw.start_min, aw.end_min into s_min, e_min
+  from app_window_minutes(g, new.availability, new.avail_start, new.avail_end, new.avail_start, new.avail_end) aw;
+
+  if coalesce(g.scheduling_mode, 'full') = 'full' then
+    if s_min <> gs or e_min <> ge then
+      raise exception 'Full-Shift gigs require covering the entire posted schedule (% - %)', minutes_to_hhmm(gs), minutes_to_hhmm(ge);
     end if;
-    select coalesce(sum(g2.hours), 0) into day_hrs
+  else
+    if s_min < gs or e_min > ge or (e_min - s_min) < 30 then
+      raise exception 'Selected availability must be at least 30 minutes within the posted gig schedule (% - %)', minutes_to_hhmm(gs), minutes_to_hhmm(ge);
+    end if;
+  end if;
+
+  new.avail_start := minutes_to_hhmm(s_min);
+  new.avail_end := minutes_to_hhmm(e_min);
+  new.assigned_start := new.avail_start;
+  new.assigned_end := new.avail_end;
+  new.schedule_change_status := 'none';
+  new.schedule_change_request := null;
+  sel_hrs := round(((e_min - s_min)::numeric / 60.0), 2);
+
+  if exists (
+    select 1
     from applications a2
     join gigs g2 on g2.id = a2.gig_id
+    cross join lateral app_window_minutes(g2, a2.availability, a2.avail_start, a2.avail_end, a2.assigned_start, a2.assigned_end) w2
+    where a2.student_id = sp.id
+      and a2.status = 'Accepted'
+      and g2.work_date = g.work_date
+      and w2.start_min < e_min
+      and s_min < w2.end_min
+  ) then
+    raise exception 'Schedule conflict: you already have a confirmed Accepted shift overlapping this time on %', g.work_date;
+  end if;
+
+  if stu_age < 18 then
+    if s_min < 360 or e_min > 1200 then
+      raise exception 'Minor shifts must be within daytime hours (6:00 AM - 8:00 PM)';
+    end if;
+    select coalesce(sum(round(((w2.end_min - w2.start_min)::numeric / 60.0), 2)), 0) into day_hrs
+    from applications a2
+    join gigs g2 on g2.id = a2.gig_id
+    cross join lateral app_window_minutes(g2, a2.availability, a2.avail_start, a2.avail_end, a2.assigned_start, a2.assigned_end) w2
     where a2.student_id = sp.id
       and a2.status in ('Pending', 'Accepted')
       and g2.work_date = g.work_date;
-    if coalesce(day_hrs, 0) + coalesce(g.hours, 0) > 8 then
+    if coalesce(day_hrs, 0) + sel_hrs > 8 then
       raise exception 'Minors cannot exceed 8 total gig hours on the same day';
     end if;
     txt_blob := coalesce(g.title, '') || ' ' || coalesce(g.description, '') || ' ' || coalesce(g.requirements, '');
@@ -725,9 +1054,10 @@ begin
     end if;
   end if;
 
-  new.status := 'Pending';
+  new.status := case when coalesce(new.status, 'Pending') = 'Waitlisted' then 'Waitlisted' else 'Pending' end;
   new.pay_status := 'unpaid';
   new.fee_paid := false;
+  new.fee_waived := false;
   new.no_show := false;
   return new;
 end $$;
@@ -899,13 +1229,16 @@ grant execute on function react_message(bigint, text) to authenticated;
 
 create or replace function fill_gig() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare c int; s int; st text;
+declare
+  st text;
+  pca boolean;
+  fully_covered boolean;
 begin
-  select slots, status into s, st from gigs where id = new.gig_id;
-  select count(*) into c from applications where gig_id = new.gig_id and status in ('Accepted', 'Completed');
-  if c >= coalesce(s, 1) and st = 'open' then
+  select status, coalesce(partial_coverage_accepted, false) into st, pca from gigs where id = new.gig_id;
+  fully_covered := gig_is_fully_staffed(new.gig_id);
+  if fully_covered and st = 'open' then
     update gigs set status = 'filled' where id = new.gig_id;
-  elsif c < coalesce(s, 1) and st = 'filled' then
+  elsif not fully_covered and st = 'filled' and not pca then
     update gigs set status = 'open' where id = new.gig_id;
   end if;
   return null;
@@ -915,14 +1248,30 @@ create trigger fill_gig_t after insert or update on applications for each row ex
 
 create or replace function app_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
+declare
+  g gigs;
+  as_min int;
+  ae_min int;
+  cur int;
+  nxt int;
+  cnt int;
+  req int;
+  twl int;
+  uniq_cnt int;
 begin
-  if auth.uid() is null or is_admin() then return new; end if;
-  if new.gig_id <> old.gig_id or new.student_id <> old.student_id or new.fee_paid is distinct from old.fee_paid then
+  if auth.uid() is null or is_admin() or current_setting('giglet.trusted_rpc', true) = '1' then return new; end if;
+  if new.gig_id <> old.gig_id
+     or new.student_id <> old.student_id
+     or new.fee_paid is distinct from old.fee_paid
+     or new.fee_waived is distinct from old.fee_waived
+     or new.schedule_change_status is distinct from old.schedule_change_status
+     or new.schedule_change_request is distinct from old.schedule_change_request
+     or new.replaced_by_id is distinct from old.replaced_by_id then
     raise exception 'Not allowed';
   end if;
   if auth.uid() = old.student_id then
     if new.status is distinct from old.status and new.status <> 'Withdrawn' then raise exception 'Students can only withdraw'; end if;
-    if new.status = 'Withdrawn' and old.status not in ('Pending', 'Accepted') then raise exception 'Cannot withdraw now'; end if;
+    if new.status = 'Withdrawn' and old.status not in ('Pending', 'Accepted', 'Waitlisted') then raise exception 'Cannot withdraw now'; end if;
     if new.rating_quality is distinct from old.rating_quality
        or new.rating_punctuality is distinct from old.rating_punctuality
        or new.rating_attitude is distinct from old.rating_attitude
@@ -932,8 +1281,17 @@ begin
        or new.pay_ref is distinct from old.pay_ref
        or new.paid_at is distinct from old.paid_at
        or new.pay_proof_path is distinct from old.pay_proof_path
-       or new.endorsed is distinct from old.endorsed then
+       or new.endorsed is distinct from old.endorsed
+       or new.assigned_start is distinct from old.assigned_start
+       or new.assigned_end is distinct from old.assigned_end
+       or new.actual_hours is distinct from old.actual_hours
+       or new.rejection_reason is distinct from old.rejection_reason
+       or new.check_in_override_note is distinct from old.check_in_override_note
+       or new.dispute_status is distinct from old.dispute_status then
       raise exception 'Not allowed';
+    end if;
+    if (new.avail_start is distinct from old.avail_start or new.avail_end is distinct from old.avail_end) and old.status = 'Accepted' then
+      raise exception 'Confirmed schedule changes require employer approval';
     end if;
     if new.pay_status is distinct from old.pay_status and not (coalesce(old.pay_status, 'unpaid') = 'paid' and new.pay_status = 'confirmed') then
       raise exception 'You can only confirm a recorded payment';
@@ -946,14 +1304,80 @@ begin
     end if;
   else
     if new.availability is distinct from old.availability
+       or new.avail_start is distinct from old.avail_start
+       or new.avail_end is distinct from old.avail_end
        or new.message is distinct from old.message
        or new.checked_in is distinct from old.checked_in
        or new.checked_out is distinct from old.checked_out
-       or new.employer_rating is distinct from old.employer_rating then
+       or new.employer_rating is distinct from old.employer_rating
+       or new.withdrawal_reason is distinct from old.withdrawal_reason
+       or new.dispute_status is distinct from old.dispute_status
+       or new.check_in_override_note is distinct from old.check_in_override_note then
       raise exception 'Not allowed';
     end if;
-    if new.status not in ('Pending', 'Accepted', 'Rejected', 'Completed', 'Cancelled') then
+    if new.rejection_reason is distinct from old.rejection_reason
+       and not (new.status in ('Rejected', 'Cancelled') or coalesce(new.no_show, false)) then
+      raise exception 'Rejection reasons may only be set when rejecting, cancelling, or marking no-show';
+    end if;
+    if new.status not in ('Pending', 'Accepted', 'Waitlisted', 'Rejected', 'Completed', 'Cancelled') then
       raise exception 'Bad status';
+    end if;
+    if new.status = 'Accepted' and old.status is distinct from 'Accepted' then
+      select * into g from gigs where id = old.gig_id;
+      if coalesce(g.partial_coverage_accepted, false) then
+        raise exception 'Partial coverage already accepted; hiring is closed';
+      end if;
+      req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
+      twl := greatest(req, coalesce(g.total_worker_limit, g.slots, req));
+
+      select count(distinct a_lim.student_id)::int into uniq_cnt
+      from applications a_lim
+      where a_lim.gig_id = g.id
+        and a_lim.id <> old.id
+        and a_lim.student_id <> old.student_id
+        and a_lim.status in ('Accepted', 'Completed')
+        and not coalesce(a_lim.no_show, false);
+      if uniq_cnt >= twl then
+        raise exception 'Total Worker Limit reached (%/%). Request explicit employer approval to increase the limit or adjust worker schedules.', uniq_cnt, twl;
+      end if;
+
+      select aw.start_min, aw.end_min into as_min, ae_min
+      from app_window_minutes(g, new.availability, new.avail_start, new.avail_end, coalesce(new.assigned_start, new.avail_start), coalesce(new.assigned_end, new.avail_end)) aw;
+      new.assigned_start := minutes_to_hhmm(as_min);
+      new.assigned_end := minutes_to_hhmm(ae_min);
+
+      if exists (
+        select 1
+        from applications a2
+        join gigs g2 on g2.id = a2.gig_id
+        cross join lateral app_window_minutes(g2, a2.availability, a2.avail_start, a2.avail_end, a2.assigned_start, a2.assigned_end) w2
+        where a2.student_id = old.student_id
+          and a2.id <> old.id
+          and a2.status = 'Accepted'
+          and g2.work_date = g.work_date
+          and w2.start_min < ae_min
+          and as_min < w2.end_min
+      ) then
+        raise exception 'Student already has a confirmed overlapping shift on %', g.work_date;
+      end if;
+
+      cur := as_min;
+      while cur < ae_min loop
+        nxt := least(ae_min, cur + 30);
+        select count(*)::int into cnt
+        from applications a3,
+             lateral app_window_minutes(g, a3.availability, a3.avail_start, a3.avail_end, a3.assigned_start, a3.assigned_end) w3
+        where a3.gig_id = g.id
+          and a3.id <> old.id
+          and a3.status in ('Accepted', 'Completed')
+          and not coalesce(a3.no_show, false)
+          and w3.start_min < nxt
+          and w3.end_min > cur;
+        if cnt >= req then
+          raise exception 'Interval % - % is already fully staffed (%/%)', minutes_to_hhmm(cur), minutes_to_hhmm(nxt), cnt, req;
+        end if;
+        cur := nxt;
+      end loop;
     end if;
     if (
       new.rating_quality is distinct from old.rating_quality
@@ -988,11 +1412,27 @@ begin
     values (new.student_id, '✔ Application Sent: ' || coalesce(en, 'Employer') || ' has been informed of your application for "' || g.title || '".', 'app', 'app:' || new.id::text);
   elsif new.status is distinct from old.status then
     if auth.uid() = new.student_id then
-      insert into notifications (user_id, body, kind, link)
-      values (g.employer_id, coalesce(sn, 'A Gigler') || ' set ' || g.title || ' to ' || new.status || '.', 'app', 'app:' || new.id::text);
+      if old.status = 'Accepted' and new.status in ('Withdrawn', 'Cancelled') then
+        insert into notifications (user_id, body, kind, link)
+        values (g.employer_id, '⚠️ Confirmed Worker Cancelled: ' || coalesce(sn, 'A Gigler') || ' withdrew from "' || g.title || '". Open shift positions were restored.', 'app', 'gig:' || g.id::text);
+      else
+        insert into notifications (user_id, body, kind, link)
+        values (g.employer_id, coalesce(sn, 'A Gigler') || ' set ' || g.title || ' to ' || new.status || '.', 'app', 'app:' || new.id::text);
+      end if;
     else
       insert into notifications (user_id, body, kind, link)
       values (new.student_id, 'Your application for ' || g.title || ' is now ' || new.status || '.', 'app', 'app:' || new.id::text);
+    end if;
+  elsif new.schedule_change_status is distinct from old.schedule_change_status then
+    if new.schedule_change_status = 'pending' then
+      insert into notifications (user_id, body, kind, link)
+      values (g.employer_id, '🕒 Schedule Change Request: ' || coalesce(sn, 'A Gigler') || ' requested new hours for "' || g.title || '". Review and approve or decline.', 'app', 'gig:' || g.id::text);
+    elsif new.schedule_change_status = 'approved' then
+      insert into notifications (user_id, body, kind, link)
+      values (new.student_id, '✅ Schedule Change Approved for "' || g.title || '": ' || coalesce(new.assigned_start, '') || ' – ' || coalesce(new.assigned_end, '') || '.', 'app', 'app:' || new.id::text);
+    elsif new.schedule_change_status = 'rejected' then
+      insert into notifications (user_id, body, kind, link)
+      values (new.student_id, '❌ Schedule Change Declined for "' || g.title || '". Your confirmed shift remains ' || coalesce(new.assigned_start, '') || ' – ' || coalesce(new.assigned_end, '') || '.', 'app', 'app:' || new.id::text);
     end if;
   elsif new.pay_status is distinct from old.pay_status then
     if new.pay_status = 'paid' then
@@ -1407,7 +1847,7 @@ create or replace function submit_verification(p text) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is null then raise exception 'Not authenticated'; end if;
-  if coalesce(trim(p), '') = '' or p not like (auth.uid()::text || '/%') then
+  if coalesce(trim(p), '') = '' or p not like (auth.uid()::text || '/%') or p ~ '\.\.' or position('//' in p) > 0 then
     raise exception 'Invalid verification document path';
   end if;
   if not exists (select 1 from storage.objects where bucket_id = 'consent-docs' and name = p) then
@@ -1932,15 +2372,17 @@ language plpgsql security definer set search_path = public as $$
 declare
   clean_ref text := upper(trim(coalesce(p_ref, '')));
   clean_email text := lower(trim(coalesce(p_email, '')));
+  escaped_ref text;
   row_fb record;
 begin
-  if clean_ref = '' or clean_email = '' then
-    raise exception 'Ticket reference and email are required';
+  if length(clean_ref) < 4 or clean_email = '' then
+    raise exception 'Valid ticket reference (min 4 chars) and email are required';
   end if;
+  escaped_ref := replace(replace(replace(clean_ref, '\', '\\'), '%', '\%'), '_', '\_');
   select id, ticket_ref, topic, status, created_at
   into row_fb
   from feedback
-  where (upper(coalesce(ticket_ref, '')) = clean_ref or message ilike ('%' || clean_ref || '%'))
+  where (upper(coalesce(ticket_ref, '')) = clean_ref or message ilike ('%[[]REF:' || escaped_ref || '%') escape '\')
     and lower(trim(email)) = clean_email
   order by created_at desc
   limit 1;
@@ -1995,6 +2437,16 @@ declare
   old_app applications;
   new_app applications;
   g gigs;
+  gs int;
+  ge int;
+  as_min int;
+  ae_min int;
+  cur int;
+  nxt int;
+  cnt int;
+  req int;
+  twl int;
+  uniq_cnt int;
   clean_reason text := left(coalesce(nullif(trim(p_reason), ''), 'Worker unavailable / replaced'), 180);
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
@@ -2004,6 +2456,72 @@ begin
   if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
   if old_app.status = 'Completed' then raise exception 'Cannot replace an already completed shift'; end if;
 
+  if p_new_app_id is not null then
+    select * into new_app from applications where id = p_new_app_id and gig_id = old_app.gig_id;
+    if new_app.id is null or new_app.status not in ('Pending', 'Waitlisted') then
+      raise exception 'Replacement application is not eligible';
+    end if;
+    if coalesce(g.partial_coverage_accepted, false) then
+      raise exception 'Partial coverage already accepted; hiring is closed';
+    end if;
+    req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
+    twl := greatest(req, coalesce(g.total_worker_limit, g.slots, req));
+    select count(distinct a_lim.student_id)::int into uniq_cnt
+    from applications a_lim
+    where a_lim.gig_id = g.id
+      and a_lim.id <> old_app.id
+      and a_lim.id <> new_app.id
+      and a_lim.student_id <> new_app.student_id
+      and a_lim.status in ('Accepted', 'Completed')
+      and not coalesce(a_lim.no_show, false);
+    if uniq_cnt >= twl then
+      raise exception 'Total Worker Limit reached (%/%).', uniq_cnt, twl;
+    end if;
+
+    select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
+    select aw.start_min, aw.end_min into as_min, ae_min
+    from app_window_minutes(g, new_app.availability, new_app.avail_start, new_app.avail_end, coalesce(new_app.assigned_start, new_app.avail_start), coalesce(new_app.assigned_end, new_app.avail_end)) aw;
+    if coalesce(g.scheduling_mode, 'full') = 'full' and (as_min <> gs or ae_min <> ge) then
+      raise exception 'Full-Shift gigs require full schedule coverage';
+    end if;
+    if as_min < gs or ae_min > ge or (ae_min - as_min) < 30 then
+      raise exception 'Replacement shift window must stay within gig schedule';
+    end if;
+    if exists (
+      select 1
+      from applications a2
+      join gigs g2 on g2.id = a2.gig_id
+      cross join lateral app_window_minutes(g2, a2.availability, a2.avail_start, a2.avail_end, a2.assigned_start, a2.assigned_end) w2
+      where a2.student_id = new_app.student_id
+        and a2.id <> new_app.id
+        and a2.status = 'Accepted'
+        and g2.work_date = g.work_date
+        and w2.start_min < ae_min
+        and as_min < w2.end_min
+    ) then
+      raise exception 'Replacement student already has a confirmed overlapping shift on %', g.work_date;
+    end if;
+    cur := as_min;
+    while cur < ae_min loop
+      nxt := least(ae_min, cur + 30);
+      select count(*)::int into cnt
+      from applications a3,
+           lateral app_window_minutes(g, a3.availability, a3.avail_start, a3.avail_end, a3.assigned_start, a3.assigned_end) w3
+      where a3.gig_id = g.id
+        and a3.id <> old_app.id
+        and a3.id <> new_app.id
+        and a3.status in ('Accepted', 'Completed')
+        and not coalesce(a3.no_show, false)
+        and w3.start_min < nxt
+        and w3.end_min > cur;
+      if cnt >= req then
+        raise exception 'Interval % - % is already fully staffed (%/%)', minutes_to_hhmm(cur), minutes_to_hhmm(nxt), cnt, req;
+      end if;
+      cur := nxt;
+    end loop;
+  end if;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
   update applications
   set status = 'Cancelled', rejection_reason = clean_reason, fee_waived = true, replaced_by_id = p_new_app_id
   where id = p_old_app_id;
@@ -2011,18 +2529,489 @@ begin
   insert into notifications (user_id, body, kind, link)
   values (old_app.student_id, '🔁 Slot Reassigned for "' || g.title || '": ' || clean_reason, 'app', 'app:' || old_app.id::text);
 
-  if p_new_app_id is not null then
-    select * into new_app from applications where id = p_new_app_id and gig_id = old_app.gig_id;
-    if new_app.id is not null and new_app.status = 'Pending' then
-      update applications set status = 'Accepted' where id = new_app.id;
-      insert into notifications (user_id, body, kind, link)
-      values (new_app.student_id, '🎉 Replacement Spot Confirmed! You were selected for "' || g.title || '". Check Dispatch.', 'app', 'app:' || new_app.id::text);
-    end if;
-  else
+  if p_new_app_id is not null and new_app.id is not null then
+    update applications
+    set status = 'Accepted',
+        assigned_start = minutes_to_hhmm(as_min),
+        assigned_end = minutes_to_hhmm(ae_min)
+    where id = new_app.id;
+    insert into notifications (user_id, body, kind, link)
+    values (new_app.student_id, '🎉 Replacement Spot Confirmed! You were selected for "' || g.title || '". Check Dispatch.', 'app', 'app:' || new_app.id::text);
+  end if;
+  if not gig_is_fully_staffed(g.id) then
     update gigs set status = 'open' where id = g.id and status = 'filled';
   end if;
 end $$;
 grant execute on function replace_unavailable_worker(bigint, text, bigint) to authenticated;
+
+drop function if exists accept_application_with_coverage(bigint, text, text);
+create or replace function accept_application_with_coverage(p_app_id bigint, p_start text default null, p_end text default null) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  a applications;
+  g gigs;
+  gs int;
+  ge int;
+  as_min int;
+  ae_min int;
+  cur int;
+  nxt int;
+  cnt int;
+  req int;
+  twl int;
+  uniq_cnt int;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into a from applications where id = p_app_id;
+  if a.id is null then raise exception 'Application not found'; end if;
+  select * into g from gigs where id = a.gig_id;
+  if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
+  if coalesce(g.partial_coverage_accepted, false) then
+    raise exception 'Partial coverage already accepted for this gig; hiring is closed';
+  end if;
+
+  req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
+  twl := greatest(req, coalesce(g.total_worker_limit, g.slots, req));
+  select count(distinct a_lim.student_id)::int into uniq_cnt
+  from applications a_lim
+  where a_lim.gig_id = g.id
+    and a_lim.id <> a.id
+    and a_lim.student_id <> a.student_id
+    and a_lim.status in ('Accepted', 'Completed')
+    and not coalesce(a_lim.no_show, false);
+  if uniq_cnt >= twl then
+    raise exception 'Total Worker Limit reached (%/%). Explicit employer approval is required before increasing the limit.', uniq_cnt, twl;
+  end if;
+
+  select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
+  select aw.start_min, aw.end_min into as_min, ae_min
+  from app_window_minutes(g, a.availability, a.avail_start, a.avail_end, coalesce(nullif(trim(p_start), ''), a.assigned_start, a.avail_start), coalesce(nullif(trim(p_end), ''), a.assigned_end, a.avail_end)) aw;
+
+  if coalesce(g.scheduling_mode, 'full') = 'full' and (as_min <> gs or ae_min <> ge) then
+    raise exception 'Full-Shift gigs require full schedule coverage';
+  end if;
+  if as_min < gs or ae_min > ge or (ae_min - as_min) < 30 then
+    raise exception 'Assigned shift window must stay within gig schedule';
+  end if;
+
+  if exists (
+    select 1
+    from applications a2
+    join gigs g2 on g2.id = a2.gig_id
+    cross join lateral app_window_minutes(g2, a2.availability, a2.avail_start, a2.avail_end, a2.assigned_start, a2.assigned_end) w2
+    where a2.student_id = a.student_id
+      and a2.id <> a.id
+      and a2.status = 'Accepted'
+      and g2.work_date = g.work_date
+      and w2.start_min < ae_min
+      and as_min < w2.end_min
+  ) then
+    raise exception 'Student already has a confirmed overlapping shift on %', g.work_date;
+  end if;
+
+  cur := as_min;
+  while cur < ae_min loop
+    nxt := least(ae_min, cur + 30);
+    select count(*)::int into cnt
+    from applications a3,
+         lateral app_window_minutes(g, a3.availability, a3.avail_start, a3.avail_end, a3.assigned_start, a3.assigned_end) w3
+    where a3.gig_id = g.id
+      and a3.id <> a.id
+      and a3.status in ('Accepted', 'Completed')
+      and not coalesce(a3.no_show, false)
+      and w3.start_min < nxt
+      and w3.end_min > cur;
+    if cnt >= req then
+      raise exception 'Interval % - % is already fully staffed (%/%)', minutes_to_hhmm(cur), minutes_to_hhmm(nxt), cnt, req;
+    end if;
+    cur := nxt;
+  end loop;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update applications
+  set status = 'Accepted',
+      assigned_start = minutes_to_hhmm(as_min),
+      assigned_end = minutes_to_hhmm(ae_min)
+  where id = a.id;
+
+  return json_build_object(
+    'ok', true,
+    'application_id', a.id,
+    'assigned_start', minutes_to_hhmm(as_min),
+    'assigned_end', minutes_to_hhmm(ae_min),
+    'unique_accepted_count', gig_unique_accepted_count(g.id),
+    'total_worker_limit', twl,
+    'simultaneous_staff', req,
+    'fully_staffed', gig_is_fully_staffed(g.id)
+  );
+end $$;
+grant execute on function accept_application_with_coverage(bigint, text, text) to authenticated;
+
+drop function if exists mark_gig_fully_staffed(bigint);
+create or replace function mark_gig_fully_staffed(p_gig_id bigint) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  g gigs;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into g from gigs where id = p_gig_id;
+  if g.id is null then raise exception 'Gig not found'; end if;
+  if g.employer_id <> uid and not is_admin() then raise exception 'Not authorized'; end if;
+  if not gig_is_fully_staffed(p_gig_id) then
+    raise exception 'Cannot mark gig fully staffed while required intervals remain uncovered';
+  end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update gigs set status = 'filled', partial_coverage_accepted = false where id = p_gig_id;
+  return json_build_object('ok', true, 'gig_id', p_gig_id, 'status', 'filled');
+end $$;
+grant execute on function mark_gig_fully_staffed(bigint) to authenticated;
+
+drop function if exists approve_worker_limit_increase(bigint, int, boolean);
+create or replace function approve_worker_limit_increase(p_gig_id bigint, p_new_limit int, p_confirmed boolean default false) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  g gigs;
+  req int;
+  uniq_cnt int;
+  old_limit int;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if not coalesce(p_confirmed, false) then
+    raise exception 'Explicit employer approval is required before increasing Total Worker Limit';
+  end if;
+  select * into g from gigs where id = p_gig_id;
+  if g.id is null then raise exception 'Gig not found'; end if;
+  if g.employer_id <> uid and not is_admin() then raise exception 'Not authorized'; end if;
+
+  req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
+  old_limit := greatest(req, coalesce(g.total_worker_limit, g.slots, req));
+  uniq_cnt := gig_unique_accepted_count(g.id);
+
+  if p_new_limit is null or p_new_limit < 1 or p_new_limit > 50 then
+    raise exception 'Total Worker Limit must be between 1 and 50';
+  end if;
+  if p_new_limit < uniq_cnt then
+    raise exception 'Total Worker Limit cannot be below % already-accepted worker(s)', uniq_cnt;
+  end if;
+  if p_new_limit < req then
+    raise exception 'Total Worker Limit cannot be lower than simultaneous staffing (%)', req;
+  end if;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update gigs
+  set total_worker_limit = p_new_limit,
+      partial_coverage_accepted = false,
+      status = case when status = 'closed' and not gig_is_fully_staffed(g.id) then 'open' else status end
+  where id = p_gig_id;
+
+  return json_build_object(
+    'ok', true,
+    'gig_id', p_gig_id,
+    'previous_limit', old_limit,
+    'total_worker_limit', p_new_limit,
+    'simultaneous_staff', req,
+    'estimated_max_fee_php', p_new_limit * 20
+  );
+end $$;
+grant execute on function approve_worker_limit_increase(bigint, int, boolean) to authenticated;
+
+drop function if exists accept_partial_shift_coverage(bigint, text);
+create or replace function accept_partial_shift_coverage(p_gig_id bigint, p_note text default null) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  g gigs;
+  uniq_cnt int;
+  clean_note text := left(coalesce(nullif(trim(p_note), ''), 'Employer accepted partial shift coverage'), 200);
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into g from gigs where id = p_gig_id;
+  if g.id is null then raise exception 'Gig not found'; end if;
+  if g.employer_id <> uid and not is_admin() then raise exception 'Not authorized'; end if;
+
+  uniq_cnt := gig_unique_accepted_count(g.id);
+  if uniq_cnt < 1 then
+    raise exception 'Accept at least 1 worker before finalizing partial coverage';
+  end if;
+  if gig_is_fully_staffed(g.id) then
+    raise exception 'Gig is already fully staffed; mark fully staffed instead';
+  end if;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update gigs
+  set partial_coverage_accepted = true,
+      status = 'closed'
+  where id = p_gig_id;
+
+  return json_build_object(
+    'ok', true,
+    'gig_id', p_gig_id,
+    'status', 'closed',
+    'partial_coverage_accepted', true,
+    'unique_accepted_count', uniq_cnt,
+    'estimated_service_fee_php', uniq_cnt * 20,
+    'note', clean_note
+  );
+end $$;
+grant execute on function accept_partial_shift_coverage(bigint, text) to authenticated;
+
+drop function if exists adjust_worker_schedule_by_employer(bigint, text, text, text);
+create or replace function adjust_worker_schedule_by_employer(p_app_id bigint, p_new_start text, p_new_end text, p_note text default null) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  a applications;
+  g gigs;
+  gs int;
+  ge int;
+  ns int;
+  ne int;
+  cur int;
+  nxt int;
+  cnt int;
+  req int;
+  clean_note text := left(coalesce(nullif(trim(p_note), ''), 'Employer adjusted assigned shift schedule'), 200);
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into a from applications where id = p_app_id;
+  if a.id is null then raise exception 'Application not found'; end if;
+  select * into g from gigs where id = a.gig_id;
+  if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
+  if a.status <> 'Accepted' then raise exception 'Only Accepted shifts can be adjusted'; end if;
+
+  select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
+  ns := parse_hhmm_minutes(p_new_start);
+  ne := parse_hhmm_minutes(p_new_end);
+  if ns is null or ne is null or ne <= ns or ns < gs or ne > ge or (ne - ns) < 30 then
+    raise exception 'Adjusted shift must stay at least 30 minutes within posted schedule (% - %)', minutes_to_hhmm(gs), minutes_to_hhmm(ge);
+  end if;
+  if coalesce(g.scheduling_mode, 'full') = 'full' and (ns <> gs or ne <> ge) then
+    raise exception 'Full-Shift gigs cannot be adjusted to partial hours';
+  end if;
+
+  if exists (
+    select 1
+    from applications a2
+    join gigs g2 on g2.id = a2.gig_id
+    cross join lateral app_window_minutes(g2, a2.availability, a2.avail_start, a2.avail_end, a2.assigned_start, a2.assigned_end) w2
+    where a2.student_id = a.student_id
+      and a2.id <> a.id
+      and a2.status = 'Accepted'
+      and g2.work_date = g.work_date
+      and w2.start_min < ne
+      and ns < w2.end_min
+  ) then
+    raise exception 'Adjusted window overlaps another confirmed shift on %', g.work_date;
+  end if;
+
+  req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
+  cur := ns;
+  while cur < ne loop
+    nxt := least(ne, cur + 30);
+    select count(*)::int into cnt
+    from applications a3,
+         lateral app_window_minutes(g, a3.availability, a3.avail_start, a3.avail_end, a3.assigned_start, a3.assigned_end) w3
+    where a3.gig_id = g.id
+      and a3.id <> a.id
+      and a3.status in ('Accepted', 'Completed')
+      and not coalesce(a3.no_show, false)
+      and w3.start_min < nxt
+      and w3.end_min > cur;
+    if cnt >= req then
+      raise exception 'Interval % - % is already fully staffed (%/%)', minutes_to_hhmm(cur), minutes_to_hhmm(nxt), cnt, req;
+    end if;
+    cur := nxt;
+  end loop;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update applications
+  set assigned_start = minutes_to_hhmm(ns),
+      assigned_end = minutes_to_hhmm(ne),
+      availability = minutes_to_hhmm(ns) || ' - ' || minutes_to_hhmm(ne),
+      schedule_change_status = 'approved',
+      schedule_change_request = jsonb_build_object(
+        'new_start', minutes_to_hhmm(ns),
+        'new_end', minutes_to_hhmm(ne),
+        'employer_note', clean_note,
+        'adjusted_by_employer', true,
+        'responded_at', now()
+      )
+  where id = a.id;
+
+  insert into notifications (user_id, body, kind, link)
+  values (
+    a.student_id,
+    '🕒 Schedule Adjusted for "' || g.title || '": ' || minutes_to_hhmm(ns) || ' – ' || minutes_to_hhmm(ne) || ' (' || clean_note || ').',
+    'app',
+    'app:' || a.id::text
+  );
+
+  return json_build_object(
+    'ok', true,
+    'application_id', a.id,
+    'assigned_start', minutes_to_hhmm(ns),
+    'assigned_end', minutes_to_hhmm(ne),
+    'fully_staffed', gig_is_fully_staffed(g.id)
+  );
+end $$;
+grant execute on function adjust_worker_schedule_by_employer(bigint, text, text, text) to authenticated;
+
+drop function if exists request_schedule_modification(bigint, text, text, text);
+create or replace function request_schedule_modification(p_app_id bigint, p_new_start text, p_new_end text, p_reason text default null) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  a applications;
+  g gigs;
+  gs int;
+  ge int;
+  ns int;
+  ne int;
+  req_payload jsonb;
+  clean_reason text := left(coalesce(nullif(trim(p_reason), ''), 'Schedule adjustment requested'), 200);
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into a from applications where id = p_app_id;
+  if a.id is null then raise exception 'Application not found'; end if;
+  if a.student_id <> uid and not is_admin() then raise exception 'Not authorized'; end if;
+  if a.status <> 'Accepted' then raise exception 'Schedule modification is only available for Accepted shifts'; end if;
+
+  select * into g from gigs where id = a.gig_id;
+  if coalesce(g.scheduling_mode, 'full') = 'full' then
+    raise exception 'Full-Shift gigs cannot be modified to partial hours';
+  end if;
+  select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
+  ns := parse_hhmm_minutes(p_new_start);
+  ne := parse_hhmm_minutes(p_new_end);
+  if ns is null or ne is null or ne <= ns or ns < gs or ne > ge or (ne - ns) < 30 then
+    raise exception 'Requested time must stay at least 30 minutes within posted shift (% - %)', minutes_to_hhmm(gs), minutes_to_hhmm(ge);
+  end if;
+
+  if exists (
+    select 1
+    from applications a2
+    join gigs g2 on g2.id = a2.gig_id
+    cross join lateral app_window_minutes(g2, a2.availability, a2.avail_start, a2.avail_end, a2.assigned_start, a2.assigned_end) w2
+    where a2.student_id = a.student_id
+      and a2.id <> a.id
+      and a2.status = 'Accepted'
+      and g2.work_date = g.work_date
+      and w2.start_min < ne
+      and ns < w2.end_min
+  ) then
+    raise exception 'Requested modification overlaps another confirmed shift on %', g.work_date;
+  end if;
+
+  req_payload := jsonb_build_object(
+    'new_start', minutes_to_hhmm(ns),
+    'new_end', minutes_to_hhmm(ne),
+    'reason', clean_reason,
+    'requested_at', now()
+  );
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update applications
+  set schedule_change_status = 'pending',
+      schedule_change_request = req_payload
+  where id = a.id;
+
+  return json_build_object('ok', true, 'application_id', a.id, 'schedule_change_status', 'pending', 'request', req_payload);
+end $$;
+grant execute on function request_schedule_modification(bigint, text, text, text) to authenticated;
+
+drop function if exists respond_schedule_modification(bigint, boolean, text);
+create or replace function respond_schedule_modification(p_app_id bigint, p_approve boolean, p_note text default null) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  a applications;
+  g gigs;
+  ns int;
+  ne int;
+  cur int;
+  nxt int;
+  cnt int;
+  req int;
+  clean_note text := left(coalesce(nullif(trim(p_note), ''), ''), 200);
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into a from applications where id = p_app_id;
+  if a.id is null then raise exception 'Application not found'; end if;
+  select * into g from gigs where id = a.gig_id;
+  if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
+  if coalesce(a.schedule_change_status, 'none') <> 'pending' or a.schedule_change_request is null then
+    raise exception 'No pending schedule modification request found';
+  end if;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  if not p_approve then
+    update applications
+    set schedule_change_status = 'rejected',
+        schedule_change_request = coalesce(a.schedule_change_request, '{}'::jsonb) || jsonb_build_object('employer_note', clean_note, 'responded_at', now())
+    where id = a.id;
+    return json_build_object('ok', true, 'approved', false, 'fully_staffed', gig_is_fully_staffed(g.id));
+  end if;
+
+  ns := parse_hhmm_minutes(a.schedule_change_request->>'new_start');
+  ne := parse_hhmm_minutes(a.schedule_change_request->>'new_end');
+  if ns is null or ne is null or ne <= ns then
+    raise exception 'Invalid requested modification window';
+  end if;
+
+  if exists (
+    select 1
+    from applications a2
+    join gigs g2 on g2.id = a2.gig_id
+    cross join lateral app_window_minutes(g2, a2.availability, a2.avail_start, a2.avail_end, a2.assigned_start, a2.assigned_end) w2
+    where a2.student_id = a.student_id
+      and a2.id <> a.id
+      and a2.status = 'Accepted'
+      and g2.work_date = g.work_date
+      and w2.start_min < ne
+      and ns < w2.end_min
+  ) then
+    raise exception 'Cannot approve: student has a conflicting confirmed shift';
+  end if;
+
+  req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
+  cur := ns;
+  while cur < ne loop
+    nxt := least(ne, cur + 30);
+    select count(*)::int into cnt
+    from applications a3,
+         lateral app_window_minutes(g, a3.availability, a3.avail_start, a3.avail_end, a3.assigned_start, a3.assigned_end) w3
+    where a3.gig_id = g.id
+      and a3.id <> a.id
+      and a3.status in ('Accepted', 'Completed')
+      and not coalesce(a3.no_show, false)
+      and w3.start_min < nxt
+      and w3.end_min > cur;
+    if cnt >= req then
+      raise exception 'Cannot approve: interval % - % is already fully staffed (%/%)', minutes_to_hhmm(cur), minutes_to_hhmm(nxt), cnt, req;
+    end if;
+    cur := nxt;
+  end loop;
+
+  update applications
+  set assigned_start = minutes_to_hhmm(ns),
+      assigned_end = minutes_to_hhmm(ne),
+      availability = minutes_to_hhmm(ns) || ' - ' || minutes_to_hhmm(ne),
+      schedule_change_status = 'approved',
+      schedule_change_request = coalesce(a.schedule_change_request, '{}'::jsonb) || jsonb_build_object('employer_note', clean_note, 'responded_at', now())
+  where id = a.id;
+
+  return json_build_object(
+    'ok', true,
+    'approved', true,
+    'assigned_start', minutes_to_hhmm(ns),
+    'assigned_end', minutes_to_hhmm(ne),
+    'fully_staffed', gig_is_fully_staffed(g.id)
+  );
+end $$;
+grant execute on function respond_schedule_modification(bigint, boolean, text) to authenticated;
 
 -- 10. Auto-Promote Platform Admin Accounts (idempotent, safe to re-run)
 insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)

@@ -1,4 +1,4 @@
-import { FEE, buildGatewayPaymentSummary, calculatePay } from "../../js/logic.js";
+import { FEE, buildGatewayPaymentSummary, calculateApplicationPay, verifyPayMongoCheckoutSessionResult } from "../../js/logic.js";
 import { isTrustedGigletOrigin } from "../_cors.js";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
@@ -126,24 +126,28 @@ export async function onRequestPost({ request, env }) {
       }
       const vJson = await vRes.json();
       const attrs = vJson?.data?.attributes || {};
-      if (attrs.metadata?.uid && attrs.metadata.uid !== user.id) {
-        return Response.json({ error: "Session ownership mismatch" }, { status: 403 });
+      const expectedKind = body?.expectedKind ? String(body.expectedKind) : "";
+      const verdict = verifyPayMongoCheckoutSessionResult(attrs, user.id, expectedKind);
+      if (!verdict.ok) {
+        return Response.json({ error: verdict.error }, { status: verdict.status });
       }
-      const piStatus = attrs.payment_intent?.attributes?.status;
-      const payments = Array.isArray(attrs.payments) ? attrs.payments : [];
-      const paid = piStatus === "succeeded" || payments.some((p) => p?.attributes?.status === "paid");
       return Response.json({
         ok: true,
-        paid,
-        status: piStatus || attrs.status || "unknown",
-        referenceNumber: attrs.reference_number || "",
-        metadata: attrs.metadata || {},
+        paid: verdict.paid,
+        status: verdict.payState,
+        kind: verdict.kind,
+        amountPhp: verdict.amountPhp,
+        gigsCount: verdict.gigsCount,
+        appId: verdict.appId,
+        sessionId,
+        referenceNumber: verdict.referenceNumber,
+        metadata: verdict.metadata,
       });
     }
 
     if (kind === "fee_settlement") {
       const aRes = await fetch(
-        `${SB_URL}/rest/v1/applications?status=eq.Completed&fee_paid=eq.false&select=id,pay_status,note,gig_id,gigs!inner(id,employer_id)&gigs.employer_id=eq.${encodeURIComponent(user.id)}`,
+        `${SB_URL}/rest/v1/applications?status=eq.Completed&fee_paid=eq.false&select=id,pay_status,fee_waived,note,gig_id,gigs!inner(id,employer_id)&gigs.employer_id=eq.${encodeURIComponent(user.id)}`,
         { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
       );
       if (!aRes.ok) return Response.json({ error: "Could not compute unpaid platform fees" }, { status: 403 });
@@ -163,10 +167,16 @@ export async function onRequestPost({ request, env }) {
         itemName: summary.label,
         amountPhp: summary.amountPhp,
         paymentMethods: ["gcash", "paymaya", "qrph", "dob", "card"],
-        successUrl: `${base}/employer?fee_paid=1&gigs=${dueCount}&ref=${encodeURIComponent(ref)}&session_id={CHECKOUT_SESSION_ID}`,
+        successUrl: `${base}/employer?fee_paid=1&session_id={CHECKOUT_SESSION_ID}`,
         cancelUrl: `${base}/employer`,
         referenceNumber: ref,
-        metadata: { kind: "fee_settlement", uid: user.id, gigsCount: String(dueCount), ref },
+        metadata: {
+          kind: "fee_settlement",
+          uid: user.id,
+          gigsCount: String(dueCount),
+          expectedAmountPhp: String(summary.amountPhp),
+          ref,
+        },
       });
       if (!out.ok) return Response.json({ error: out.error }, { status: 502 });
       return Response.json(out);
@@ -177,10 +187,16 @@ export async function onRequestPost({ request, env }) {
     if (!Number.isInteger(appId) || appId <= 0) {
       return Response.json({ error: "Invalid application ID" }, { status: 400 });
     }
-    const aRes = await fetch(
-      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time)`,
+    let aRes = await fetch(
+      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type,scheduling_mode)`,
       { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
     );
+    if (!aRes.ok) {
+      aRes = await fetch(
+        `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,availability,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type)`,
+        { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+      );
+    }
     if (!aRes.ok) return Response.json({ error: "Could not verify gig application" }, { status: 403 });
     const rows = await aRes.json();
     const appRow = Array.isArray(rows) ? rows[0] : null;
@@ -194,7 +210,7 @@ export async function onRequestPost({ request, env }) {
       return Response.json({ error: "This payout is already confirmed" }, { status: 400 });
     }
 
-    const amountPhp = calculatePay(appRow.gigs);
+    const amountPhp = calculateApplicationPay(appRow, appRow.gigs);
     if (amountPhp < 20) {
       return Response.json({ error: "Online checkout requires at least ₱20" }, { status: 400 });
     }
@@ -209,7 +225,12 @@ export async function onRequestPost({ request, env }) {
       successUrl: `${base}/employer?paid=${appId}&session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${base}/employer`,
       referenceNumber: `GIGLET-${appId}`,
-      metadata: { kind: "payout", uid: user.id, appId: String(appId) },
+      metadata: {
+        kind: "payout",
+        uid: user.id,
+        appId: String(appId),
+        expectedAmountPhp: String(amountPhp),
+      },
     });
     if (!out.ok) return Response.json({ error: out.error }, { status: 502 });
     return Response.json(out);
@@ -217,4 +238,3 @@ export async function onRequestPost({ request, env }) {
     return Response.json({ error: e?.message || "Checkout failed" }, { status: 502 });
   }
 }
-
