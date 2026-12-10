@@ -306,6 +306,31 @@ do $$ begin
 exception when others then null;
 end $$;
 
+-- Repair cascade / set-null FKs on existing databases so gig deletion never fails on orphaned child references
+do $$
+declare
+  fk record;
+begin
+  for fk in
+    select conname, conrelid::regclass::text as tbl
+    from pg_constraint
+    where confrelid = 'public.gigs'::regclass
+      and contype = 'f'
+  loop
+    if fk.tbl in ('gig_private', 'public.gig_private', 'applications', 'public.applications', 'messages', 'public.messages') then
+      execute format('alter table %s drop constraint if exists %I', fk.tbl, fk.conname);
+    elsif fk.tbl in ('reports', 'public.reports', 'safety_alerts', 'public.safety_alerts') then
+      execute format('alter table %s drop constraint if exists %I', fk.tbl, fk.conname);
+    end if;
+  end loop;
+  alter table gig_private add constraint gig_private_gig_id_fkey foreign key (gig_id) references gigs(id) on delete cascade;
+  alter table applications add constraint applications_gig_id_fkey foreign key (gig_id) references gigs(id) on delete cascade;
+  alter table messages add constraint messages_gig_id_fkey foreign key (gig_id) references gigs(id) on delete cascade;
+  alter table reports add constraint reports_gig_id_fkey foreign key (gig_id) references gigs(id) on delete set null;
+  alter table safety_alerts add constraint safety_alerts_gig_id_fkey foreign key (gig_id) references gigs(id) on delete set null;
+exception when others then null;
+end $$;
+
 update gigs
 set simultaneous_staff = greatest(1, least(50, coalesce(nullif(simultaneous_staff, 0), case when total_worker_limit is null or total_worker_limit <= 1 then slots else 1 end, 1)))
 where simultaneous_staff is null or simultaneous_staff < 1;
@@ -533,8 +558,10 @@ create policy gp_sel on gig_private for select using (
       and a.status in ('Accepted', 'Completed')
   )
 );
+drop policy if exists gp_del on gig_private;
 create policy gp_ins on gig_private for insert with check (owns_gig(gig_id) or is_admin());
 create policy gp_upd on gig_private for update using (owns_gig(gig_id) or is_admin());
+create policy gp_del on gig_private for delete using (owns_gig(gig_id) or is_admin());
 
 -- Applications policies
 drop policy if exists a_sel on applications;
@@ -942,6 +969,15 @@ begin
     ) and uniq_acc > 0 then
       raise exception 'Cannot change agreed compensation, schedule, or simultaneous staffing after a Gigler has been accepted';
     end if;
+    if (
+      new.mode is distinct from old.mode
+      or new.municipality is distinct from old.municipality
+      or new.location_address is distinct from old.location_address
+      or new.lat is distinct from old.lat
+      or new.lng is distinct from old.lng
+    ) and uniq_acc > 0 then
+      raise exception 'Cannot change work mode or venue location after a Gigler has been accepted';
+    end if;
   end if;
   return new;
 end $$;
@@ -1017,10 +1053,31 @@ begin
     where a2.student_id = sp.id
       and a2.status = 'Accepted'
       and g2.work_date = g.work_date
-      and w2.start_min < e_min
-      and s_min < w2.end_min
+      and (
+        (w2.start_min < e_min and s_min < w2.end_min)
+        or (
+          g2.id <> g.id
+          and coalesce(g.mode, 'physical') <> 'online'
+          and coalesce(g2.mode, 'physical') <> 'online'
+          and w2.start_min < (e_min + 30)
+          and (s_min - 30) < w2.end_min
+        )
+      )
   ) then
-    raise exception 'Schedule conflict: you already have a confirmed Accepted shift overlapping this time on %', g.work_date;
+    raise exception 'Schedule conflict or 30-min physical travel buffer conflict with your confirmed Accepted shift on %', g.work_date;
+  end if;
+
+  if length(regexp_replace(coalesce(sp.phone, ''), '\D', '', 'g')) >= 10 and exists (
+    select 1
+    from applications a_dup
+    join profiles p_dup on p_dup.id = a_dup.student_id
+    where a_dup.gig_id = g.id
+      and a_dup.student_id <> sp.id
+      and a_dup.status in ('Accepted', 'Completed')
+      and not coalesce(a_dup.no_show, false)
+      and right(regexp_replace(coalesce(p_dup.phone, ''), '\D', '', 'g'), 10) = right(regexp_replace(sp.phone, '\D', '', 'g'), 10)
+  ) then
+    raise exception 'An accepted worker on this gig already shares this verified mobile number';
   end if;
 
   if stu_age < 18 then
@@ -1250,6 +1307,8 @@ create or replace function app_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
   g gigs;
+  sp profiles;
+  stu_age int;
   as_min int;
   ae_min int;
   cur int;
@@ -1258,6 +1317,9 @@ declare
   req int;
   twl int;
   uniq_cnt int;
+  manila_now timestamp;
+  manila_date date;
+  manila_min int;
 begin
   if auth.uid() is null or is_admin() or current_setting('giglet.trusted_rpc', true) = '1' then return new; end if;
   if new.gig_id <> old.gig_id
@@ -1269,9 +1331,20 @@ begin
      or new.replaced_by_id is distinct from old.replaced_by_id then
     raise exception 'Not allowed';
   end if;
+  manila_now := now() at time zone 'Asia/Manila';
+  manila_date := manila_now::date;
+  manila_min := extract(hour from manila_now)::int * 60 + extract(minute from manila_now)::int;
+
+  if old.status = 'Completed' and new.status is distinct from 'Completed' then
+    raise exception 'Completed gig records are permanently sealed and cannot be altered';
+  end if;
+
   if auth.uid() = old.student_id then
     if new.status is distinct from old.status and new.status <> 'Withdrawn' then raise exception 'Students can only withdraw'; end if;
     if new.status = 'Withdrawn' and old.status not in ('Pending', 'Accepted', 'Waitlisted') then raise exception 'Cannot withdraw now'; end if;
+    if new.status = 'Withdrawn' and old.checked_in is not null then
+      raise exception 'Cannot withdraw after checking in; contact the employer or Support';
+    end if;
     if new.rating_quality is distinct from old.rating_quality
        or new.rating_punctuality is distinct from old.rating_punctuality
        or new.rating_attitude is distinct from old.rating_attitude
@@ -1302,6 +1375,29 @@ begin
     if (new.checked_in is distinct from old.checked_in or new.checked_out is distinct from old.checked_out) and old.status <> 'Accepted' then
       raise exception 'Not accepted yet';
     end if;
+    if new.checked_out is not null and old.checked_out is null and coalesce(new.checked_in, old.checked_in) is null then
+      raise exception 'Check in before checking out';
+    end if;
+    if (new.checked_in is not null and old.checked_in is null) or (new.checked_out is not null and old.checked_out is null) then
+      select * into g from gigs where id = old.gig_id;
+      select aw.start_min, aw.end_min into as_min, ae_min
+      from app_window_minutes(g, old.availability, old.avail_start, old.avail_end, old.assigned_start, old.assigned_end) aw;
+      if new.checked_in is not null and old.checked_in is null then
+        if g.work_date > manila_date or (g.work_date = manila_date and manila_min < as_min - 30) then
+          raise exception 'Check-in opens 30 minutes before your shift starts (%)', minutes_to_hhmm(as_min);
+        end if;
+        if g.work_date < manila_date - 1 or (g.work_date = manila_date and manila_min > ae_min + 180) then
+          raise exception 'Check-in window has closed for this shift';
+        end if;
+        new.checked_in := now();
+      end if;
+      if new.checked_out is not null and old.checked_out is null then
+        if g.work_date = manila_date and manila_min < as_min then
+          raise exception 'Cannot check out before shift starts';
+        end if;
+        new.checked_out := now();
+      end if;
+    end if;
   else
     if new.availability is distinct from old.availability
        or new.avail_start is distinct from old.avail_start
@@ -1311,9 +1407,14 @@ begin
        or new.checked_out is distinct from old.checked_out
        or new.employer_rating is distinct from old.employer_rating
        or new.withdrawal_reason is distinct from old.withdrawal_reason
-       or new.dispute_status is distinct from old.dispute_status
-       or new.check_in_override_note is distinct from old.check_in_override_note then
+       or new.dispute_status is distinct from old.dispute_status then
       raise exception 'Not allowed';
+    end if;
+    if coalesce(old.checked_in is not null, false) and (coalesce(new.no_show, false) or new.status = 'Cancelled') then
+      raise exception 'Cannot cancel or mark no-show after the worker has checked in';
+    end if;
+    if new.status = 'Rejected' and old.status is distinct from 'Rejected' and length(trim(coalesce(new.rejection_reason, ''))) < 5 then
+      raise exception 'Provide a brief rejection reason (at least 5 characters)';
     end if;
     if new.rejection_reason is distinct from old.rejection_reason
        and not (new.status in ('Rejected', 'Cancelled') or coalesce(new.no_show, false)) then
@@ -1322,11 +1423,66 @@ begin
     if new.status not in ('Pending', 'Accepted', 'Waitlisted', 'Rejected', 'Completed', 'Cancelled') then
       raise exception 'Bad status';
     end if;
-    if new.status = 'Accepted' and old.status is distinct from 'Accepted' then
+    if new.status = 'Completed' and old.status is distinct from 'Completed' then
+      if old.status <> 'Accepted' or coalesce(new.no_show, old.no_show, false) then
+        raise exception 'Only Accepted non-absent workers can be marked Completed';
+      end if;
+      if old.checked_in is null and length(trim(coalesce(new.check_in_override_note, old.check_in_override_note, ''))) < 8 then
+        raise exception 'Verify Check-in PIN or record an 8+ character attendance confirmation note first';
+      end if;
       select * into g from gigs where id = old.gig_id;
+      select aw.start_min, aw.end_min into as_min, ae_min
+      from app_window_minutes(g, old.availability, old.avail_start, old.avail_end, old.assigned_start, old.assigned_end) aw;
+      if (g.work_date > manila_date or (g.work_date = manila_date and manila_min < ae_min - 15))
+         and length(trim(coalesce(new.check_in_override_note, old.check_in_override_note, ''))) < 8 then
+        raise exception 'Cannot complete shift more than 15 minutes before scheduled end without a written exception note';
+      end if;
+    end if;
+    if new.status = 'Accepted' and old.status is distinct from 'Accepted' then
+      select * into g from gigs where id = old.gig_id for update;
+      select * into sp from profiles where id = old.student_id for update;
+      if coalesce(g.status, 'open') <> 'open' then
+        raise exception 'This gig is not open for hiring';
+      end if;
+      if g.work_date < manila_date or (g.application_deadline is not null and g.application_deadline < manila_date) then
+        raise exception 'Cannot accept applications for an expired gig';
+      end if;
       if coalesce(g.partial_coverage_accepted, false) then
         raise exception 'Partial coverage already accepted; hiring is closed';
       end if;
+      if sp.role <> 'student' or coalesce(sp.suspended, false) then
+        raise exception 'Student account is not eligible';
+      end if;
+      if sp.birthdate is not null then
+        stu_age := date_part('year', age(sp.birthdate))::int;
+        if stu_age < 15 then raise exception 'Giglet is for ages 15 and up'; end if;
+        if stu_age < 18 and (
+          sp.consent_status <> 'verified' or not exists (
+            select 1 from consent_requests cr
+            where cr.student_id = sp.id
+              and cr.status = 'approved'
+              and not coalesce(cr.revoked, false)
+              and coalesce(trim(cr.id_path), '') <> ''
+              and coalesce(trim(cr.photo_path), '') <> ''
+              and coalesce(trim(cr.signature_path), '') <> ''
+          )
+        ) then
+          raise exception 'Verified non-revoked 3-document guardian consent is required before accepting a minor';
+        end if;
+      end if;
+      if length(regexp_replace(coalesce(sp.phone, ''), '\D', '', 'g')) >= 10 and exists (
+        select 1
+        from applications a_dup
+        join profiles p_dup on p_dup.id = a_dup.student_id
+        where a_dup.gig_id = g.id
+          and a_dup.student_id <> sp.id
+          and a_dup.status in ('Accepted', 'Completed')
+          and not coalesce(a_dup.no_show, false)
+          and right(regexp_replace(coalesce(p_dup.phone, ''), '\D', '', 'g'), 10) = right(regexp_replace(sp.phone, '\D', '', 'g'), 10)
+      ) then
+        raise exception 'Another accepted worker on this gig already shares this verified mobile number';
+      end if;
+
       req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
       twl := greatest(req, coalesce(g.total_worker_limit, g.slots, req));
 
@@ -1355,10 +1511,18 @@ begin
           and a2.id <> old.id
           and a2.status = 'Accepted'
           and g2.work_date = g.work_date
-          and w2.start_min < ae_min
-          and as_min < w2.end_min
+          and (
+            (w2.start_min < ae_min and as_min < w2.end_min)
+            or (
+              g2.id <> g.id
+              and coalesce(g.mode, 'physical') <> 'online'
+              and coalesce(g2.mode, 'physical') <> 'online'
+              and w2.start_min < (ae_min + 30)
+              and (as_min - 30) < w2.end_min
+            )
+          )
       ) then
-        raise exception 'Student already has a confirmed overlapping shift on %', g.work_date;
+        raise exception 'Student already has a confirmed overlapping shift or <30m physical travel conflict on %', g.work_date;
       end if;
 
       cur := as_min;
@@ -2399,6 +2563,52 @@ begin
 end $$;
 grant execute on function lookup_support_ticket(text, text) to anon, authenticated;
 
+drop function if exists remove_gig(bigint);
+create or replace function remove_gig(p_gig_id bigint) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  g gigs;
+  app_rec record;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into g from gigs where id = p_gig_id for update;
+  if g.id is null then raise exception 'Gig not found'; end if;
+  if g.employer_id <> uid and not is_admin() then raise exception 'Not authorized to remove this gig'; end if;
+
+  if not is_admin() and exists (
+    select 1 from applications a
+    where a.gig_id = p_gig_id
+      and (
+        a.status = 'Completed'
+        or a.checked_in is not null
+        or coalesce(a.pay_status, 'unpaid') in ('paid', 'confirmed')
+        or coalesce(a.fee_paid, false)
+      )
+  ) then
+    raise exception 'Cannot permanently delete a gig with checked-in, completed, or paid worker records. Cancel or close the listing instead.';
+  end if;
+
+  for app_rec in
+    select id, student_id from applications
+    where gig_id = p_gig_id and status in ('Pending', 'Waitlisted', 'Accepted')
+  loop
+    insert into notifications (user_id, body, kind, link)
+    values (app_rec.student_id, '🗑️ Gig Removed: "' || g.title || '" was removed by the employer.', 'app', 'gigs');
+  end loop;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  delete from gig_private where gig_id = p_gig_id;
+  delete from messages where gig_id = p_gig_id;
+  delete from applications where gig_id = p_gig_id;
+  update reports set gig_id = null where gig_id = p_gig_id;
+  update safety_alerts set gig_id = null where gig_id = p_gig_id;
+  delete from gigs where id = p_gig_id;
+
+  return json_build_object('ok', true, 'deleted_id', p_gig_id);
+end $$;
+grant execute on function remove_gig(bigint) to authenticated;
+
 drop function if exists cancel_gig_with_notice(bigint, text);
 create or replace function cancel_gig_with_notice(p_gig_id bigint, p_reason text default null) returns integer
 language plpgsql security definer set search_path = public as $$
@@ -2410,13 +2620,20 @@ declare
   affected int := 0;
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
-  select * into g from gigs where id = p_gig_id;
+  select * into g from gigs where id = p_gig_id for update;
   if g.id is null then raise exception 'Gig not found'; end if;
   if g.employer_id <> uid and not is_admin() then raise exception 'Not authorized'; end if;
+  if not is_admin() and exists (
+    select 1 from applications a
+    where a.gig_id = p_gig_id and a.status = 'Accepted' and a.checked_in is not null
+  ) then
+    raise exception 'Cannot cancel a gig after a worker has checked in';
+  end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
   update gigs set status = 'closed' where id = p_gig_id;
   for app_rec in
     select id, student_id from applications
-    where gig_id = p_gig_id and status in ('Pending', 'Accepted')
+    where gig_id = p_gig_id and status in ('Pending', 'Waitlisted', 'Accepted')
   loop
     update applications
     set status = 'Cancelled', rejection_reason = clean_reason, fee_waived = true
@@ -2436,7 +2653,9 @@ declare
   uid uuid := auth.uid();
   old_app applications;
   new_app applications;
+  sp profiles;
   g gigs;
+  stu_age int;
   gs int;
   ge int;
   as_min int;
@@ -2447,22 +2666,40 @@ declare
   req int;
   twl int;
   uniq_cnt int;
+  manila_date date := (now() at time zone 'Asia/Manila')::date;
   clean_reason text := left(coalesce(nullif(trim(p_reason), ''), 'Worker unavailable / replaced'), 180);
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
-  select * into old_app from applications where id = p_old_app_id;
+  select * into old_app from applications where id = p_old_app_id for update;
   if old_app.id is null then raise exception 'Application not found'; end if;
-  select * into g from gigs where id = old_app.gig_id;
+  select * into g from gigs where id = old_app.gig_id for update;
   if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
   if old_app.status = 'Completed' then raise exception 'Cannot replace an already completed shift'; end if;
+  if old_app.checked_in is not null and not is_admin() then raise exception 'Cannot replace a worker who has already checked in'; end if;
 
   if p_new_app_id is not null then
-    select * into new_app from applications where id = p_new_app_id and gig_id = old_app.gig_id;
+    select * into new_app from applications where id = p_new_app_id and gig_id = old_app.gig_id for update;
     if new_app.id is null or new_app.status not in ('Pending', 'Waitlisted') then
       raise exception 'Replacement application is not eligible';
     end if;
+    select * into sp from profiles where id = new_app.student_id for update;
     if coalesce(g.partial_coverage_accepted, false) then
       raise exception 'Partial coverage already accepted; hiring is closed';
+    end if;
+    if g.work_date < manila_date or (g.application_deadline is not null and g.application_deadline < manila_date) then
+      raise exception 'Cannot assign replacement for an expired gig';
+    end if;
+    if sp.birthdate is not null then
+      stu_age := date_part('year', age(sp.birthdate))::int;
+      if stu_age < 18 and (
+        sp.consent_status <> 'verified' or not exists (
+          select 1 from consent_requests cr
+          where cr.student_id = sp.id and cr.status = 'approved' and not coalesce(cr.revoked, false)
+            and coalesce(trim(cr.id_path), '') <> '' and coalesce(trim(cr.photo_path), '') <> '' and coalesce(trim(cr.signature_path), '') <> ''
+        )
+      ) then
+        raise exception 'Verified non-revoked 3-doc guardian consent required for minor replacement';
+      end if;
     end if;
     req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
     twl := greatest(req, coalesce(g.total_worker_limit, g.slots, req));
@@ -2496,10 +2733,18 @@ begin
         and a2.id <> new_app.id
         and a2.status = 'Accepted'
         and g2.work_date = g.work_date
-        and w2.start_min < ae_min
-        and as_min < w2.end_min
+        and (
+          (w2.start_min < ae_min and as_min < w2.end_min)
+          or (
+            g2.id <> g.id
+            and coalesce(g.mode, 'physical') <> 'online'
+            and coalesce(g2.mode, 'physical') <> 'online'
+            and w2.start_min < (ae_min + 30)
+            and (as_min - 30) < w2.end_min
+          )
+        )
     ) then
-      raise exception 'Replacement student already has a confirmed overlapping shift on %', g.work_date;
+      raise exception 'Replacement student already has a confirmed overlapping shift or <30m travel conflict on %', g.work_date;
     end if;
     cur := as_min;
     while cur < ae_min loop
@@ -2551,6 +2796,8 @@ declare
   uid uuid := auth.uid();
   a applications;
   g gigs;
+  sp profiles;
+  stu_age int;
   gs int;
   ge int;
   as_min int;
@@ -2561,14 +2808,50 @@ declare
   req int;
   twl int;
   uniq_cnt int;
+  manila_date date := (now() at time zone 'Asia/Manila')::date;
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
-  select * into a from applications where id = p_app_id;
+  select * into a from applications where id = p_app_id for update;
   if a.id is null then raise exception 'Application not found'; end if;
-  select * into g from gigs where id = a.gig_id;
+  select * into g from gigs where id = a.gig_id for update;
   if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
+  select * into sp from profiles where id = a.student_id for update;
+  if coalesce(g.status, 'open') <> 'open' then
+    raise exception 'This gig is no longer open for hiring';
+  end if;
+  if g.work_date < manila_date or (g.application_deadline is not null and g.application_deadline < manila_date) then
+    raise exception 'Cannot accept applications for an expired gig';
+  end if;
   if coalesce(g.partial_coverage_accepted, false) then
     raise exception 'Partial coverage already accepted for this gig; hiring is closed';
+  end if;
+  if sp.role <> 'student' or coalesce(sp.suspended, false) then
+    raise exception 'Student account is not eligible';
+  end if;
+  if sp.birthdate is not null then
+    stu_age := date_part('year', age(sp.birthdate))::int;
+    if stu_age < 15 then raise exception 'Giglet is for ages 15 and up'; end if;
+    if stu_age < 18 and (
+      sp.consent_status <> 'verified' or not exists (
+        select 1 from consent_requests cr
+        where cr.student_id = sp.id and cr.status = 'approved' and not coalesce(cr.revoked, false)
+          and coalesce(trim(cr.id_path), '') <> '' and coalesce(trim(cr.photo_path), '') <> '' and coalesce(trim(cr.signature_path), '') <> ''
+      )
+    ) then
+      raise exception 'Verified non-revoked 3-document guardian consent is required before accepting a minor';
+    end if;
+  end if;
+  if length(regexp_replace(coalesce(sp.phone, ''), '\D', '', 'g')) >= 10 and exists (
+    select 1
+    from applications a_dup
+    join profiles p_dup on p_dup.id = a_dup.student_id
+    where a_dup.gig_id = g.id
+      and a_dup.student_id <> sp.id
+      and a_dup.status in ('Accepted', 'Completed')
+      and not coalesce(a_dup.no_show, false)
+      and right(regexp_replace(coalesce(p_dup.phone, ''), '\D', '', 'g'), 10) = right(regexp_replace(sp.phone, '\D', '', 'g'), 10)
+  ) then
+    raise exception 'Another accepted worker on this gig already shares this verified mobile number';
   end if;
 
   req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));
@@ -2604,10 +2887,18 @@ begin
       and a2.id <> a.id
       and a2.status = 'Accepted'
       and g2.work_date = g.work_date
-      and w2.start_min < ae_min
-      and as_min < w2.end_min
+      and (
+        (w2.start_min < ae_min and as_min < w2.end_min)
+        or (
+          g2.id <> g.id
+          and coalesce(g.mode, 'physical') <> 'online'
+          and coalesce(g2.mode, 'physical') <> 'online'
+          and w2.start_min < (ae_min + 30)
+          and (as_min - 30) < w2.end_min
+        )
+      )
   ) then
-    raise exception 'Student already has a confirmed overlapping shift on %', g.work_date;
+    raise exception 'Student already has a confirmed overlapping shift or <30m travel conflict on %', g.work_date;
   end if;
 
   cur := as_min;
@@ -2801,10 +3092,18 @@ begin
       and a2.id <> a.id
       and a2.status = 'Accepted'
       and g2.work_date = g.work_date
-      and w2.start_min < ne
-      and ns < w2.end_min
+      and (
+        (w2.start_min < ne and ns < w2.end_min)
+        or (
+          g2.id <> g.id
+          and coalesce(g.mode, 'physical') <> 'online'
+          and coalesce(g2.mode, 'physical') <> 'online'
+          and w2.start_min < (ne + 30)
+          and (ns - 30) < w2.end_min
+        )
+      )
   ) then
-    raise exception 'Adjusted window overlaps another confirmed shift on %', g.work_date;
+    raise exception 'Adjusted window overlaps another confirmed shift or <30m travel conflict on %', g.work_date;
   end if;
 
   req := greatest(1, coalesce(g.simultaneous_staff, g.slots, 1));

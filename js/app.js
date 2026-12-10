@@ -118,7 +118,13 @@ import {
   canMarkGigFullyStaffed,
   validateScheduleModificationRequest,
   isSafeSvgBase64Payload,
-} from "./logic.js?v=33";
+  PERK_PRESETS,
+  parsePerksValue,
+  composePerksValue,
+  summarizeGigStaffing,
+  isApplicationExpired,
+  flagUnconfirmedCompletions,
+} from "./logic.js?v=34";
 import { LANGUAGES, getTX } from "./i18n.js?v=32";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=32";
 import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=32";
@@ -1358,87 +1364,118 @@ function gigTimeline(g) {
 }
 
 function renderShiftCoverageTimeline(tl, opts = {}) {
-  if (!tl || !Array.isArray(tl.intervals) || !tl.intervals.length) return "";
-  const smMeta = SCHEDULING_MODES[tl.schedulingMode] || SCHEDULING_MODES.full;
-  const allowPick = !!opts.allowPick && tl.schedulingMode === "flexible" && !tl.partialCoverageAccepted && !tl.totalWorkerLimitReached;
+  const g = opts.gig || (tl?.gigId ? gg(tl.gigId) : null);
+  const forGig = g ? S.apps.filter((a) => a.gig_id === g.id) : [];
+  const sum = g
+    ? summarizeGigStaffing(g, forGig, tl)
+    : tl
+      ? {
+          gigId: tl.gigId,
+          schedulingMode: tl.schedulingMode || "full",
+          totalHours: tl.totalHours || 0,
+          positionsRequested: tl.totalWorkerLimit ?? tl.simultaneousStaff ?? 1,
+          acceptedCount: tl.uniqueAcceptedCount ?? 0,
+          pendingCount: tl.pendingAppsCount ?? 0,
+          waitlistedCount: tl.waitlistedAppsCount ?? 0,
+          remainingPositions: Math.max(0, (tl.totalWorkerLimit ?? 1) - (tl.uniqueAcceptedCount ?? 0)),
+          isFull: !!tl.isFullyStaffed || !!tl.totalWorkerLimitReached,
+          isClosed: !!tl.partialCoverageAccepted,
+          partialCoverageAccepted: !!tl.partialCoverageAccepted,
+          openWindows: tl.schedulingMode === "flexible" ? (tl.understaffedGaps || []) : [],
+          assignedShifts: [],
+          committedFeePhp: tl.currentCommittedFeePhp ?? 0,
+          maxFeePhp: tl.estimatedMaxFeePhp ?? FEE,
+        }
+      : null;
+  if (!sum) return "";
+
+  const isFlex = sum.schedulingMode === "flexible";
+  const allowPick = !!opts.allowPick && isFlex && !sum.partialCoverageAccepted && sum.remainingPositions > 0;
   const showEmployerActions = !!opts.showEmployerActions;
-  const employerGigId = opts.employerGigId || (showEmployerActions ? tl.gigId : null);
-  const sim = tl.simultaneousStaff ?? tl.requiredStaff ?? 1;
-  const twl = tl.totalWorkerLimit ?? sim;
-  const uniqueAcc = tl.uniqueAcceptedCount ?? tl.acceptedAppsCount ?? 0;
-  const remWorkers = tl.remainingWorkerSlots ?? Math.max(0, twl - uniqueAcc);
-  const committedFee = tl.currentCommittedFeePhp ?? uniqueAcc * FEE;
-  const maxFee = tl.estimatedMaxFeePhp ?? twl * FEE;
-  const gaps = tl.understaffedGaps || [];
+  const employerGigId = opts.employerGigId || (showEmployerActions ? sum.gigId : null);
+  const pct = sum.positionsRequested > 0 ? Math.min(100, Math.round((sum.acceptedCount / sum.positionsRequested) * 100)) : 0;
+  const isEmployerOrAdmin = (g && g.eid === S.user?.id) || role() === "admin";
 
-  const gapHtml = gaps.length
-    ? `<div style="margin-top:8px">
-         <span class="note" style="font-weight:700">${allowPick ? "⚡ Click an open gap to select your shift:" : "⚠️ Uncovered / Understaffed intervals:"}</span>
-         <div class="shift-gap-list">
-           ${gaps.map((gp) => {
-             const txt = `${gp.label} (${gp.remainingPositions} needed)`;
-             return allowPick
-               ? `<button type="button" class="shift-gap-btn" onclick="pickGapSlot('${escJsAttr(gp.startTime)}','${escJsAttr(gp.endTime)}')">+ ${esc(txt)}</button>`
-               : `<span class="chip warn" style="margin:0">${esc(txt)}</span>`;
-           }).join("")}
-         </div>
-       </div>`
-    : `<div class="note" style="margin-top:6px;color:#15803d;font-weight:700">✅ Every interval has ${sim}/${sim} confirmed simultaneous worker(s).</div>`;
+  const flexWindowsHtml = isFlex
+    ? `${
+        isEmployerOrAdmin && sum.assignedShifts.length
+          ? `<div style="margin-top:8px">
+               <span class="note" style="font-weight:700">👥 Assigned worker shifts (${sum.assignedShifts.length}):</span>
+               <div class="shift-gap-list">
+                 ${sum.assignedShifts
+                   .map((as) => {
+                     const nm = S.stu[as.studentId]?.full_name || "Confirmed Gigler";
+                     return `<span class="chip v" style="margin:0">${esc(nm)}: ${esc(formatClockLabel(as.startTime))} – ${esc(formatClockLabel(as.endTime))}</span>`;
+                   })
+                   .join("")}
+               </div>
+             </div>`
+          : ""
+      }${
+        sum.openWindows.length
+          ? `<div style="margin-top:8px">
+               <span class="note" style="font-weight:700">${allowPick ? "⚡ Tap an available shift window to prefill your hours:" : "🕒 Open shift windows:"}</span>
+               <div class="shift-gap-list">
+                 ${sum.openWindows
+                   .map((gp) => {
+                     const txt = `${gp.label}${gp.remainingPositions > 1 ? ` (${gp.remainingPositions} needed)` : ""}`;
+                     return allowPick
+                       ? `<button type="button" class="shift-gap-btn" onclick="pickGapSlot('${escJsAttr(gp.startTime)}','${escJsAttr(gp.endTime)}')">+ ${esc(txt)}</button>`
+                       : `<span class="chip warn" style="margin:0">${esc(txt)}</span>`;
+                   })
+                   .join("")}
+               </div>
+             </div>`
+          : `<div class="note" style="margin-top:6px;color:#15803d;font-weight:700">✅ All shift hours are covered (${sum.acceptedCount}/${sum.positionsRequested} workers confirmed).</div>`
+      }`
+    : `<div class="staff-prog-bar" aria-label="${sum.acceptedCount} of ${sum.positionsRequested} positions filled"><i style="width:${pct}%"></i></div>
+       <p class="note" style="margin:2px 0 0">${
+         sum.remainingPositions <= 0
+           ? `✅ All <b>${sum.acceptedCount}/${sum.positionsRequested}</b> full-shift positions are filled — applications auto-closed.`
+           : `<b>${sum.acceptedCount}/${sum.positionsRequested}</b> position${sum.positionsRequested === 1 ? "" : "s"} filled · Every accepted Gigler covers the full shift. Pending apps are not counted as hired.`
+       }</p>`;
 
-  const feasibilityHtml = tl.partialCoverageAccepted
+  const feasibilityHtml = sum.partialCoverageAccepted
     ? `<div class="shift-warn-box ok">
-         <b>✔ Partial Coverage Accepted (${uniqueAcc}/${twl} unique workers · ${tl.coveragePct}% interval coverage)</b>
-         <p class="note" style="margin:4px 0 0">Employer finalized this schedule with partial coverage and closed hiring. Giglet bills ₱${FEE} × ${uniqueAcc} completed worker(s) = <b>₱${committedFee}</b> max.</p>
+         <b>✔ Partial Coverage Accepted (${sum.acceptedCount}/${sum.positionsRequested} unique workers)</b>
+         <p class="note" style="margin:4px 0 0">Employer finalized this shift with partial coverage and closed applications. Giglet bills ₱${FEE} × ${sum.acceptedCount} completed worker(s) = <b>₱${sum.committedFeePhp}</b> max.</p>
        </div>`
-    : tl.cannotCoverReason
+    : tl?.cannotCoverReason
       ? `<div class="shift-warn-box">
-           <b>⚠️ Selected applicants cannot fully cover the required schedule</b>
+           <b>⚠️ Selected applicants leave uncovered shift hours</b>
            <p class="note" style="margin:4px 0 0">${esc(tl.cannotCoverReason)}</p>
-           ${employerGigId ? `<div class="shift-warn-actions">
-             <button type="button" class="btn sm sun" onclick="openIncreaseLimitModal(${employerGigId})">➕ Approve Limit Increase</button>
-             ${uniqueAcc >= 1 ? `<button type="button" class="btn sm alt" onclick="openAcceptPartialModal(${employerGigId})">✔ Accept Partial Coverage</button>` : ""}
-             <span class="note">or click <b>🕒 Adjust Hours</b> on an accepted worker below.</span>
-           </div>` : ""}
+           ${
+             employerGigId
+               ? `<div class="shift-warn-actions">
+                    <button type="button" class="btn sm sun" onclick="openIncreaseLimitModal(${employerGigId})">➕ Increase Worker Limit</button>
+                    ${sum.acceptedCount >= 1 ? `<button type="button" class="btn sm alt" onclick="openAcceptPartialModal(${employerGigId})">✔ Accept Partial Coverage</button>` : ""}
+                    <span class="note">or tap <b>🕒 Adjust Hours</b> on an accepted worker below.</span>
+                  </div>`
+               : ""
+           }
          </div>`
       : "";
 
   return `<div class="shift-tl-box">
     <div class="shift-tl-head">
       <div>
-        <span class="chip ${tl.schedulingMode === "flexible" ? "sun" : "v"}" style="margin:0">${tl.schedulingMode === "flexible" ? "🔀 Flexible / Split-Shift" : "🕒 Full-Shift"}</span>
-        <b style="margin-left:6px">Live Shift Availability (${tl.totalHours}h)</b>
+        <span class="chip ${isFlex ? "sun" : "v"}" style="margin:0">${isFlex ? "🔀 Flexible / Split-Shift" : "🕒 Full-Shift"}</span>
+        <b style="margin-left:6px">Staffing &amp; Applications (${sum.totalHours}h)</b>
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-        <span class="chip ${tl.isFullyStaffed ? "v" : tl.partialCoverageAccepted ? "sun" : "sun"}" style="margin:0">${tl.coveragePct}% staffed${tl.isFullyStaffed ? " · Fully Covered" : tl.partialCoverageAccepted ? " · Partial Closed" : ` · ${tl.understaffedCount} interval${tl.understaffedCount === 1 ? "" : "s"} open`}</span>
-        ${showEmployerActions ? `<button type="button" class="btn sm ${tl.isFullyStaffed ? "sun" : "alt"}" onclick="markGigFilled(${tl.gigId})">✔ Mark Fully Staffed</button>` : ""}
+        <span class="chip ${sum.remainingPositions <= 0 ? "v" : "sun"}" style="margin:0">${sum.acceptedCount}/${sum.positionsRequested} Hired${sum.remainingPositions > 0 ? ` · ${sum.remainingPositions} left` : " · Full"}</span>
+        ${showEmployerActions && isFlex ? `<button type="button" class="btn sm ${tl?.isFullyStaffed ? "sun" : "alt"}" onclick="markGigFilled(${sum.gigId})">✔ Mark Fully Staffed</button>` : ""}
       </div>
     </div>
-    <div class="shift-cap-pills">
-      <span class="chip ${tl.totalWorkerLimitReached ? "warn" : "v"}" style="margin:0">👥 Worker Limit: ${uniqueAcc}/${twl} unique (${remWorkers} left)</span>
-      <span class="chip" style="margin:0">⏱️ Simultaneous: ${sim}/interval</span>
-      <span class="chip" style="margin:0">💳 Est. Giglet Fee: ₱${committedFee}${uniqueAcc < twl ? ` (max ₱${maxFee})` : ""} · ₱${FEE}/completed worker</span>
+    <div class="staff-counters">
+      <div class="staff-counter-card"><span>Requested</span><b>${sum.positionsRequested}</b></div>
+      <div class="staff-counter-card warn"><span>Pending</span><b>${sum.pendingCount}</b></div>
+      <div class="staff-counter-card accent"><span>Accepted</span><b>${sum.acceptedCount}</b></div>
+      <div class="staff-counter-card"><span>Remaining</span><b>${sum.remainingPositions}</b></div>
     </div>
-    <p class="note" style="margin:0 0 6px">${esc(smMeta.description)} ${tl.pendingAppsCount ? `<b>${tl.pendingAppsCount} pending</b> application(s) awaiting review.` : ""} Only aggregate counts are shown — applicant identities stay private.</p>
-    <div class="shift-tl-grid">
-      ${tl.intervals.map((iv) => {
-        const pct = iv.requiredStaff > 0 ? Math.min(100, Math.round((iv.acceptedCount / iv.requiredStaff) * 100)) : 0;
-        const shortStart = formatClockLabel(iv.startTime).replace(":00 ", " ").replace(":30 ", ":30 ");
-        return `<div class="shift-iv ${iv.status}" title="${esc(iv.label)}: ${iv.acceptedCount}/${iv.requiredStaff} confirmed, ${iv.remainingPositions} open${iv.pendingCount ? `, ${iv.pendingCount} pending` : ""}">
-          <span class="shift-iv-time">${esc(shortStart)}</span>
-          <span class="shift-iv-cap">${iv.acceptedCount}/${iv.requiredStaff}</span>
-          <div class="shift-iv-bar"><i style="width:${pct}%"></i></div>
-          ${iv.pendingCount ? `<span class="shift-iv-pen">⏳ ${iv.pendingCount}</span>` : `<span class="note" style="font-size:.66rem">${iv.remainingPositions ? `${iv.remainingPositions} open` : "Full"}</span>`}
-        </div>`;
-      }).join("")}
-    </div>
-    <div class="shift-tl-legend">
-      <span><i style="background:#dcfce7;border:1px solid #16a34a"></i> Fully staffed</span>
-      <span><i style="background:#fef3c7;border:1px solid #d97706"></i> Partially staffed</span>
-      <span><i style="background:var(--card);border:1px dashed #64748b"></i> Uncovered (0 workers)</span>
-      <span>⏳ Pending (not yet confirmed)</span>
-    </div>
+    <p class="note" style="margin:4px 0 0">💳 Flat Giglet fee: ₱${FEE}/completed unique worker (currently ₱${sum.committedFeePhp} · max ₱${sum.maxFeePhp}).</p>
+    ${flexWindowsHtml}
     ${feasibilityHtml}
-    ${gapHtml}
   </div>`;
 }
 
@@ -2512,16 +2549,15 @@ function card(g) {
   const schedLabel = sm === "flexible" ? "🔀 Split-Shift" : "🕒 Full-Shift";
   const postedLabel = g.ca ? `Posted ${dstr(g.ca)}` : "";
   const gs = getGigStaffingSettings(g);
-  const uniqueAcc = covTl?.uniqueAcceptedCount ?? avail.uniqueAcceptedCount ?? avail.acceptedCount ?? 0;
-  const slotStatusBadge = g.pca || covTl?.partialCoverageAccepted
+  const staffSum = summarizeGigStaffing(g, S.apps, S.gigCoverage?.[g.id] || covTl);
+  const uniqueAcc = staffSum.acceptedCount;
+  const slotStatusBadge = g.pca || staffSum.partialCoverageAccepted
     ? `<span class="chip sun">Partial Coverage Closed</span>`
-    : g.st !== "open" || avail.isFull
-      ? `<span class="chip warn">${g.st === "closed" ? "Closed" : "Fully Staffed"}</span>`
-      : avail.totalWorkerLimitReached
-        ? `<span class="chip warn">Limit ${uniqueAcc}/${gs.totalWorkerLimit}</span>`
-        : sm === "flexible" && covTl
-          ? `<span class="chip v">${covTl.coveragePct}% staffed${covTl.understaffedGaps.length ? ` · ${covTl.understaffedGaps.length} gap${covTl.understaffedGaps.length === 1 ? "" : "s"}` : ""}</span>`
-          : `<span class="chip v">${avail.remainingSlots}/${avail.slots} open</span>`;
+    : g.st !== "open" || staffSum.remainingPositions <= 0 || (sm === "full" && avail.isFull)
+      ? `<span class="chip warn">Full (${uniqueAcc}/${staffSum.positionsRequested})</span>`
+      : sm === "flexible"
+        ? `<span class="chip v">${uniqueAcc}/${staffSum.positionsRequested} hired · ${staffSum.remainingPositions} left</span>`
+        : `<span class="chip v">${uniqueAcc}/${staffSum.positionsRequested} filled · ${staffSum.remainingPositions} open</span>`;
   return `<div class="card interactive-card anim-card gig-card">
     <div class="gig-top">
       <span class="gig-cat-label">${CI[g.c] || "🧰"} ${esc(g.c)}</span>
@@ -2537,7 +2573,7 @@ function card(g) {
     <div class="gig-meta-line">
       📅 ${fmt(g.d)} · ${esc(g.h)} (${comp.hours} hr${comp.hours === 1 ? "" : "s"})${isPast ? ' · <b style="color:#b45309">Past date</b>' : ""} · ${schedLabel}<br>
       ${modeLabel} · ${privacyLabel}<br>
-      👥 ${gs.simultaneousStaff} simultaneous needed · Limit: ${uniqueAcc}/${gs.totalWorkerLimit} unique · ${applicantCount} applicant${applicantCount === 1 ? "" : "s"}${g.dl ? ` · Apply by ${fmt(g.dl)}` : ""}${g.p && g.p !== "—" ? " · 🎁 " + esc(g.p) : ""}<br>
+      👥 ${uniqueAcc}/${staffSum.positionsRequested} hired (${staffSum.remainingPositions} open) · ${applicantCount} applicant${applicantCount === 1 ? "" : "s"}${g.dl ? ` · Apply by ${fmt(g.dl)}` : ""}${g.p && g.p !== "—" ? " · 🎁 " + esc(g.p) : ""}<br>
       💳 ${esc(tx.gigs.directPay)}
     </div>
     ${upfront.hasRisk ? `<div class="upfront-warn">${esc(upfront.warning)}</div>` : ""}
@@ -3631,7 +3667,7 @@ const views = {
             .map((a) => {
               const g = gg(a.gig_id);
               return g
-                ? `<div class="row"><span><b>${fmt(g.d)}</b> ${esc(g.t)}<br><span class="note">${esc(g.h)} · ${esc(g.m)} · Code: <b>${generateCheckInCode(g.id, S.user.id)}</b></span></span><span><button class="btn sm alt" onclick="pdet(${g.id})">📍 Details</button> <button class="btn sm sun" onclick="arrivedSafely(${a.id})">🛡️ Arrived safely</button></span></div>`
+                ? `<div class="row"><span><b>${fmt(g.d)}</b> ${esc(g.t)}<br><span class="note">${esc(g.h)} · ${esc(g.m)} · Code: <b>${generateCheckInCode(g.id, S.user.id, a.id)}</b></span></span><span><button class="btn sm alt" onclick="pdet(${g.id})">📍 Details</button> <button class="btn sm sun" onclick="arrivedSafely(${a.id})">🛡️ Arrived safely</button></span></div>`
                 : "";
             })
             .join("") || '<p class="note">No upcoming gigs.</p>'}
@@ -3640,17 +3676,24 @@ const views = {
     }
 
     if (t === "a") {
-      b = `<div class="card"><h3>My applications & 5-step tracker</h3>${
+      const overdueConfirm = flagUnconfirmedCompletions(ms, gg, new Date());
+      const overdueBanner = overdueConfirm.length
+        ? `<div class="warnbox" style="margin-bottom:12px"><b>⏰ Employer Completion Overdue (${overdueConfirm.length})</b><br>${overdueConfirm
+            .map((fl) => `<span>${esc(fl.gigTitle)}: ${esc(fl.reason)} <button type="button" class="btn sm alt" onclick="openWageDisputeModal(${fl.appId})">⚖️ Escalate / Dispute</button></span>`)
+            .join("<br>")}</div>`
+        : "";
+      b = `${overdueBanner}<div class="card"><h3>My applications & 5-step tracker</h3>${
         ms
           .map((a) => {
             const g = gg(a.gig_id);
             if (!g) return "";
-            const code = generateCheckInCode(g.id, S.user.id);
+            const code = generateCheckInCode(g.id, S.user.id, a.id);
             const win = parseAppTimeWindow(a, g);
             const wPay = appPay(a, g);
             const sm = getGigSchedulingMode(g);
             const modSt = a.schedule_change_status || "none";
             const modReq = a.schedule_change_request;
+            const appExpired = isApplicationExpired(a, g, tdy());
             const steps = [
               ["Applied", true],
               ["Accepted", ["Accepted", "Completed"].includes(a.status)],
@@ -3660,10 +3703,11 @@ const views = {
             ];
             return `<div class="row">
               <div style="flex:1;min-width:220px">
-                <b>${esc(g.t)}</b> · ${esc(en(g))} <span class="chip ${sm === "flexible" ? "sun" : ""}" style="margin:0 0 0 4px">${sm === "flexible" ? "🔀 Split-Shift" : "🕒 Full-Shift"}</span>
+                <b>${esc(g.t)}</b> · ${esc(en(g))} <span class="chip ${sm === "flexible" ? "sun" : ""}" style="margin:0 0 0 4px">${sm === "flexible" ? "🔀 Split-Shift" : "🕒 Full-Shift"}</span>${appExpired ? ' <span class="chip warn" style="margin:0 0 0 4px">⏰ Expired</span>' : ""}
                 <div class="note">${fmt(g.d)} · Full Gig: ${esc(g.h)} · Your Shift: <b>${esc(formatClockLabel(win.startTime))} – ${esc(formatClockLabel(win.endTime))}</b> (${win.hours}h · <b>₱${wPay}</b>)${a.created_at ? " · Applied " + dstr(a.created_at) : ""}${a.checked_in ? " · In " + tm(a.checked_in) : ""}${a.checked_out ? " · Out " + tm(a.checked_out) : ""}</div>
-                ${a.status === "Pending" ? '<div class="note">⏳ Employers usually respond within 24 hours — message them in chat if you have questions!</div>' : ""}
-                ${a.status === "Waitlisted" ? '<div class="note">📋 <b>Waitlisted:</b> Those shift intervals are currently filled; you will be notified if a slot opens up.</div>' : ""}
+                ${a.status === "Pending" && !appExpired ? '<div class="note">⏳ Employers usually respond within 24 hours — message them in chat if you have questions!</div>' : ""}
+                ${appExpired ? '<div class="note">⏰ This gig\'s shift date or deadline has already passed without confirmation.</div>' : ""}
+                ${a.status === "Waitlisted" ? '<div class="note">📋 <b>Waitlisted:</b> All current slots are full; you will be notified if a spot opens up.</div>' : ""}
                 ${a.status === "Accepted" ? `<div class="note"><b>Gig-day check-in code:</b> <span class="chip sun">${code}</span></div>` : ""}
                 ${modSt === "pending" && modReq ? `<div class="sched-req-box">⏳ <b>Schedule Change Pending Employer Approval:</b> ${esc(formatClockLabel(modReq.new_start))} – ${esc(formatClockLabel(modReq.new_end))}</div>` : modSt === "approved" ? '<div class="note" style="color:#15803d;font-weight:700">✅ Schedule change approved by employer.</div>' : modSt === "rejected" ? '<div class="note">❌ Previous schedule change request declined; original confirmed shift applies.</div>' : ""}
                 ${
@@ -4062,17 +4106,18 @@ const views = {
           const gapps = EMP_APP_F === "all" ? gappsAll : gappsAll.filter((a) => a.status === EMP_APP_F);
           if (!gapps.length) return "";
           const tl = buildShiftCoverageTimeline(g, gappsAll);
+          const sum = summarizeGigStaffing(g, gappsAll, tl);
           return `<div class="card" style="margin-bottom:16px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-              <h3 style="margin:0">${esc(g.t)} <span class="chip ${tl.isFullyStaffed ? "v" : "sun"}">${tl.coveragePct}% staffed (${tl.isFullyStaffed ? "Fully Covered" : `${tl.understaffedGaps.length} gap${tl.understaffedGaps.length === 1 ? "" : "s"}`})</span> <span class="chip">${tl.uniqueAcceptedCount}/${tl.totalWorkerLimit} workers · ${tl.simultaneousStaff}/slot</span> <span class="chip">${fmt(g.d)} · ${esc(g.h)}</span></h3>
+              <h3 style="margin:0">${esc(g.t)} <span class="chip ${sum.remainingPositions <= 0 ? "v" : "sun"}">${sum.acceptedCount}/${sum.positionsRequested} Hired (${sum.remainingPositions} left)</span> ${sum.pendingCount ? `<span class="chip">${sum.pendingCount} pending</span>` : ""} <span class="chip">${fmt(g.d)} · ${esc(g.h)}</span></h3>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
-                ${g.st === "open" ? `<button type="button" class="btn sm ${tl.isFullyStaffed ? "v" : "alt"}" onclick="markGigFilled(${g.id})">✔ Mark Fully Staffed</button>` : `<span class="chip v">Status: ${esc(g.st)}${g.pca ? " (Partial)" : ""}</span>`}
-                ${g.st === "open" && !tl.isFullyStaffed && tl.uniqueAcceptedCount >= 1 ? `<button type="button" class="btn sm alt" onclick="openAcceptPartialModal(${g.id})">✔ Accept Partial Coverage</button>` : ""}
-                <button type="button" class="btn sm alt" onclick="openIncreaseLimitModal(${g.id})">➕ Worker Limit (${tl.totalWorkerLimit})</button>
+                ${g.st === "open" && sum.schedulingMode === "flexible" ? `<button type="button" class="btn sm ${tl.isFullyStaffed ? "v" : "alt"}" onclick="markGigFilled(${g.id})">✔ Mark Fully Staffed</button>` : g.st !== "open" ? `<span class="chip v">Status: ${esc(g.st)}${g.pca ? " (Partial)" : ""}</span>` : ""}
+                ${g.st === "open" && sum.schedulingMode === "flexible" && !tl.isFullyStaffed && sum.acceptedCount >= 1 ? `<button type="button" class="btn sm alt" onclick="openAcceptPartialModal(${g.id})">✔ Accept Partial Coverage</button>` : ""}
+                <button type="button" class="btn sm alt" onclick="openIncreaseLimitModal(${g.id})">➕ Worker Limit (${sum.positionsRequested})</button>
                 ${gappsAll.length >= 2 ? `<button class="btn sm sun" onclick="compareApps(${g.id})">⚖️ Compare (${gappsAll.length})</button>` : ""}
               </div>
             </div>
-            ${renderShiftCoverageTimeline(tl, { showEmployerActions: false, employerGigId: g.id })}
+            ${renderShiftCoverageTimeline(tl, { showEmployerActions: false, employerGigId: g.id, gig: g })}
             ${gapps.map((a) => arow(a, g)).join("")}
           </div>`;
         })
@@ -4086,11 +4131,12 @@ const views = {
           .map(
             (g) => {
               const tl = buildShiftCoverageTimeline(g, S.apps);
+              const sm = getGigSchedulingMode(g);
               return `<div>${card(g)}<p style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 4px">
               ${g.st === "open" && g.rs === "approved" && !isGigExpired(g, tdy()) ? `<button class="btn sm sun" onclick="openAnnounceGigModal(${g.id})">📢 Inform Students</button>` : ""}
-              ${g.st === "open" ? `<button class="btn sm ${tl.isFullyStaffed ? "v" : "alt"}" onclick="markGigFilled(${g.id})">✔ Mark Fully Staffed</button> <button class="btn sm alt" onclick="openCancelGigModal(${g.id})">✖ Cancel Gig</button>` : `<button class="btn sm alt" onclick="g2(${g.id},'open')">Reopen</button>`}
+              ${g.st === "open" ? `${sm === "flexible" ? `<button class="btn sm ${tl.isFullyStaffed ? "v" : "alt"}" onclick="markGigFilled(${g.id})">✔ Mark Fully Staffed</button> ` : ""}<button class="btn sm alt" onclick="openCancelGigModal(${g.id})">✖ Cancel Gig</button>` : `<button class="btn sm alt" onclick="g2(${g.id},'open')">Reopen</button>`}
               <button class="btn sm alt" onclick="go('dispatch')">📋 Dispatch</button>
-              <button class="btn sm alt" onclick="ed(${g.id})">Edit pay</button>
+              <button class="btn sm alt" onclick="ed(${g.id})">Edit pay &amp; perks</button>
               ${g.mode !== "online" ? `<button class="btn sm alt" onclick="editGigLoc(${g.id})">📍 Pin / Address</button>` : ""}
               <button class="btn sm alt" onclick="editPD(${g.id})">🔐 Private notes</button>
               <button class="btn sm alt" onclick="DUP=gg(${g.id});TB.e='p';render()">Duplicate</button>
@@ -4105,6 +4151,8 @@ const views = {
       const defTown = DUP?.m || S.p?.municipality || "Koronadal City";
       const defCoords = DUP?.lat != null && DUP?.lng != null ? [DUP.lat, DUP.lng] : MU[defTown] || [6.503, 124.847];
       const defSm = getGigSchedulingMode(DUP);
+      const defTwl = DUP ? (DUP.total_worker_limit ?? DUP.twl ?? DUP.n ?? 1) : 1;
+      const defSim = defSm === "full" ? defTwl : (DUP?.simultaneous_staff ?? DUP?.sim ?? 1);
       const verifyGate = !vf
         ? `<div class="warnbox" style="margin-bottom:14px"><b>🔒 Business Identity Verification Required Before Publishing</b><br>${S.p?.verification_path ? "Your business document was submitted and is awaiting manual Admin review. Publishing unlocks once approved." : "Upload a DTI Certificate, Business/Mayor's Permit, Barangay Clearance, or Valid Government ID above before publishing gigs."}</div>`
         : "";
@@ -4117,11 +4165,11 @@ const views = {
           <div class="shift-mode-grid">
             <label class="shift-mode-card ${defSm === "full" ? "active" : ""}">
               <input type="radio" name="scheduling_mode" value="full" ${defSm === "full" ? "checked" : ""} onchange="onPostSchedModeChange(this)">
-              <span><b>🕒 Full-Shift</b><small>Workers must cover your entire posted schedule from start to end.</small></span>
+              <span><b>🕒 Full-Shift</b><small>Every accepted student works your entire posted shift. Closes automatically once positions are filled.</small></span>
             </label>
             <label class="shift-mode-card ${defSm === "flexible" ? "active" : ""}">
               <input type="radio" name="scheduling_mode" value="flexible" ${defSm === "flexible" ? "checked" : ""} onchange="onPostSchedModeChange(this)">
-              <span><b>🔀 Flexible / Split-Shift</b><small>Applicants pick available hours inside your shift; Giglet tracks every 30-min interval so no hours go uncovered.</small></span>
+              <span><b>🔀 Flexible / Split-Shift</b><small>Students share their available hours inside your shift so you can assign different shift windows.</small></span>
             </label>
           </div>
           <div class="g4">
@@ -4153,11 +4201,22 @@ const views = {
               </button>
             </div>
             <div><label>Rate ₱/hr (min ${MIN_RATE})</label><input type="number" name="r" min="${MIN_RATE}" required value="${v("r")}"></div>
-            <div><label>Maximum Total Workers to Hire (1–50)</label><input type="number" name="twl" min="1" max="50" required value="${DUP ? (DUP.total_worker_limit ?? DUP.twl ?? DUP.n ?? 1) : 1}" oninput="onWorkerLimitInput(this)"></div>
-            <div><label>Workers Required Simultaneously (1–50)</label><input type="number" name="n" min="1" max="50" required value="${DUP ? (DUP.simultaneous_staff ?? DUP.sim ?? (DUP.total_worker_limit == null && DUP.twl == null ? DUP.n : 1) ?? 1) : 1}" oninput="onSimStaffInput(this)"></div>
-            <div><label>Perks</label><input name="p" value="${DUP && DUP.p !== "—" ? v("p") : ""}"></div>
+            <div><label>Total Students Needed (1–50)</label><input type="number" name="twl" min="1" max="50" required value="${defTwl}" oninput="onWorkerLimitInput(this)"></div>
+            <input type="hidden" name="n" id="post-sim-input" value="${defSim}">
             <div><label>Application deadline</label><input type="date" name="dl" min="${tdy()}" value="${esc(DUP?.dl || "")}"></div>
+            <div><label>Break policy (optional)</label><select name="break_policy"><option value="">No scheduled break (&lt;4h shift)</option><option value="Paid 15-min rest break included">Paid 15-min rest break</option><option value="Paid 30-min meal break included">Paid 30-min meal break</option><option value="Unpaid 30-min meal break">Unpaid 30-min meal break</option></select></div>
           </div>
+          <div id="post-sim-opt-wrap" style="margin:6px 0;${defSm === "flexible" ? "" : "display:none"}">
+            <details class="note">
+              <summary style="cursor:pointer;font-weight:700">⚙️ Optional: Simultaneous worker setting for split shifts (defaults to 1 at a time)</summary>
+              <div style="margin-top:6px;max-width:260px">
+                <label>Workers on duty at once (1–50)</label>
+                <input type="number" id="post-sim-vis" min="1" max="50" value="${defSim}" oninput="onSimStaffInput(this)">
+              </div>
+            </details>
+          </div>
+          <label style="margin-top:8px">Perks (check all that apply or type your own)</label>
+          ${buildPerksPickerHtml("post", DUP && DUP.p !== "—" ? DUP.p : "")}
           <div id="emp-loc-wrap" ${DUP?.mode === "online" ? 'style="display:none"' : ""}>
             <label>Venue / Street / Barangay address <span class="note">(public for booths/markets; toggle private below for home tutoring)</span></label>
             <div class="pin-addr-row">
@@ -4182,7 +4241,7 @@ const views = {
           <label>Contact person</label><input name="cp">
           <label>Contact number</label><input name="cn" ${PHA}>
           <label>Instructions (dress code, what to bring)</label><textarea name="ins"></textarea>
-          <div id="est" class="card" style="box-shadow:none;background:var(--pale);margin:12px 0">Set Gig Start and End Time, rate, Maximum Total Workers to Hire, and Workers Required Simultaneously to see capacity &amp; ₱20 per completed worker-gig fee breakdown.</div>
+          <div id="est" class="card" style="box-shadow:none;background:var(--pale);margin:12px 0">Set Gig Start and End Time, rate, and Total Students Needed to see wage &amp; ₱20 per completed worker-gig fee breakdown.</div>
           <div id="post-preview-card" class="listing-preview-card" style="margin:12px 0"></div>
           <div class="broadcast-box">
             <label style="font-weight:700;display:flex;gap:8px;align-items:flex-start;margin:0"><input type="checkbox" name="notify_students" checked style="margin-top:4px"> <span>📢 <b>Instant Student Alert &amp; Two-Way Receipt:</b> Automatically inform matching South Cotabato students as soon as this gig is published (and send you a confirmation notification).</span></label>
@@ -4250,9 +4309,9 @@ const views = {
           </div>
         </div>
       </div>
-      <div class="card" style="margin-top:16px"><h3>Itemized Fee Statement</h3><p class="note">Only completed worker shifts are billed ₱${FEE}. Giglers keep 100% of their wages.</p>
+      <div class="card" style="margin-top:16px"><h3>Itemized Fee Statement</h3><p class="note">Only completed unique worker-gigs are billed ₱${FEE}. Giglers keep 100% of their wages.</p>
         ${inv.lineItems
-          .map((li) => `<div class="row"><span>${fmt(li.workDate)} · ${esc(li.gigTitle)} · ${esc(S.stu[li.studentId]?.full_name || "Gigler")}${li.assignedSchedule ? ` <span class="note">(${esc(li.assignedSchedule)} · ${li.workerHours}h)</span>` : ""}<br><span class="note">Worker wage: ₱${li.wagesPhp}</span></span><span>₱${li.feePhp} <span class="st ${li.billingStatus === "Paid" || li.billingStatus === "Waived" ? "Completed" : ""}">${esc(li.billingStatus)}</span></span></div>`)
+          .map((li) => `<div class="row"><span>${fmt(li.workDate)} · ${esc(li.gigTitle)} · ${esc(S.stu[li.studentId]?.full_name || "Gigler")}${li.assignedSchedule ? ` <span class="note">(${esc(li.assignedSchedule)} · ${li.workerHours}h)</span>` : ""}<br><span class="note">Txn: <code>${esc(li.txnId)}</code> · Worker wage: ₱${li.wagesPhp}</span></span><span>₱${li.feePhp} <span class="st ${li.billingStatus === "Paid" || li.billingStatus === "Waived" ? "Completed" : ""}">${esc(li.billingStatus)}</span></span></div>`)
           .join("") || '<p class="note">No completed worker-gigs yet.</p>'}
       </div>`;
     }
@@ -5589,7 +5648,8 @@ function detail(id) {
   const gs = getGigStaffingSettings(g);
   const tl = gigTimeline(g);
   const avail = computeSlotAvailability(g, S.apps, S.gigCoverage?.[g.id] || tl);
-  const uniqueAcc = tl?.uniqueAcceptedCount ?? avail.uniqueAcceptedCount ?? avail.acceptedCount ?? 0;
+  const staffSum = summarizeGigStaffing(g, S.apps, S.gigCoverage?.[g.id] || tl);
+  const uniqueAcc = staffSum.acceptedCount;
   const ageInfo = role() === "student" ? classifyAccountAge(S.p) : null;
   const minor = !!ageInfo?.isMinor;
   const safetyCheck = role() === "student" ? checkMinorGigSafety(g, S.p, myBookedHoursOn(g.d)) : { allowed: true, reasons: [] };
@@ -5616,22 +5676,22 @@ function detail(id) {
       <span class="chip">${on ? "💻 Online (15+ Safe)" : "🏢 Physical (15+)"}</span>
       <span class="chip ${sm === "flexible" ? "sun" : "v"}">${sm === "flexible" ? "🔀 Flexible / Split-Shift" : "🕒 Full-Shift Required"}</span>
       ${vp.isPrivate && !on ? '<span class="chip sun">🔒 Private Residence</span>' : !on && vp.address ? '<span class="chip v">🎪 Public Venue</span>' : ""}
-      ${expired ? `<span class="chip warn">📅 ${isPast ? "Past date" : "Deadline passed"}</span>` : gs.partialCoverageAccepted ? '<span class="chip sun">✔ Partial Coverage Closed</span>' : avail.shouldWaitlist ? '<span class="chip sun">📋 Waitlist Open</span>' : `<span class="chip v">${sm === "flexible" && tl ? `${tl.coveragePct}% staffed · ${tl.understaffedGaps.length} open gap(s)` : `${avail.remainingSlots}/${avail.slots} Slot${avail.remainingSlots === 1 ? "" : "s"} Open`}</span>`}
+      ${expired ? `<span class="chip warn">📅 ${isPast ? "Past date" : "Deadline passed"}</span>` : gs.partialCoverageAccepted ? '<span class="chip sun">✔ Partial Coverage Closed</span>' : avail.shouldWaitlist ? '<span class="chip sun">📋 Waitlist Open</span>' : `<span class="chip v">${uniqueAcc}/${staffSum.positionsRequested} Hired · ${staffSum.remainingPositions} Open</span>`}
       ${minor ? '<span class="chip sun">🛡️ Minor Protected</span>' : ageInfo?.isAdult ? '<span class="chip v">✔ Adult 18+</span>' : ""}
       ${r ? `<a href="#" class="chip sun" style="text-decoration:none" onclick="ecard('${g.eid}');return false">⭐ ${r}</a>` : ""}
     </p>
     ${v ? "" : '<div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:10px"><b>⚠ Awaiting verification</b><br>An admin has not verified this employer yet. You can read the gig, and applying unlocks once verification is complete.</div>'}
     ${expired ? `<div class="warnbox" style="margin-bottom:10px">📅 <b>${isPast ? "Past date" : "Application deadline passed"}:</b> Applications are closed for this listing.</div>` : ""}
-    ${gs.partialCoverageAccepted ? `<div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:10px">✔ <b>Partial Coverage Finalized</b> — Employer closed hiring with ${uniqueAcc}/${gs.totalWorkerLimit} confirmed workers.</div>` : avail.shouldWaitlist && !expired ? `<div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:10px">📋 <b>${avail.totalWorkerLimitReached ? `Total Worker Limit reached (${uniqueAcc}/${gs.totalWorkerLimit} unique students)` : `Currently fully staffed (${gs.simultaneousStaff} worker(s)/slot)`}</b> — you can still apply to join the <b>Waitlist</b> in case someone withdraws.</div>` : ""}
+    ${gs.partialCoverageAccepted ? `<div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:10px">✔ <b>Partial Coverage Finalized</b> — Employer closed hiring with ${uniqueAcc}/${staffSum.positionsRequested} confirmed workers.</div>` : avail.shouldWaitlist && !expired ? `<div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:10px">📋 <b>All ${staffSum.positionsRequested} position${staffSum.positionsRequested === 1 ? "" : "s"} currently filled (${uniqueAcc}/${staffSum.positionsRequested})</b> — you can still apply to join the <b>Waitlist</b> in case someone withdraws.</div>` : ""}
     ${S.user && !S.user.email_confirmed_at && role() === "student" ? `<div class="warnbox" style="margin-bottom:10px">📧 <b>Email verification required:</b> Confirm your email before applying. <button type="button" class="btn sm sun" onclick="resend('${escJsAttr(S.user.email)}')">Resend link</button></div>` : ""}
     ${classClash.conflict ? `<div class="warnbox" style="margin-bottom:10px">📚 <b>Class Hours Conflict (${esc(classClash.dayName)}):</b> ${esc(classClash.reason)}</div>` : role() === "student" && getClassSchedule().enabled ? '<p class="chip v" style="margin-bottom:10px">✔ Fits Outside Your Class Schedule</p>' : ""}
     <p>${esc(g.x)}</p>
     <p>
       <b>Employer:</b> <a href="#" onclick="ecard('${g.eid}');return false">${esc(en(g))}</a><br>
       <b>Where:</b> ${esc(whereTxt)}${on ? "" : ` · <a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapsQuery)}">${vp.isPrivate && !unlocked ? "Town Area Map" : "Directions"}</a> · <a href="#" onclick="focusGigOnMap(${g.id});return false">🗺️ View on Map</a>`}<br>
-      <b>When:</b> ${fmt(g.d)}, ${esc(g.h)} (${hrs} hr${hrs === 1 ? "" : "s"} · ${Math.round(hrs * gs.simultaneousStaff * 100) / 100} total worker-hrs)${g.dl ? ` · <b>Apply by:</b> ${fmt(g.dl)}` : ""}<br>
+      <b>When:</b> ${fmt(g.d)}, ${esc(g.h)} (${hrs} hr${hrs === 1 ? "" : "s"})${g.dl ? ` · <b>Apply by:</b> ${fmt(g.dl)}` : ""}<br>
       <b>Requirements:</b> ${esc(g.q)}<br>
-      <b>Perks:</b> ${esc(g.p)} · <b>Simultaneous needed:</b> ${gs.simultaneousStaff}/interval · <b>Total Worker Limit:</b> ${uniqueAcc}/${gs.totalWorkerLimit} unique students<br>
+      <b>Perks:</b> ${esc(g.p)} · <b>Positions:</b> ${uniqueAcc}/${staffSum.positionsRequested} hired (${staffSum.remainingPositions} remaining)<br>
       <b>Payout:</b> Direct pay via Cash, GCash, Maya, or Bank transfer (Giglers keep 100%)
     </p>
     <div id="detail-cov-wrap">${renderShiftCoverageTimeline(tl, { allowPick: role() === "student" || !S.user, gig: g })}</div>
@@ -5647,7 +5707,7 @@ function detail(id) {
         : g.st !== "open" || gs.partialCoverageAccepted
           ? `<p class="chip">${gs.partialCoverageAccepted ? "Hiring closed (partial coverage accepted)" : `This gig is ${g.st === "filled" ? "fully staffed" : "closed"}`}</p>`
           : role() === "employer" || role() === "admin"
-            ? '<p class="note">Log in as a Gigler (student) to apply.</p>'
+            ? `<p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="note">Log in as a Gigler (student) to apply.</span>${g.eid === S.user?.id || role() === "admin" ? `<button type="button" class="btn sm bad" onclick="closeM();rm(${g.id})">🗑️ Remove Gig</button>` : ""}</p>`
             : !v
               ? '<button class="btn alt" onclick="closeM()">Close</button>'
               : !safetyCheck.allowed
@@ -5846,7 +5906,7 @@ async function apply(id, btn) {
   }
   confirmBox(
     targetStatus === "Waitlisted" ? "📋 Join Gig Waitlist" : "✔ Confirm Shift & Pay Summary",
-    `${targetStatus === "Waitlisted" ? "Those shift intervals are currently filled, so you'll be placed on the Waitlist. " : ""}Shift: ${fmt(d1)} · ${formatClockLabel(sel.startTime)} – ${formatClockLabel(sel.endTime)} (${sel.selectedHours} hrs) · Est. Pay: ₱${sel.estimatedPay} (₱0 fee). Submit now?`,
+    `${targetStatus === "Waitlisted" ? "All slots are currently filled, so you'll be placed on the Waitlist. " : ""}Shift: ${fmt(d1)} · ${formatClockLabel(sel.startTime)} – ${formatClockLabel(sel.endTime)} (${sel.selectedHours} hrs) · Est. Pay: ₱${sel.estimatedPay} (₱0 fee). Submit now?`,
     targetStatus === "Waitlisted" ? "Join Waitlist" : "Confirm & Apply",
     () => submitApp(id, av, msg, btn, targetStatus, sel.startTime, sel.endTime)
   );
@@ -5904,7 +5964,7 @@ async function submitRep(e, id) {
 
 /* ---------- Check-in code & "I Arrived Safely" ---------- */
 function checkInPrompt(appId, gigId) {
-  const expected = generateCheckInCode(gigId, S.user.id);
+  const expected = generateCheckInCode(gigId, S.user.id, appId);
   modal(`<h2>📍 Check in to your gig</h2>
     <p class="note">Ask the employer for your 4-digit gig-day check-in code (your code: <b>${expected}</b>), or confirm arrival below.</p>
     <label>4-digit check-in code</label>
@@ -5959,6 +6019,56 @@ const TPLS = [
   ["💻 Online Chat & Content Coordinator", "Creative", 4, 110, 1, "Clear Tagalog/English · 15+ safe daytime", "Organize caption drafts, reply to customer FAQs, and prep content calendars online.", "online", 1],
 ];
 
+function buildPerksPickerHtml(prefix = "post", rawPerks = "", fieldName = null) {
+  const parsed = parsePerksValue(rawPerks);
+  const nameAttr = fieldName || (prefix === "post" ? "p" : "perks");
+  const composed = composePerksValue(parsed.selected, parsed.custom);
+  return `<div class="perks-picker" id="${prefix}-perks-picker">
+    <input type="hidden" name="${esc(nameAttr)}" id="${prefix}-perks-val" value="${esc(composed)}">
+    <div class="perks-grid">
+      ${PERK_PRESETS.map((pk) => {
+        const on = parsed.selected.includes(pk.label);
+        return `<label class="perks-chip-opt ${on ? "active" : ""}">
+          <input type="checkbox" value="${esc(pk.label)}" ${on ? "checked" : ""} onchange="togglePerkPreset('${prefix}',this)">
+          <span>${pk.icon} ${esc(pk.label)}</span>
+        </label>`;
+      }).join("")}
+    </div>
+    <div class="perks-custom-row">
+      <input type="text" id="${prefix}-perks-custom" maxlength="80" value="${esc(parsed.custom)}" placeholder="Type your own perk (optional, e.g. Wi-Fi access, free dinner)" oninput="syncPerksPicker('${prefix}')">
+    </div>
+  </div>`;
+}
+
+function togglePerkPreset(prefix, cb) {
+  const box = $(`#${prefix}-perks-picker`);
+  if (!box || !cb) return;
+  if (cb.checked && cb.value === "Free Lunch + Snacks") {
+    box.querySelectorAll('input[type="checkbox"]').forEach((x) => {
+      if (x.value === "Free Lunch" || x.value === "Free Snacks / Merienda") x.checked = false;
+    });
+  } else if (cb.checked && (cb.value === "Free Lunch" || cb.value === "Free Snacks / Merienda")) {
+    box.querySelectorAll('input[type="checkbox"]').forEach((x) => {
+      if (x.value === "Free Lunch + Snacks") x.checked = false;
+    });
+  }
+  syncPerksPicker(prefix);
+}
+
+function syncPerksPicker(prefix) {
+  const box = $(`#${prefix}-perks-picker`);
+  if (!box) return;
+  const checked = [];
+  box.querySelectorAll('input[type="checkbox"]').forEach((x) => {
+    x.closest(".perks-chip-opt")?.classList.toggle("active", x.checked);
+    if (x.checked) checked.push(x.value);
+  });
+  const custom = $(`#${prefix}-perks-custom`)?.value || "";
+  const hidden = $(`#${prefix}-perks-val`);
+  if (hidden) hidden.value = composePerksValue(checked, custom);
+  if (prefix === "post") est();
+}
+
 function tpl(i) {
   if (i === "") return;
   const tp = TPLS[+i];
@@ -5976,25 +6086,51 @@ function tpl(i) {
   set("et", etVal);
   if ($("#post-st-lbl")) $("#post-st-lbl").textContent = formatClockLabel("09:00");
   if ($("#post-et-lbl")) $("#post-et-lbl").textContent = formatClockLabel(etVal);
-  set("r", tp[3]);
-  set("twl", tp[4]);
-  set("n", tp[8] ?? 1);
+  const twl = tp[4] ?? 1;
+  set("twl", twl);
+  const sm = normalizeSchedulingMode(f.elements.scheduling_mode?.value || "full");
+  const simVal = sm === "full" ? twl : (tp[8] ?? 1);
+  set("n", simVal);
+  if ($("#post-sim-vis")) $("#post-sim-vis").value = simVal;
   set("q", tp[5]);
   set("x", tp[6]);
+  set("r", tp[3]);
   est();
 }
 
-function onWorkerLimitInput() {
+function onWorkerLimitInput(inp) {
+  const f = inp?.form || document.querySelector("#app form[onsubmit^=postGig]");
+  if (f) {
+    const sm = normalizeSchedulingMode(f.elements.scheduling_mode?.value || "full");
+    const twl = Math.max(1, Math.min(50, Math.round(Number(inp?.value) || 1)));
+    if (sm === "full") {
+      if (f.elements.n) f.elements.n.value = String(twl);
+      if ($("#post-sim-vis")) $("#post-sim-vis").value = String(twl);
+    }
+  }
   est();
 }
 
-function onSimStaffInput() {
+function onSimStaffInput(visEl) {
+  const f = visEl?.form || document.querySelector("#app form[onsubmit^=postGig]");
+  const val = Math.max(1, Math.min(50, Math.round(Number(visEl?.value) || 1)));
+  if (f?.elements?.n) f.elements.n.value = String(val);
   est();
 }
 
 function onPostSchedModeChange(radioEl) {
   document.querySelectorAll(".shift-mode-card").forEach((c) => c.classList.remove("active"));
   radioEl?.closest(".shift-mode-card")?.classList.add("active");
+  const f = radioEl?.form || document.querySelector("#app form[onsubmit^=postGig]");
+  const sm = normalizeSchedulingMode(radioEl?.value || "full");
+  const twl = Math.max(1, Math.min(50, Math.round(Number(f?.elements?.twl?.value) || 1)));
+  const simWrap = $("#post-sim-opt-wrap");
+  if (simWrap) simWrap.style.display = sm === "flexible" ? "" : "none";
+  if (f?.elements?.n) {
+    const nextSim = sm === "full" ? twl : 1;
+    f.elements.n.value = String(nextSim);
+    if ($("#post-sim-vis")) $("#post-sim-vis").value = String(nextSim);
+  }
   est();
 }
 
@@ -6005,23 +6141,23 @@ function est() {
   const r = +f.elements.r.value || 0;
   const s = f.elements.st.value;
   const e2 = f.elements.et.value;
-  const nRaw = Number(f.elements.n?.value);
-  const twlRaw = Number(f.elements.twl?.value);
-  const n = Number.isFinite(nRaw) && nRaw >= 1 ? Math.round(nRaw) : 1;
-  const twl = Number.isFinite(twlRaw) && twlRaw >= 1 ? Math.round(twlRaw) : 1;
   const sm = normalizeSchedulingMode(f.elements.scheduling_mode?.value || "full");
+  const twlRaw = Number(f.elements.twl?.value);
+  const twl = Number.isFinite(twlRaw) && twlRaw >= 1 ? Math.round(twlRaw) : 1;
+  const nRaw = Number(f.elements.n?.value);
+  const n = sm === "full" ? twl : (Number.isFinite(nRaw) && nRaw >= 1 ? Math.round(nRaw) : 1);
+  if (f.elements.n && sm === "full") f.elements.n.value = String(twl);
   const h = s && e2 ? (tmin(e2) - tmin(s)) / 60 : 0;
   const cleanH = Math.round(h * 100) / 100;
-  const workerHrs = Math.round(cleanH * n * 100) / 100;
-  const cost = estimateGigCostBreakdown({ rate: r, hours: cleanH, workers: n, simultaneousStaff: n, totalWorkerLimit: twl, expectedWorkers: twl, feePerGig: FEE });
+  const cost = estimateGigCostBreakdown({ rate: r, hours: cleanH, workers: twl, simultaneousStaff: n, totalWorkerLimit: twl, expectedWorkers: twl, feePerGig: FEE });
   const smLabel = sm === "flexible" ? "🔀 Flexible / Split-Shift" : "🕒 Full-Shift";
-  const limitErr = twl < n ? ` <span class="badx">Maximum Total Workers to Hire (${twl}) cannot be lower than Workers Required Simultaneously (${n}).</span>` : "";
+  const limitErr = sm === "flexible" && twl < n ? ` <span class="badx">Total Students Needed (${twl}) cannot be lower than workers on duty at once (${n}).</span>` : "";
   el.innerHTML =
     r && h > 0
-      ? `<b>${smLabel} Capacity:</b> ${cleanH}h × ${n} simultaneous/interval = <b>${workerHrs} total worker-hrs</b> · <b>Max Total Workers:</b> ${twl} unique student${twl === 1 ? "" : "s"}<br>
-         Est. Worker Wages (100% coverage): <b>₱${cost.totalStudentWages.toLocaleString()}</b> (${cleanH}h × ₱${r}/hr × ${n})<br>
-         <b>Giglet Service Fee:</b> ₱${FEE} × completed unique worker = <b>max ₱${cost.maxPlatformFee}</b> (e.g. 2 workers = ₱40 · 3 workers = ₱60 — never charged by hours, intervals, or simultaneous count).${r < MIN_RATE ? ` <span class="badx">Minimum is ₱${MIN_RATE}/hr.</span>` : ""}${h > 8 ? ' <span class="badx">Max 8 hours.</span>' : ""}${limitErr}`
-      : "Set Gig Start and End Time, rate, Maximum Total Workers to Hire, and Workers Required Simultaneously to see capacity &amp; ₱20 per completed worker-gig fee breakdown.";
+      ? `<b>${smLabel} Plan:</b> ${twl} student${twl === 1 ? "" : "s"} · ${cleanH}h (${formatClockLabel(s)} – ${formatClockLabel(e2)})<br>
+         Est. Total Worker Wages: <b>₱${cost.totalStudentWages.toLocaleString()}</b> (${cleanH}h × ₱${r}/hr × ${sm === "full" ? twl : n})<br>
+         <b>Giglet Service Fee:</b> ₱${FEE} × completed unique student = <b>max ₱${cost.maxPlatformFee}</b> (e.g. 2 students = ₱40 · 3 students = ₱60).${r < MIN_RATE ? ` <span class="badx">Minimum is ₱${MIN_RATE}/hr.</span>` : ""}${h > 8 ? ' <span class="badx">Max 8 hours.</span>' : ""}${limitErr}`
+      : "Set Gig Start and End Time, rate, and Total Students Needed to see wage &amp; ₱20 per completed worker-gig fee breakdown.";
 }
 
 function empModeSw(mode) {
@@ -6166,12 +6302,14 @@ async function postGig(e) {
   }
 
   const schedulingMode = normalizeSchedulingMode(f.scheduling_mode || "full");
-  const simultaneousStaff = Math.round(+f.n || 0);
   const totalWorkerLimit = Math.round(+f.twl || 0);
+  const simultaneousStaff = schedulingMode === "full" ? totalWorkerLimit : Math.max(1, Math.round(+f.n || 1));
+  const breakNote = String(f.break_policy || "").trim();
+  const reqCombined = [String(f.q || "").trim(), breakNote].filter(Boolean).join(" · ");
   const gigPostDraft = {
     title: f.t,
     description: f.x,
-    requirements: f.q,
+    requirements: reqCombined,
     mode: f.mode,
     scheduling_mode: schedulingMode,
     location_address: rawAddr,
@@ -6227,8 +6365,8 @@ async function postGig(e) {
     slots: simultaneousStaff,
     simultaneous_staff: simultaneousStaff,
     total_worker_limit: totalWorkerLimit,
-    perks: f.p || null,
-    requirements: (f.q || "").trim(),
+    perks: (f.p || "").trim() || null,
+    requirements: reqCombined,
     description: (f.x || "").trim(),
     affordability_confirmed: !!f.affordability_confirmed,
   };
@@ -6446,7 +6584,7 @@ function empOv() {
 function arow(a, g) {
   const s = S.stu[a.student_id] || {};
   const rw = computePondRewards({ best: s.game_best || 0, coins: s.game_coins || 0, xp: s.game_xp || 0 });
-  const code = generateCheckInCode(g.id, a.student_id);
+  const code = generateCheckInCode(g.id, a.student_id, a.id);
   const sl = getShortlist().includes(a.student_id);
   const win = parseAppTimeWindow(a, g);
   const wPay = appPay(a, g);
@@ -6460,9 +6598,9 @@ function arow(a, g) {
     : "";
   const fitTag = fit
     ? fit.isComplementary
-      ? `<span class="chip v">✨ Fills ${fit.fillsGapHours}h gap</span>`
+      ? `<span class="chip v">✨ Covers ${fit.fillsGapHours}h open shift</span>`
       : !fit.canAccept
-        ? `<span class="chip warn" title="${esc(fit.blockReason)}">${fit.exceedsWorkerLimit ? `⚠️ Worker limit ${fit.uniqueAcceptedCount}/${fit.totalWorkerLimit}` : "⚠️ Overlaps full slot"}</span>`
+        ? `<span class="chip warn" title="${esc(fit.blockReason)}">${fit.exceedsWorkerLimit ? `⚠️ Worker limit ${fit.uniqueAcceptedCount}/${fit.totalWorkerLimit}` : "⚠️ Overlaps filled shift"}</span>`
         : ""
     : "";
   return `<div class="row">
@@ -6498,7 +6636,7 @@ function compareApps(gigId) {
       (trust(S.stu[b.student_id]) || 0) - (trust(S.stu[a.student_id]) || 0)
   );
   modal(`<h2>⚖️ Compare applicants · ${esc(g.t)}</h2>
-    <p class="note">Shortlisted &amp; highest-trust Giglers appear first, alongside their selected shift hours &amp; interval fit.</p>
+    <p class="note">Shortlisted &amp; highest-trust Giglers appear first, alongside their selected shift hours.</p>
     <div class="tw"><table class="cmp">
       <tr><th>Gigler</th><th>Age Status</th><th>Shift &amp; Fit</th><th>Trust</th><th>Gigs done</th><th>Skills</th><th>Status</th><th>Action</th></tr>
       ${sorted.map((a) => {
@@ -6511,7 +6649,7 @@ function compareApps(gigId) {
         return `<tr>
           <td>${sl.includes(a.student_id) ? "⭐ " : ""}<b>${esc(s.full_name || "Gigler")}</b>${rw.scamSpotterReady ? ' <span class="chip v">🛡️</span>' : ""}<br><span class="note">${esc(s.municipality || "")}</span></td>
           <td>${ageCell}</td>
-          <td><b>${esc(formatClockLabel(win.startTime))}–${esc(formatClockLabel(win.endTime))}</b><br><span class="note">${win.hours}h · ₱${appPay(a, g)}${fit ? (fit.isComplementary ? ` · ✨ Fills ${fit.fillsGapHours}h` : !fit.canAccept ? " · ⚠️ Full slot" : "") : ""}</span></td>
+          <td><b>${esc(formatClockLabel(win.startTime))}–${esc(formatClockLabel(win.endTime))}</b><br><span class="note">${win.hours}h · ₱${appPay(a, g)}${fit ? (fit.isComplementary ? ` · ✨ Covers ${fit.fillsGapHours}h` : !fit.canAccept ? " · ⚠️ Full slot" : "") : ""}</span></td>
           <td>${trDisp.isNewcomer ? "Newcomer" : `<b>${trDisp.score}/100</b>`}</td>
           <td>${s.done || 0}${s.avg_rating ? ` · ⭐ ${Number(s.avg_rating).toFixed(1)}` : ""}</td>
           <td>${(s.skills || []).slice(0, 3).map((x) => `<span class="sk">${esc(x)}</span>`).join("") || "—"}</td>
@@ -6524,31 +6662,76 @@ function compareApps(gigId) {
 }
 
 const g2 = (id, s) => (s === "filled" ? markGigFilled(id) : act(sb.from("gigs").update({ status: s }).eq("id", id)));
+
+async function performRemoveGig(id) {
+  if (BUSY) return false;
+  BUSY = true;
+  try {
+    let r = await sb.rpc("remove_gig", { p_gig_id: id });
+    if (r.error && /function|schema cache|does not exist/i.test(r.error.message || "")) {
+      const gigApps = S.apps.filter((a) => a.gig_id === id);
+      const hasSealed = role() !== "admin" && gigApps.some((a) => a.status === "Completed" || a.checked_in || ["paid", "confirmed"].includes(pst(a)) || a.fee_paid);
+      if (hasSealed) {
+        toast("Cannot remove a gig with checked-in, completed, or paid worker records. Cancel or close it instead.");
+        return false;
+      }
+      await sb.from("gig_private").delete().eq("gig_id", id);
+      await sb.from("messages").delete().eq("gig_id", id);
+      await sb.from("applications").delete().eq("gig_id", id);
+      r = await sb.from("gigs").delete().eq("id", id).select("id");
+      if (!r.error && (!Array.isArray(r.data) || !r.data.length)) {
+        toast("Could not remove this gig (permission blocked or already deleted).");
+        await load();
+        render();
+        return false;
+      }
+    }
+    if (r.error) {
+      toast(r.error.message || "Could not remove gig.");
+      return false;
+    }
+    S.gigs = S.gigs.filter((g) => g.id !== id);
+    S.apps = S.apps.filter((a) => a.gig_id !== id);
+    await load();
+    render();
+    toast("Gig removed! 🗑️");
+    return true;
+  } finally {
+    BUSY = false;
+  }
+}
+
 const rm = (id) =>
-  confirmBox("Remove this gig?", "This permanently removes the gig listing.", "Remove gig", () => act(sb.from("gigs").delete().eq("id", id), "Gig removed"), true);
+  confirmBox("Remove this gig?", "This permanently deletes the gig listing (gigs with checked-in or completed workers cannot be erased).", "Remove gig", () => performRemoveGig(id), true);
+
 function ed(id) {
   const g = gg(id);
   if (!g) return;
   const gs = getGigStaffingSettings(g);
+  const sm = getGigSchedulingMode(g);
   const lock = canEditGigCommercialTerms(g, S.apps);
-  modal(`<h2>${lock.locked ? "🔒 Edit Perks &amp; Staffing" : "Edit pay &amp; staffing limits"}</h2>
+  const curPerks = g.p && g.p !== "—" ? g.p : "";
+  modal(`<h2>${lock.locked ? "🔒 Edit Perks &amp; Staffing" : "Edit pay, limits &amp; perks"}</h2>
     <p class="note">${esc(g.t)} · ${fmt(g.d)}</p>
     ${lock.locked ? `<div class="warnbox" style="margin-bottom:10px">${esc(lock.reason)}</div>` : ""}
     <form onsubmit="saveEd(event,${id})">
       ${
         lock.locked
-          ? `<p class="note"><b>Locked agreed rate:</b> ₱${g.r}/hr · <b>Simultaneous:</b> ${gs.simultaneousStaff}/slot · <b>Total Worker Limit:</b> ${gs.totalWorkerLimit} unique students</p>
-             <p style="margin:6px 0 10px"><button type="button" class="btn sm sun" onclick="openIncreaseLimitModal(${id})">➕ Approve Total Worker Limit Increase</button></p>
-             <label>Optional added perks (e.g. Free snacks / transpo)</label>
-             <input name="perks" maxlength="120" value="${esc(g.p && g.p !== "—" ? g.p : "")}">`
+          ? `<p class="note"><b>Locked agreed rate:</b> ₱${g.r}/hr · <b>Total Students Needed:</b> ${gs.totalWorkerLimit}</p>
+             <p style="margin:6px 0 10px"><button type="button" class="btn sm sun" onclick="openIncreaseLimitModal(${id})">➕ Approve Worker Limit Increase</button></p>
+             <label>Optional added perks</label>
+             ${buildPerksPickerHtml("ed", curPerks, "perks")}`
           : `<label>Hourly rate (₱/hr, min ₱${MIN_RATE})</label>
              <input type="number" name="rate" min="${MIN_RATE}" required value="${g.r}">
-             <label>Maximum Total Workers to Hire (1–50)</label>
+             <label>Total Students Needed (1–50)</label>
              <input type="number" name="twl" min="1" max="50" required value="${gs.totalWorkerLimit}">
-             <label>Workers Required Simultaneously (per interval, 1–50)</label>
-             <input type="number" name="slots" min="1" max="50" required value="${gs.simultaneousStaff}">
-             <label>Perks (optional)</label>
-             <input name="perks" maxlength="120" value="${esc(g.p && g.p !== "—" ? g.p : "")}">`
+             ${
+               sm === "flexible"
+                 ? `<label>Workers on duty at once (1–50)</label><input type="number" name="slots" min="1" max="50" required value="${gs.simultaneousStaff}">`
+                 : `<input type="hidden" name="slots" value="${gs.totalWorkerLimit}">`
+             }
+             <label style="margin-top:8px">Perks (check all that apply or type your own)</label>
+             ${buildPerksPickerHtml("ed", curPerks, "perks")}`
       }
       <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
         <button class="btn sun">Save changes</button>
@@ -6570,12 +6753,13 @@ async function saveEd(e, id) {
       return;
     }
     const rate = +f.rate;
-    const sim = Math.round(+f.slots);
     const twl = Math.round(+f.twl || 0);
+    const sm = getGigSchedulingMode(g);
+    const sim = sm === "full" ? twl : Math.round(+f.slots || 1);
     if (!(rate >= MIN_RATE)) return toast(`Minimum rate is ₱${MIN_RATE}/hr.`);
-    if (!Number.isInteger(sim) || sim < 1 || sim > 50) return toast("Workers Required Simultaneously must be between 1 and 50.");
-    if (!Number.isInteger(twl) || twl < 1 || twl > 50) return toast("Maximum Total Workers to Hire must be between 1 and 50.");
-    if (twl < sim) return toast("Maximum Total Workers to Hire must be at least equal to Workers Required Simultaneously.");
+    if (!Number.isInteger(twl) || twl < 1 || twl > 50) return toast("Total Students Needed must be between 1 and 50.");
+    if (!Number.isInteger(sim) || sim < 1 || sim > 50) return toast("Workers on duty at once must be between 1 and 50.");
+    if (twl < sim) return toast("Total Students Needed cannot be lower than workers on duty at once.");
     const gs = getGigStaffingSettings(g);
     if (twl > gs.totalWorkerLimit) {
       closeM();
@@ -8234,9 +8418,10 @@ const stars = (k) =>
 function rateStu(id) {
   const a = S.apps.find((x) => x.id === id);
   if (!a) return;
-  const chk = canEmployerMarkCompleted(a);
+  const g = gg(a.gig_id);
+  const chk = canEmployerMarkCompleted(a, g, new Date());
   if (!chk.allowed) {
-    if (!a.checked_in && a.status === "Accepted" && !a.no_show) {
+    if ((!a.checked_in || chk.earlyCompletion) && a.status === "Accepted" && !a.no_show) {
       modal(`<h2>📲 Attendance Verification Required</h2>
         <p class="note">${esc(chk.reason)}</p>
         <form onsubmit="submitCheckInOverride(event,${id})">
@@ -11140,15 +11325,15 @@ function calStudent() {
 
 function calEmployer() {
   const ev = S.gigs.filter((g) => g.eid === S.user.id).map((g) => {
-    const tl = gigTimeline(g);
-    const full = !!tl?.isFullyStaffed;
+    const sum = summarizeGigStaffing(g, S.apps, gigTimeline(g));
+    const full = sum.remainingPositions <= 0 || !!sum.timeline?.isFullyStaffed;
     return {
       d: g.d,
       t: g.t,
       tm: g.stt,
       gid: g.id,
       cls: full ? "" : "pen",
-      sub: `${tl ? `${tl.coveragePct}% covered · ` : ""}${filled(g)}/${g.n} Giglers · ${g.h}`,
+      sub: `${sum.acceptedCount}/${sum.positionsRequested} Giglers · ${g.h}`,
     };
   });
   return calGrid(ev, '<span><i style="background:var(--sage)"></i>Fully staffed</span><span><i style="background:#fff3c4;border:1px dashed #b8902a"></i>Needs Giglers</span>');
@@ -11457,8 +11642,10 @@ function expEarnings() {
   csv("giglet-earnings.csv", [["Date", "Gig", "Employer", "Hours", "Amount", "Payment status", "Method", "Reference"], ...d.map((a) => { const g = gg(a.gig_id); return g ? [g.d, g.t, en(g), computeApplicationHours(a, g), appPay(a, g), pst(a), a.pay_method || "", a.pay_ref || ""] : []; })]);
 }
 function expFees() {
-  const mineRows = S.apps.filter((a) => a.status === "Completed" && gg(a.gig_id)?.eid === S.user?.id);
-  csv("giglet-fee-statement.csv", [["Date", "Gig", "Fee", "Status"], ...mineRows.map((a) => [gg(a.gig_id)?.d, gg(a.gig_id)?.t, FEE, a.fee_paid ? "Paid" : "Due"])]);
+  const myGigs = S.gigs.filter((g) => g.eid === S.user?.id);
+  const pendingIds = getFeeSettlements().flatMap((x) => (Array.isArray(x.appIds) ? x.appIds : []));
+  const inv = computeInvoiceBillingSummary(S.apps, myGigs, S.user?.id, FEE, { todayIso: tdy(), pendingSettlementAppIds: pendingIds });
+  csv("giglet-fee-statement.csv", [["Transaction ID", "Date", "Gig", "Gigler", "Fee (PHP)", "Status"], ...inv.lineItems.map((li) => [li.txnId, li.workDate, li.gigTitle, S.stu[li.studentId]?.full_name || "Gigler", li.feePhp, li.billingStatus])]);
 }
 function expAdminRevenue() {
   const emps = S.profs.filter((p) => p.role === "employer");
@@ -12165,8 +12352,9 @@ function openFeeInvoiceModal() {
       </div>
       ${inv.lineItems.length
         ? `<div class="tw"><table class="cmp">
-            <tr><th>Date</th><th>Gig &amp; Gigler</th><th>Wage</th><th>Fee</th><th>Status</th></tr>
+            <tr><th>Txn ID</th><th>Date</th><th>Gig &amp; Gigler</th><th>Wage</th><th>Fee</th><th>Status</th></tr>
             ${inv.lineItems.map((li) => `<tr>
+              <td><code>${esc(li.txnId)}</code></td>
               <td>${fmt(li.workDate)}</td>
               <td><b>${esc(li.gigTitle)}</b><br><span class="note">${esc(S.stu[li.studentId]?.full_name || "Gigler")}${li.assignedSchedule ? ` · ${esc(li.assignedSchedule)} (${li.workerHours}h)` : ""}</span></td>
               <td>₱${li.wagesPhp}</td>
@@ -12505,7 +12693,7 @@ function openIncreaseLimitModal(gigId, prefillLimit = null) {
   const suggested = Math.max(currentLimit + 1, Number(prefillLimit) || currentLimit + Math.max(1, tl.maxIntervalGapNeed || 1));
   const clamped = Math.min(50, suggested);
   modal(`<h2>➕ Increase Total Worker Limit</h2>
-    <p class="note"><b>${esc(g.t)}</b> · Current limit: <b>${currentLimit} unique students</b> (${tl.uniqueAcceptedCount} confirmed) · Simultaneous needed: <b>${tl.simultaneousStaff}/interval</b>.</p>
+    <p class="note"><b>${esc(g.t)}</b> · Current limit: <b>${currentLimit} unique student${currentLimit === 1 ? "" : "s"}</b> (${tl.uniqueAcceptedCount} confirmed).</p>
     <div class="card" style="box-shadow:none;background:var(--pale);margin:10px 0">
       <b>💳 Service Fee Preview (₱${FEE} per completed worker-gig)</b><br>
       <span class="note">Current max fee: ₱${currentLimit * FEE} (${currentLimit} workers) → New max fee: <b>₱${clamped * FEE}</b> (<span id="inc-lim-fee">${clamped}</span> completed workers × ₱${FEE}). Cancelled/no-show workers cost ₱0.</span>
@@ -12584,9 +12772,9 @@ function openAcceptPartialModal(gigId) {
   if (!check.allowed) return toast(check.reason);
   const tl = check.timeline;
   modal(`<h2>✔ Accept Partial Shift Coverage</h2>
-    <p class="note"><b>${esc(g.t)}</b> currently has <b>${tl.uniqueAcceptedCount}/${tl.totalWorkerLimit}</b> confirmed workers covering <b>${tl.coveragePct}%</b> of required intervals.</p>
+    <p class="note"><b>${esc(g.t)}</b> currently has <b>${tl.uniqueAcceptedCount}/${tl.totalWorkerLimit}</b> confirmed worker${tl.uniqueAcceptedCount === 1 ? "" : "s"}.</p>
     <div class="shift-warn-box" style="margin:10px 0">
-      <b>Uncovered intervals that will remain unstaffed:</b>
+      <b>Open shift windows that will remain unstaffed:</b>
       <div class="shift-gap-list">${tl.understaffedGaps.map((gp) => `<span class="chip warn" style="margin:0">${esc(gp.label)} (${gp.remainingPositions} open)</span>`).join("")}</div>
     </div>
     <p class="note">Closing with partial coverage stops new applications and bills Giglet's flat fee only for completed workers: <b>₱${FEE} × ${tl.uniqueAcceptedCount} worker${tl.uniqueAcceptedCount === 1 ? "" : "s"} = ₱${check.estimatedServiceFeePhp}</b>.</p>
@@ -12718,7 +12906,7 @@ async function submitAdjustSchedule(e, appId) {
       p_app_id: appId,
       p_new_start: v.startTime,
       p_new_end: v.endTime,
-      p_reason: reason || null,
+      p_note: reason || null,
     });
     if (r.error && /function|schema cache|does not exist/i.test(r.error.message || "")) {
       const newAvail = `${fmt(g.d)}, ${t12(v.startTime)} – ${t12(v.endTime)}`;
@@ -13045,8 +13233,8 @@ function openReplaceWorkerModal(appId) {
       <input name="reason" required minlength="5" maxlength="160" placeholder="e.g. Worker unavailable; swapping shift coverage">
       <label style="margin-top:10px">Promote a standby applicant right away (optional)</label>
       <select name="replacement_id">
-        <option value="">Just restore interval capacity &amp; reopen gig</option>
-        ${candidates.map((c) => `<option value="${c.app.id}" ${c.fit.canAccept ? "" : "disabled"}>${esc(c.name)} · ${esc(formatClockLabel(c.fit.window.startTime))}–${esc(formatClockLabel(c.fit.window.endTime))} (${c.fit.window.hours}h)${c.fit.isComplementary ? ` — ✨ Fills ${c.fit.fillsGapHours}h gap` : c.fit.canAccept ? "" : " — Overlaps full slot"}</option>`).join("")}
+        <option value="">Just restore open position &amp; reopen gig</option>
+        ${candidates.map((c) => `<option value="${c.app.id}" ${c.fit.canAccept ? "" : "disabled"}>${esc(c.name)} · ${esc(formatClockLabel(c.fit.window.startTime))}–${esc(formatClockLabel(c.fit.window.endTime))} (${c.fit.window.hours}h)${c.fit.isComplementary ? ` — ✨ Covers ${c.fit.fillsGapHours}h` : c.fit.canAccept ? "" : " — Overlaps full slot"}</option>`).join("")}
       </select>
       <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
         <button type="submit" class="btn sun">Confirm Replacement</button>
@@ -13069,9 +13257,9 @@ async function submitReplaceWorker(e, appId) {
   if (b) b.disabled = true;
   try {
     let r = await sb.rpc("replace_unavailable_worker", {
-      p_app_id: appId,
-      p_replacement_app_id: repId,
+      p_old_app_id: appId,
       p_reason: reason,
+      p_new_app_id: repId,
     });
     if (r.error && /function|schema cache|does not exist/i.test(r.error.message || "")) {
       r = await sb.from("applications").update({ status: "Cancelled" }).eq("id", appId);
@@ -13107,7 +13295,7 @@ async function submitReplaceWorker(e, appId) {
     await recalculateGigFillStatus(g.id);
     closeM();
     await load();
-    toast(repId ? "Worker replaced & coverage updated!" : "Slot restored & gig reopened for uncovered intervals!");
+    toast(repId ? "Worker replaced & positions updated!" : "Position reopened for new applicants!");
     render();
   } finally {
     if (b && b.isConnected) b.disabled = false;
@@ -13288,10 +13476,10 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   requestAccountDeletion, submitAccountDeletion, openCodesOfConduct,
   openReasonActionModal, submitReasonAction, promoteWaitlisted, submitCheckInOverride,
   confirmCheckOutPrompt, submitCheckOutPrompt, reportEmployer, submitEmployerReport, requestBizReupload,
-  pickGapSlot, refreshDetailCoverage, onPostSchedModeChange, onWorkerLimitInput, onSimStaffInput, markGigFilled, openIncreaseLimitModal, submitIncreaseLimit, openAcceptPartialModal, submitAcceptPartial, openAdjustScheduleModal, submitAdjustSchedule, openModifyScheduleModal, submitScheduleModification, respondScheduleMod, openCancelGigModal, submitCancelGig, openReplaceWorkerModal, submitReplaceWorker, previewFinPay,
+  pickGapSlot, refreshDetailCoverage, onPostSchedModeChange, onWorkerLimitInput, onSimStaffInput, togglePerkPreset, syncPerksPicker, markGigFilled, openIncreaseLimitModal, submitIncreaseLimit, openAcceptPartialModal, submitAcceptPartial, openAdjustScheduleModal, submitAdjustSchedule, openModifyScheduleModal, submitScheduleModification, respondScheduleMod, openCancelGigModal, submitCancelGig, openReplaceWorkerModal, submitReplaceWorker, previewFinPay,
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, setMapTown, toggleMapViewMode, focusGigOnMap, togglePinMySpot, clearMyPin,
   detail, tog, apply, syncApplyAvailability, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
-  postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
+  postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, performRemoveGig, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, saveEmpRating, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, startGatewayFeeSettlement, saveEarningsGoal, invitePastStudent, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, upStuId, viewC, viewDocs,
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,

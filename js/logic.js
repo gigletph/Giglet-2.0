@@ -228,8 +228,10 @@ export function formatRating(r) {
   return `${num.toFixed(1)}/5`;
 }
 
-export function generateCheckInCode(gigId, studentId) {
-  const seed = `${gigId || 0}:${studentId || "guest"}`;
+export function generateCheckInCode(gigId, studentId, appId = null) {
+  const seed = appId != null && Number(appId) > 0
+    ? `${gigId || 0}:${studentId || "guest"}:${Number(appId)}`
+    : `${gigId || 0}:${studentId || "guest"}`;
   let hash = 5381;
   for (let i = 0; i < seed.length; i++) {
     hash = ((hash << 5) + hash + seed.charCodeAt(i)) >>> 0;
@@ -1958,7 +1960,7 @@ export function validateCheckInWindow(gig, app, nowDate = new Date()) {
   };
 }
 
-export function canEmployerMarkCompleted(app) {
+export function canEmployerMarkCompleted(app, gig = null, nowDate = new Date()) {
   if (!app) return { allowed: false, reason: "Application not found." };
   if (app.no_show) {
     return { allowed: false, reason: "Absent / no-show workers cannot be marked Completed or billed." };
@@ -1973,6 +1975,19 @@ export function canEmployerMarkCompleted(app) {
       allowed: false,
       reason: "Verify the student's 4-digit Check-in PIN first (or record an 8+ char written attendance confirmation note).",
     };
+  }
+  if (gig && gig.d && /^\d{4}-\d{2}-\d{2}$/.test(String(gig.d))) {
+    const win = parseAppTimeWindow(app, gig);
+    const endMin = win.endMin ?? toClockMinutes(String(gig.ett || gig.end_time || "17:00")) ?? 17 * 60;
+    const [y, m, d] = String(gig.d).split("-").map(Number);
+    const endMs = new Date(y, m - 1, d, Math.floor(endMin / 60), endMin % 60, 0).getTime();
+    if (nowDate instanceof Date && nowDate.getTime() < endMs - 15 * 60 * 1000 && !hasOverride) {
+      return {
+        allowed: false,
+        earlyCompletion: true,
+        reason: `Shift ends at ${formatClockLabel(win.endTime || gig.ett || "17:00")}. Wait until shift end or record an attendance/early-finish exception note first.`,
+      };
+    }
   }
   return { allowed: true, reason: "" };
 }
@@ -1993,6 +2008,7 @@ export function computeInvoiceBillingSummary(apps = [], gigs = [], employerId = 
   let disputedCount = 0;
   let waivedCount = 0;
 
+  const seenWorkerGigs = new Set();
   for (const a of Array.isArray(apps) ? apps : []) {
     if (!a) continue;
     const g = gigMap.get(a.gig_id);
@@ -2004,6 +2020,9 @@ export function computeInvoiceBillingSummary(apps = [], gigs = [], employerId = 
       continue;
     }
     if (a.status !== "Completed") continue;
+    const wgKey = `${g.id}:${a.student_id || a.id}`;
+    if (seenWorkerGigs.has(wgKey)) continue;
+    seenWorkerGigs.add(wgKey);
 
     const wages = calculateApplicationPay(a, g);
     studentWagesPhp += wages;
@@ -2036,6 +2055,7 @@ export function computeInvoiceBillingSummary(apps = [], gigs = [], employerId = 
     const appWin = parseAppTimeWindow(a, g);
     lineItems.push({
       appId: a.id,
+      txnId: `FEE-${g.id}-${a.id}`,
       gigId: g.id,
       gigTitle: g.t || g.title || "Gig",
       workDate: g.d || g.work_date || "",
@@ -3644,13 +3664,18 @@ export function buildCoverageTimelineFromPublicRows(gig, rows = []) {
   };
 }
 
-export function findStudentOverlaps(workDate, startTime, endTime, studentApps = [], gigLookup = {}, excludeAppId = null) {
+export const PHYSICAL_TRAVEL_BUFFER_MIN = 30;
+
+export function findStudentOverlaps(workDate, startTime, endTime, studentApps = [], gigLookup = {}, excludeAppId = null, opts = {}) {
   const sMin = parseTimeToken(startTime);
   const eMin = parseTimeToken(endTime);
   if (!workDate || sMin == null || eMin == null || eMin <= sMin) {
     return { confirmedOverlap: null, pendingOverlap: null };
   }
   const getGig = typeof gigLookup === "function" ? gigLookup : (id) => gigLookup?.[id] || null;
+  const targetGig = opts?.candidateGig || null;
+  const targetIsOnline = targetGig?.mode === "online";
+  const targetGigId = opts?.candidateGigId ?? targetGig?.id ?? null;
   let confirmedOverlap = null;
   let pendingOverlap = null;
 
@@ -3660,8 +3685,19 @@ export function findStudentOverlaps(workDate, startTime, endTime, studentApps = 
     const g = getGig(a.gig_id);
     if (!g || g.d !== workDate) continue;
     const w = parseAppTimeWindow(a, g);
-    if (sMin < w.endMin && w.startMin < eMin) {
-      const hit = { app: a, gig: g, window: w };
+    const sameGig = targetGigId != null && Number(g.id) === Number(targetGigId);
+    const needsTravelBuffer = !sameGig && !targetIsOnline && g.mode !== "online";
+    const bufferMin = needsTravelBuffer ? PHYSICAL_TRAVEL_BUFFER_MIN : 0;
+    const directOverlap = sMin < w.endMin && w.startMin < eMin;
+    const travelOverlap = bufferMin > 0 && sMin < w.endMin + bufferMin && w.startMin < eMin + bufferMin;
+    if (directOverlap || travelOverlap) {
+      const hit = {
+        app: a,
+        gig: g,
+        window: w,
+        isTravelConflict: !directOverlap && travelOverlap,
+        travelBufferMin: bufferMin,
+      };
       if (a.status === "Accepted" && !confirmedOverlap) confirmedOverlap = hit;
       else if (!pendingOverlap) pendingOverlap = hit;
     }
@@ -3718,7 +3754,7 @@ export function validateStudentShiftSelection(gig, selection = {}, opts = {}) {
 
   if (sm === "flexible" && hasPartialBlock) {
     errors.push(
-      `Some intervals in your selection are already fully staffed (${fullIntervals[0].label}${fullIntervals.length > 1 ? ` + ${fullIntervals.length - 1} more` : ""}). Pick an open gap instead.`
+      `Some hours in your selection are already filled (${fullIntervals[0].label}${fullIntervals.length > 1 ? ` + ${fullIntervals.length - 1} more` : ""}). Choose an open shift window instead.`
     );
   }
 
@@ -3728,13 +3764,16 @@ export function validateStudentShiftSelection(gig, selection = {}, opts = {}) {
     endTime,
     opts.studentApps || [],
     opts.gigLookup || {},
-    opts.excludeAppId ?? null
+    opts.excludeAppId ?? null,
+    { candidateGig: gig, candidateGigId: gig?.id }
   );
   if (overlaps.confirmedOverlap) {
     const cg = overlaps.confirmedOverlap.gig;
     const cw = overlaps.confirmedOverlap.window;
     errors.push(
-      `Schedule conflict: You already have a confirmed shift "${cg.t}" (${formatClockLabel(cw.startTime)} – ${formatClockLabel(cw.endTime)}) on ${gig?.d || selection.workDate}.`
+      overlaps.confirmedOverlap.isTravelConflict
+        ? `Travel buffer conflict: Allow at least ${PHYSICAL_TRAVEL_BUFFER_MIN} minutes travel time after/before "${cg.t}" (${formatClockLabel(cw.startTime)} – ${formatClockLabel(cw.endTime)}) on ${gig?.d || selection.workDate}.`
+        : `Schedule conflict: You already have a confirmed shift "${cg.t}" (${formatClockLabel(cw.startTime)} – ${formatClockLabel(cw.endTime)}) on ${gig?.d || selection.workDate}.`
     );
   }
 
@@ -3786,7 +3825,8 @@ export function evaluateApplicantCoverageFit(candidateApp, gig, gigApps = [], st
     win.endTime,
     studentApps,
     gigLookup,
-    candidateApp?.id ?? null
+    candidateApp?.id ?? null,
+    { candidateGig: gig, candidateGigId: gig?.id }
   );
 
   const canAccept = !exceedsWorkerLimit && !settings.partialCoverageAccepted && overflowIntervals.length === 0 && !overlaps.confirmedOverlap;
@@ -3798,7 +3838,9 @@ export function evaluateApplicantCoverageFit(candidateApp, gig, gigApps = [], st
   } else if (overflowIntervals.length > 0) {
     blockReason = `Interval ${overflowIntervals[0].label} already has ${timeline.simultaneousStaff}/${timeline.simultaneousStaff} confirmed workers.`;
   } else if (overlaps.confirmedOverlap) {
-    blockReason = `Worker already has an overlapping confirmed shift ("${overlaps.confirmedOverlap.gig.t}").`;
+    blockReason = overlaps.confirmedOverlap.isTravelConflict
+      ? `Worker needs a ${PHYSICAL_TRAVEL_BUFFER_MIN}-min travel buffer around confirmed shift ("${overlaps.confirmedOverlap.gig.t}").`
+      : `Worker already has an overlapping confirmed shift ("${overlaps.confirmedOverlap.gig.t}").`;
   }
 
   return {
@@ -3926,9 +3968,22 @@ export function validateScheduleModificationRequest(app, gig, newStart, newEnd, 
     }
   }
   if (opts.studentApps) {
-    const overlaps = findStudentOverlaps(gig.d, startTime, endTime, opts.studentApps, opts.gigLookup || {}, app.id);
+    const overlaps = findStudentOverlaps(
+      gig.d,
+      startTime,
+      endTime,
+      opts.studentApps,
+      opts.gigLookup || {},
+      app.id,
+      { candidateGig: gig, candidateGigId: gig?.id }
+    );
     if (overlaps.confirmedOverlap) {
-      return { ok: false, reason: `Overlaps confirmed shift "${overlaps.confirmedOverlap.gig.t}".` };
+      return {
+        ok: false,
+        reason: overlaps.confirmedOverlap.isTravelConflict
+          ? `Requires ${PHYSICAL_TRAVEL_BUFFER_MIN}-min travel buffer around confirmed shift "${overlaps.confirmedOverlap.gig.t}".`
+          : `Overlaps confirmed shift "${overlaps.confirmedOverlap.gig.t}".`,
+      };
     }
   }
 
@@ -4030,3 +4085,152 @@ export function isSafeSvgBase64Payload(dataUrl = "") {
     return false;
   }
 }
+
+export const PERK_PRESETS = [
+  { id: "lunch", label: "Free Lunch", icon: "🍱" },
+  { id: "lunch_snacks", label: "Free Lunch + Snacks", icon: "🍱🍪" },
+  { id: "snacks", label: "Free Snacks / Merienda", icon: "🍪" },
+  { id: "drinks", label: "Free Drinks / Water", icon: "🥤" },
+  { id: "transpo", label: "Transport Allowance", icon: "🚌" },
+  { id: "cert", label: "Certificate of Experience", icon: "📜" },
+  { id: "uniform", label: "Shirt / Uniform Provided", icon: "👕" },
+];
+
+export function parsePerksValue(rawPerks = "") {
+  const raw = String(rawPerks || "").trim();
+  if (!raw || raw === "—") return { selected: [], custom: "" };
+  const parts = raw
+    .split(/\s*(?:,|·|\|)\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const byLower = new Map(PERK_PRESETS.map((p) => [p.label.toLowerCase(), p.label]));
+  const selected = [];
+  const customParts = [];
+  for (const part of parts) {
+    const match = byLower.get(part.toLowerCase());
+    if (match) {
+      if (!selected.includes(match)) selected.push(match);
+    } else {
+      customParts.push(part);
+    }
+  }
+  return { selected, custom: customParts.join(", ") };
+}
+
+export function composePerksValue(selectedPresets = [], customText = "") {
+  const list = (Array.isArray(selectedPresets) ? selectedPresets : [])
+    .map((x) => String(x || "").trim())
+    .filter(Boolean);
+  const hasLunchAndSnacks = list.includes("Free Lunch + Snacks");
+  const deduped = [];
+  for (const item of list) {
+    if (hasLunchAndSnacks && (item === "Free Lunch" || item === "Free Snacks / Merienda")) continue;
+    if (!deduped.includes(item)) deduped.push(item);
+  }
+  const extra = String(customText || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (extra) {
+    const exists = deduped.some((d) => d.toLowerCase() === extra.toLowerCase());
+    if (!exists) deduped.push(extra);
+  }
+  return deduped.join(", ");
+}
+
+export function summarizeGigStaffing(gig, apps = [], publicCoverage = null) {
+  const forGig = (Array.isArray(apps) ? apps : []).filter((a) => a && a.gig_id === gig?.id);
+  const settings = getGigStaffingSettings(gig);
+  const sm = getGigSchedulingMode(gig);
+  const bounds = getGigBoundsMinutes(gig);
+  const timeline =
+    publicCoverage && Array.isArray(publicCoverage.intervals) && publicCoverage.intervals.length
+      ? publicCoverage
+      : buildShiftCoverageTimeline(gig, forGig);
+
+  const acceptedApps = forGig.filter((a) => (a.status === "Accepted" || a.status === "Completed") && !a.no_show);
+  const pendingApps = forGig.filter((a) => a.status === "Pending");
+  const waitlistedApps = forGig.filter((a) => a.status === "Waitlisted");
+
+  const positionsRequested = settings.totalWorkerLimit;
+  const acceptedCount = timeline.uniqueAcceptedCount ?? countUniqueWorkers(acceptedApps);
+  const pendingCount = Math.max(pendingApps.length, timeline.pendingAppsCount ?? 0);
+  const waitlistedCount = Math.max(waitlistedApps.length, timeline.waitlistedAppsCount ?? 0);
+  const remainingPositions = settings.partialCoverageAccepted
+    ? 0
+    : Math.max(0, positionsRequested - acceptedCount);
+  const isClosed = Boolean(
+    settings.partialCoverageAccepted ||
+    String(gig?.st ?? gig?.status ?? "open") !== "open" ||
+    remainingPositions <= 0 ||
+    (sm === "flexible" && timeline.isFullyStaffed && timeline.totalWorkerLimitReached)
+  );
+
+  return {
+    gigId: gig?.id ?? null,
+    schedulingMode: sm,
+    startTime: bounds.startTime,
+    endTime: bounds.endTime,
+    totalHours: bounds.hours,
+    positionsRequested,
+    acceptedCount,
+    pendingCount,
+    waitlistedCount,
+    remainingPositions,
+    isFull: remainingPositions <= 0 || Boolean(timeline.isFullyStaffed && sm === "full"),
+    isClosed,
+    partialCoverageAccepted: settings.partialCoverageAccepted,
+    openWindows: sm === "flexible" ? (timeline.understaffedGaps || []) : [],
+    assignedShifts: acceptedApps.map((a) => {
+      const w = parseAppTimeWindow(a, gig);
+      return {
+        appId: a.id,
+        studentId: a.student_id,
+        status: a.status,
+        startTime: w.startTime,
+        endTime: w.endTime,
+        hours: w.hours,
+      };
+    }),
+    feePerCompletedWorker: FEE,
+    committedFeePhp: acceptedCount * FEE,
+    maxFeePhp: positionsRequested * FEE,
+    timeline,
+  };
+}
+
+export function isApplicationExpired(app, gig, todayIso = new Date().toISOString().slice(0, 10)) {
+  if (!app || !gig) return false;
+  if (app.status !== "Pending" && app.status !== "Waitlisted") return false;
+  return isGigExpired(gig, todayIso);
+}
+
+export function flagUnconfirmedCompletions(apps = [], gigLookup = {}, nowDate = new Date()) {
+  const getGig = typeof gigLookup === "function" ? gigLookup : (id) => gigLookup?.[id] || null;
+  const nowMs = nowDate instanceof Date ? nowDate.getTime() : Date.now();
+  const flagged = [];
+  for (const a of Array.isArray(apps) ? apps : []) {
+    if (!a || a.status !== "Accepted" || a.no_show) continue;
+    const g = getGig(a.gig_id);
+    if (!g || !/^\d{4}-\d{2}-\d{2}$/.test(String(g.d || ""))) continue;
+    const win = parseAppTimeWindow(a, g);
+    const eMin = win.endMin ?? toClockMinutes(String(g.ett || "17:00")) ?? 17 * 60;
+    const [y, m, d] = String(g.d).split("-").map(Number);
+    const endMs = new Date(y, m - 1, d, Math.floor(eMin / 60), eMin % 60, 0).getTime();
+    const hoursPastEnd = Math.round(((nowMs - endMs) / 3600000) * 10) / 10;
+    if (hoursPastEnd >= 24) {
+      flagged.push({
+        appId: a.id,
+        gigId: g.id,
+        gigTitle: g.t || g.title || "Gig",
+        hoursPastEnd,
+        checkedIn: Boolean(a.checked_in),
+        checkedOut: Boolean(a.checked_out),
+        reason: a.checked_out
+          ? `Student checked out ${hoursPastEnd}h ago — employer confirmation overdue.`
+          : `Shift ended ${hoursPastEnd}h ago without employer completion confirmation or no-show report.`,
+      });
+    }
+  }
+  return flagged;
+}
+

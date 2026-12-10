@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 9
-**Issues Resolved**: 10
+**Reviewed Files**: 11
+**Issues Resolved**: 12
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -14,6 +14,7 @@
 | Cloudflare Pages Payout Overcharging Parity Gap | `functions/api/payout-checkout.js` | 1, 95 | The Cloudflare Pages checkout handler used `calculatePay(gig)` instead of `calculateApplicationPay(app, gig)`, ignoring split-shift and partial hours. | High | Fixed | Switched to `calculateApplicationPay(appRow, gigRow)` after fetching `availability`, `avail_start`, `avail_end`, `assigned_start`, `assigned_end`, and `actual_hours`, and updated `fee_settlement` to respect `fee_waived`. |
 | Active SVG Data-URL Injection | `js/app.js`, `js/logic.js` | 10052, 4015 | `safeAvatarUrl()` accepted base64 `data:image/svg+xml` strings without inspecting decoded XML content for embedded scripts or event handlers. | Medium | Fixed | Added `isSafeSvgBase64Payload()` to require an `<svg>` root and reject `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, and inline event/script URI handlers. |
 | Missing Server Shift Validation on Cloudflare Pages | `functions/api/shift-coverage.js`, `functions/api/shift-coverage/[gigId].js`, `functions/api/shift-validate.js` | 1 | Shift coverage timelines and booking validation routes existed only on the Express server, leaving Cloudflare Pages without server-side validation parity. | Medium | Fixed | Added matching Cloudflare Pages Functions using shared `hydrateGigStaffingForCalc`, `buildShiftCoverageTimeline`, and `validateStudentShiftSelection` logic with bearer-token verification for `/api/shift-validate`. |
+| Gig Deletion Integrity, Row Locking & Clock/Consent Bypass | `supabase/giglet-supabase-complete.sql`, `js/logic.js`, `js/app.js` | 907, 987, 1306, 2567 | Gig removal could fail silently on FK constraints or allow deleting gigs with completed/paid work; concurrent worker approvals lacked `FOR UPDATE` locks; check-in timestamps, early completion, and revoked consent docs were insufficiently enforced at DB trigger level. | High | Fixed | Added transactional `remove_gig()` RPC with `ON DELETE CASCADE`/`SET NULL` FK repair and sealed-record guard, added `FOR UPDATE` row locks, enforced `Asia/Manila` server timestamps, 15-min early completion guard, non-revoked 3-doc minor consent, immutable `Completed` rows, same-gig duplicate phone block, and 30-min physical travel buffer. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
@@ -112,3 +113,26 @@ Trigger functions `profile_guard()`, `gig_guard()`, `app_insert_guard()`, and `a
 
 #### Conclusion
 **Fix Verified** - Users cannot self-waive platform fees, bypass deadlines, or self-grant Plus/featured privileges outside trusted RPCs (pending deployment of `supabase/giglet-supabase-complete.sql` to production Supabase).
+
+### 5. Concurrent Over-Hiring, Early Completion & Sealed Record Deletion
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Transactional Concurrency, Clock Trust & Deletion Integrity |
+| Impact | High |
+| Affected File | `supabase/giglet-supabase-complete.sql:987,1306,2567,2793`, `js/logic.js:1963,3667` |
+| Test Scenario | Two simultaneous `Accept` actions racing past `total_worker_limit`, deleting a gig with paid/completed worker records, or marking an unworked shift `Completed` hours before shift end. |
+
+#### How It Was Fixed
+`remove_gig()` verifies owner/admin authorization, blocks deleting gigs containing checked-in/completed/paid records (for non-admins), and cleans child rows atomically. `app_guard()` and `accept_application_with_coverage()` lock parent `gigs` and `profiles` rows (`FOR UPDATE`), verify non-revoked 3-doc minor consent, enforce a 30-minute physical travel buffer, set `Asia/Manila` server check-in timestamps, block `Completed` more than 15 minutes before shift end without an attendance note, and lock `Completed` rows against tampering.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Concurrent approval calls `accept_application_with_coverage()` or updates `applications` | `SELECT ... FOR UPDATE` serializes slot counting against `total_worker_limit`. |
+| 2 | Employer clicks `Remove Gig` (`js/app.js` -> `sb.rpc("remove_gig")`) | `remove_gig()` (`supabase/giglet-supabase-complete.sql:2567`) checks for checked-in/completed/paid rows before deleting child records and parent gig. |
+| 3 | Employer marks shift `Completed` early without check-in/note | Rejected by both `canEmployerMarkCompleted()` (`js/logic.js:1963`) and `app_guard()` (`supabase/giglet-supabase-complete.sql:1306`). |
+
+#### Conclusion
+**Fix Verified** - Gig deletions, concurrent hires, travel buffers, attendance timestamps, and completion records are protected end-to-end (pending SQL deployment to Supabase).
+

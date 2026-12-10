@@ -19,12 +19,12 @@ const SB_PK = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
 async function fetchSupabaseGigById(gigId, token = "") {
   const headers = { apikey: SB_PK, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   let r = await fetch(
-    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,status,description,requirements`,
+    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,status,description,requirements`,
     { headers }
   );
   if (!r.ok) {
     r = await fetch(
-      `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,work_date,hours,hours_text,start_time,end_time,slots,rate,comp_type,status,description,requirements`,
+      `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,rate,comp_type,status,description,requirements`,
       { headers }
     );
   }
@@ -125,12 +125,12 @@ export async function onRequestPost({ request }) {
         if (Array.isArray(rows) && rows.length) timeline = buildCoverageTimelineFromPublicRows(gig, rows);
       }
       let stuAppsRes = await fetch(
-        `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,gigs(id,title,work_date,hours,hours_text,start_time,end_time,scheduling_mode)`,
+        `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,gigs(id,title,mode,work_date,hours,hours_text,start_time,end_time,scheduling_mode)`,
         { headers }
       );
       if (!stuAppsRes.ok) {
         stuAppsRes = await fetch(
-          `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,gigs(id,title,work_date,hours,hours_text,start_time,end_time)`,
+          `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,gigs(id,title,mode,work_date,hours,hours_text,start_time,end_time)`,
           { headers }
         );
       }

@@ -5616,4 +5616,110 @@ body.vip-mode .passport-rank-pill {
   }
 }
 
+/* Simplified Gig Staffing Counters & Perks Checklist */
+.staff-counters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+.staff-counter-card {
+  background: var(--card);
+  border: 1.5px solid var(--bd);
+  border-radius: 12px;
+  padding: 8px 10px;
+  text-align: center;
+}
+.staff-counter-card span {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-weight: 700;
+}
+.staff-counter-card b {
+  display: block;
+  font-size: 1.08rem;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.staff-counter-card.accent {
+  border-color: #16a34a;
+  background: #f0fdf4;
+  color: #14532d;
+}
+.staff-counter-card.warn {
+  border-color: #d97706;
+  background: #fffbeb;
+  color: #78350f;
+}
+.staff-prog-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.1);
+  overflow: hidden;
+  margin: 6px 0;
+}
+.staff-prog-bar > i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--forest-deep), #16a34a);
+  border-radius: 999px;
+}
+.perks-picker {
+  border: 1.5px solid var(--bd);
+  border-radius: 12px;
+  padding: 10px;
+  background: var(--card);
+}
+.perks-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.perks-chip-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--bd);
+  background: var(--bg);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin: 0;
+}
+.perks-chip-opt.active {
+  border-color: var(--forest-deep);
+  background: var(--pale);
+  color: var(--forest-deep);
+}
+.perks-chip-opt input {
+  width: auto;
+  margin: 0;
+}
+.perks-custom-row {
+  margin-top: 8px;
+}
+@media (max-width: 640px) {
+  .staff-counters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+:root[data-theme="dark"] .staff-counter-card.accent {
+  background: rgba(22, 163, 74, 0.18);
+  color: #bbf7d0;
+  border-color: #22c55e;
+}
+:root[data-theme="dark"] .staff-counter-card.warn {
+  background: rgba(217, 119, 6, 0.18);
+  color: #fde68a;
+  border-color: #f59e0b;
+}
+:root[data-theme="dark"] .perks-chip-opt.active {
+  color: var(--sun);
+  border-color: var(--sun);
+}
+
+
 

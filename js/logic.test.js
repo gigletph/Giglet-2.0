@@ -107,6 +107,13 @@ import {
   hydrateGigStaffingForCalc,
   verifyPayMongoCheckoutSessionResult,
   isSafeSvgBase64Payload,
+  PHYSICAL_TRAVEL_BUFFER_MIN,
+  PERK_PRESETS,
+  parsePerksValue,
+  composePerksValue,
+  summarizeGigStaffing,
+  isApplicationExpired,
+  flagUnconfirmedCompletions,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { encodeQrMatrix, renderQrSvg } from "./qr.js";
@@ -1088,7 +1095,7 @@ test("Student shift selection enforces Full-Shift vs Flexible bounds, blocks ove
   ];
   const badOverlapSelect = validateStudentShiftSelection(flexGig, { startTime: "10:00", endTime: "13:00" }, { gigApps: existingApps });
   assert.equal(badOverlapSelect.ok, false);
-  assert.match(badOverlapSelect.errors[0], /already fully staffed/i);
+  assert.match(badOverlapSelect.errors[0], /already filled|already fully staffed/i);
 
   // Open complementary slot 15:00 - 17:00 succeeds, unless student has overlapping Accepted shift elsewhere
   const goodGap = validateStudentShiftSelection(flexGig, { startTime: "15:00", endTime: "17:00" }, { gigApps: existingApps });
@@ -1551,5 +1558,159 @@ test("hydrateGigStaffingForCalc & filterAndSortGigs preserve independent staffin
   assert.deepEqual(filterAndSortGigs(gigs, { sort: "newest" }, opts).map((g) => g.id), [2, 1, 3]);
   assert.deepEqual(filterAndSortGigs(gigs, { sort: "nearest" }, opts).map((g) => g.id), [2, 3, 1]);
 });
+
+test("PERK_PRESETS, parsePerksValue & composePerksValue support preset checkboxes, dedupe Lunch+Snacks, and keep custom perks", () => {
+  assert.ok(Array.isArray(PERK_PRESETS) && PERK_PRESETS.length >= 6);
+  const composed = composePerksValue(
+    ["Free Lunch", "Free Lunch + Snacks", "Free Snacks / Merienda", "Transport Allowance"],
+    "  Free WiFi & Aircon  "
+  );
+  assert.equal(composed, "Free Lunch + Snacks, Transport Allowance, Free WiFi & Aircon");
+
+  const parsed = parsePerksValue(composed);
+  assert.deepEqual(parsed.selected, ["Free Lunch + Snacks", "Transport Allowance"]);
+  assert.equal(parsed.custom, "Free WiFi & Aircon");
+
+  assert.deepEqual(parsePerksValue("—"), { selected: [], custom: "" });
+});
+
+test("summarizeGigStaffing keeps Requested/Pending/Accepted/Remaining accurate and handles Full-Shift vs Flexible modes", () => {
+  const fullGig = {
+    id: 701,
+    d: "2027-03-10",
+    stt: "09:00",
+    ett: "13:00",
+    hr: 4,
+    n: 2,
+    twl: 2,
+    sim: 2,
+    sm: "full",
+    st: "open",
+  };
+  const apps = [
+    { id: 1, gig_id: 701, student_id: "s1", status: "Accepted" },
+    { id: 2, gig_id: 701, student_id: "s2", status: "Pending" },
+    { id: 3, gig_id: 701, student_id: "s3", status: "Pending" },
+  ];
+  const s1 = summarizeGigStaffing(fullGig, apps);
+  assert.equal(s1.positionsRequested, 2);
+  assert.equal(s1.acceptedCount, 1);
+  assert.equal(s1.pendingCount, 2);
+  assert.equal(s1.remainingPositions, 1);
+  assert.equal(s1.isClosed, false);
+  assert.equal(s1.committedFeePhp, 20);
+  assert.equal(s1.maxFeePhp, 40);
+
+  const sFull = summarizeGigStaffing(fullGig, [
+    ...apps.slice(0, 1),
+    { id: 2, gig_id: 701, student_id: "s2", status: "Accepted" },
+    { id: 3, gig_id: 701, student_id: "s3", status: "Pending" },
+  ]);
+  assert.equal(sFull.acceptedCount, 2);
+  assert.equal(sFull.remainingPositions, 0);
+  assert.equal(sFull.isClosed, true);
+
+  const flexGig = {
+    id: 702,
+    d: "2027-03-10",
+    stt: "10:00",
+    ett: "16:00",
+    hr: 6,
+    n: 1,
+    twl: 2,
+    sim: 1,
+    sm: "flexible",
+    st: "open",
+  };
+  const flexSum = summarizeGigStaffing(flexGig, [
+    { id: 11, gig_id: 702, student_id: "s1", status: "Accepted", avail_start: "10:00", avail_end: "13:00" },
+  ]);
+  assert.equal(flexSum.acceptedCount, 1);
+  assert.equal(flexSum.remainingPositions, 1);
+  assert.equal(flexSum.assignedShifts.length, 1);
+  assert.equal(flexSum.openWindows.length, 1);
+  assert.equal(flexSum.openWindows[0].startTime, "13:00");
+  assert.equal(flexSum.openWindows[0].endTime, "16:00");
+});
+
+test("30-min physical travel buffer blocks back-to-back physical shifts while allowing online gigs back-to-back", () => {
+  assert.equal(PHYSICAL_TRAVEL_BUFFER_MIN, 30);
+  const existingGig = { id: 801, t: "Morning Cafe", d: "2027-03-15", stt: "08:00", ett: "12:00", mode: "physical" };
+  const studentApps = [{ id: 51, gig_id: 801, student_id: "s1", status: "Accepted", avail_start: "08:00", avail_end: "12:00" }];
+  const gigLookup = { 801: existingGig };
+
+  const tooClosePhysical = { id: 802, t: "Afternoon Store", d: "2027-03-15", stt: "12:00", ett: "16:00", mode: "physical", sm: "full", n: 1, twl: 1, sim: 1 };
+  const resBlocked = validateStudentShiftSelection(tooClosePhysical, { startTime: "12:00", endTime: "16:00" }, { studentApps, gigLookup, gigApps: [] });
+  assert.equal(resBlocked.ok, false);
+  assert.match(resBlocked.errors[0], /Travel buffer conflict|30 minutes travel/i);
+
+  const paddedPhysical = { id: 803, t: "Afternoon Store", d: "2027-03-15", stt: "12:30", ett: "16:30", mode: "physical", sm: "full", n: 1, twl: 1, sim: 1 };
+  const resAllowed = validateStudentShiftSelection(paddedPhysical, { startTime: "12:30", endTime: "16:30" }, { studentApps, gigLookup, gigApps: [] });
+  assert.equal(resAllowed.ok, true);
+
+  const onlineBackToBack = { id: 804, t: "Online Design", d: "2027-03-15", stt: "12:00", ett: "15:00", mode: "online", sm: "full", n: 1, twl: 1, sim: 1 };
+  const resOnline = validateStudentShiftSelection(onlineBackToBack, { startTime: "12:00", endTime: "15:00" }, { studentApps, gigLookup, gigApps: [] });
+  assert.equal(resOnline.ok, true);
+});
+
+test("generateCheckInCode supports unique per-assignment PINs and preserves 2-arg compatibility", () => {
+  const legacy = generateCheckInCode(42, "stu-1");
+  const sameLegacy = generateCheckInCode(42, "stu-1");
+  assert.match(legacy, /^\d{4}$/);
+  assert.equal(legacy, sameLegacy);
+
+  const pinA = generateCheckInCode(42, "stu-1", 101);
+  const pinB = generateCheckInCode(42, "stu-1", 102);
+  assert.match(pinA, /^\d{4}$/);
+  assert.match(pinB, /^\d{4}$/);
+  assert.notEqual(pinA, pinB);
+});
+
+test("canEmployerMarkCompleted blocks early completion >15 min before shift end unless exception note is recorded", () => {
+  const gig = { id: 901, d: "2027-03-20", stt: "09:00", ett: "17:00" };
+  const app = { id: 1, gig_id: 901, status: "Accepted", checked_in: "2027-03-20T09:00:00", no_show: false };
+  const earlyNow = new Date(2027, 2, 20, 14, 0, 0);
+  const blocked = canEmployerMarkCompleted(app, gig, earlyNow);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.earlyCompletion, true);
+
+  const nearEndNow = new Date(2027, 2, 20, 16, 50, 0);
+  assert.equal(canEmployerMarkCompleted(app, gig, nearEndNow).allowed, true);
+
+  const withNote = { ...app, check_in_override_note: "Employer ended booth early after inventory" };
+  assert.equal(canEmployerMarkCompleted(withNote, gig, earlyNow).allowed, true);
+});
+
+test("computeInvoiceBillingSummary deduplicates duplicate worker-gig completions and assigns FEE transaction IDs", () => {
+  const gigs = [{ id: 100, eid: "emp1", t: "Booth Crew", d: "2027-03-10", stt: "09:00", ett: "13:00", hr: 4, r: 100 }];
+  const apps = [
+    { id: 10, gig_id: 100, student_id: "stu1", status: "Completed", fee_paid: false },
+    { id: 11, gig_id: 100, student_id: "stu1", status: "Completed", fee_paid: false },
+    { id: 12, gig_id: 100, student_id: "stu2", status: "Completed", fee_paid: true },
+  ];
+  const summary = computeInvoiceBillingSummary(apps, gigs, "emp1", 20, { todayIso: "2027-03-12" });
+  assert.equal(summary.completedWorkersCount, 2);
+  assert.equal(summary.totalFeesPhp, 40);
+  assert.equal(summary.dueFeesPhp, 20);
+  assert.equal(summary.paidFeesPhp, 20);
+  assert.equal(summary.lineItems[0].txnId, "FEE-100-10");
+  assert.equal(summary.lineItems[1].txnId, "FEE-100-12");
+});
+
+test("isApplicationExpired & flagUnconfirmedCompletions detect stale pending requests and overdue shifts", () => {
+  const pastGig = { id: 950, t: "Past Event", d: "2027-03-01", stt: "08:00", ett: "12:00", st: "open" };
+  assert.equal(isApplicationExpired({ status: "Pending", gig_id: 950 }, pastGig, "2027-03-05"), true);
+  assert.equal(isApplicationExpired({ status: "Accepted", gig_id: 950 }, pastGig, "2027-03-05"), false);
+
+  const overdue = flagUnconfirmedCompletions(
+    [{ id: 77, gig_id: 950, status: "Accepted", checked_in: "2027-03-01T08:00:00", checked_out: "2027-03-01T12:00:00" }],
+    { 950: pastGig },
+    new Date(2027, 2, 2, 15, 0, 0)
+  );
+  assert.equal(overdue.length, 1);
+  assert.equal(overdue[0].appId, 77);
+  assert.ok(overdue[0].hoursPastEnd >= 24);
+});
+
 
 
