@@ -131,6 +131,7 @@ import {
   checkGigFitsStudentSchedule,
   evaluateWithdrawalNotice,
   evaluateMinorBreakNeed,
+  shouldSuppressSelfNotification,
 } from "./logic.js?v=35";
 import { LANGUAGES, getTX } from "./i18n.js?v=32";
 import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=32";
@@ -376,6 +377,14 @@ function markNoteDeletedLocal(noteIds) {
   if (S.p) S.p.app_state = { ...(S.p.app_state || {}), deletedNotes: next };
   syncCloudBackup(true);
 }
+function filterVisibleNotifications(list) {
+  const delSet = new Set(getDeletedNotes());
+  const ownedGigIds = S.gigs.filter((g) => g.eid === S.user?.id).map((g) => g.id);
+  const curRole = role();
+  return (Array.isArray(list) ? list : []).filter(
+    (n) => !delSet.has(Number(n.id)) && !shouldSuppressSelfNotification(n, S.user?.id, curRole, ownedGigIds)
+  );
+}
 const THEME_VAR_KEYS = [
   "--bg", "--card", "--pale", "--forest", "--forest-deep", "--sage", "--sun", "--sun-deep",
   "--ink", "--mute", "--on", "--bd", "--bd-lip", "--input-bg", "--input-bd", "--alt-bg",
@@ -593,6 +602,12 @@ function showInstantAlertBanner(item) {
 
 function handleRealtimeNotification(row) {
   if (!row || !row.id) return;
+  const ownedGigIds = S.gigs.filter((g) => g.eid === S.user?.id).map((g) => g.id);
+  if (shouldSuppressSelfNotification(row, S.user?.id, role(), ownedGigIds)) {
+    markNoteDeletedLocal([row.id]);
+    sb?.from("notifications").update({ read: true }).eq("id", row.id).then(() => {}).catch(() => {});
+    return;
+  }
   if (getDeletedNotes().includes(Number(row.id))) return;
   if (S.notes.some((x) => x.id === row.id)) return;
   S.notes = [row, ...S.notes].slice(0, 50);
@@ -1076,7 +1091,7 @@ async function sendGigStudentAlert(e, gigId) {
     closeM();
     await load();
     confetti(35);
-    toast(`📢 ${Number(r.data || 0)} matching student(s) notified! Confirmation receipt saved in Notifications.`);
+    toast(`📢 ${Number(r.data || 0)} matching student(s) notified!`);
     render();
   } finally {
     if (b) b.disabled = false;
@@ -2102,16 +2117,12 @@ async function load() {
     S.adminDbSyncNeeded = isAdminEmail(S.user) && S.p?.role !== "admin";
     S.apps = ap.data || [];
     S.msgs = ms.data || [];
-    const deletedNoteSet = new Set(getDeletedNotes());
-    S.notes = (nt.data || []).filter((n) => !deletedNoteSet.has(Number(n.id)));
+    S.notes = filterVisibleNotifications(nt.data || []);
     S.stu = {};
     (st.data || []).forEach((s) => { S.stu[s.id] = s; });
 
     hydrateCloudBackup();
-    const deletedAfterHydrate = new Set(getDeletedNotes());
-    if (deletedAfterHydrate.size) {
-      S.notes = S.notes.filter((n) => !deletedAfterHydrate.has(Number(n.id)));
-    }
+    S.notes = filterVisibleNotifications(S.notes);
 
     if (role() === "admin" && !S.adminDbSyncNeeded) {
       const [a, b] = await Promise.all([
@@ -2169,8 +2180,7 @@ async function refreshLive(includeApps = false) {
     const [ms, nt, ap] = await Promise.all(reqs);
     if (ms?.data) S.msgs = ms.data;
     if (nt?.data) {
-      const delSet = new Set(getDeletedNotes());
-      S.notes = nt.data.filter((n) => !delSet.has(Number(n.id)));
+      S.notes = filterVisibleNotifications(nt.data);
     }
     if (includeApps && ap?.data) {
       const prevSig = S.apps.map((a) => `${a.id}:${a.status}:${a.pay_status}:${a.assigned_start || ""}:${a.assigned_end || ""}:${a.schedule_change_status || ""}`).join("|");
@@ -3297,9 +3307,9 @@ const views = {
           ? `<div class="card alert-prefs-card" style="margin-bottom:16px">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
                 <div>
-                  <span class="chip v" style="margin:0 0 6px">📢 Two-Way Gig Dispatch</span>
+                  <span class="chip v" style="margin:0 0 6px">📢 Student Gig Broadcast</span>
                   <h3 style="margin:0 0 4px">Inform Students When You Post a Gig</h3>
-                  <p class="note" style="margin:0">When you publish a gig (or click <b>Inform Students</b> under My listings), nearby verified students get instant alerts and you receive a confirmation receipt here.</p>
+                  <p class="note" style="margin:0">When you publish a gig (or click <b>Inform Students</b> under My listings), nearby verified students get instant alerts — you'll only be notified here when students apply, message, check in/out, or confirm pay.</p>
                 </div>
                 <button type="button" class="btn sm sun" onclick="TB.e='l';go('employer');render()">📢 Alert From My Listings →</button>
               </div>
@@ -3896,6 +3906,15 @@ const views = {
             <button type="button" class="btn sm alt" onclick="printEarningsReceipt()">🧾 Print Receipt</button>
           </div>
         </div>
+        ${(() => {
+          const paySteps = [
+            ["1. Completed", d.length > 0],
+            ["2. Wallet / Cash Out", !!(curPM && (curPM === "Cash" || S.p?.payout_number))],
+            ["3. Employer Paid", paidWaiting.length > 0 || pSum.confirmedCount > 0],
+            ["4. Confirmed", pSum.confirmedCount > 0 && paidWaiting.length === 0],
+          ];
+          return `<div class="dispatch-pipeline" style="margin-top:10px">${paySteps.map(([lbl, ok], idx) => `<div class="pipe-step ${ok ? "done" : idx > 0 && paySteps[idx - 1][1] ? "curr" : ""}"><span>${ok ? "✔" : idx + 1}</span> ${lbl}</div>`).join("")}</div>`;
+        })()}
       </div>
       <div class="payout-channels" style="margin-top:12px">
         ${PAYOUT_METHODS.map((m) => {
@@ -3933,7 +3952,8 @@ const views = {
           <div>${renderQrSvg(`GIGLET-PAYOUT|${curPM}|${S.p?.payout_name || myName()}|${S.p.payout_number}`, { size: 96, quiet: 2, dark: "#152C14", light: "#FFFFFF" })}</div>
           <div class="qr-gw-meta">
             <b>📱 Your Scannable Payout QR (${esc(curPM)})</b>
-            <p class="note" style="margin:4px 0 0">Employers see this directly in their Pay modal so they can pay your exact number with ₱0 fee: <b>${esc(S.p.payout_number)}</b>.</p>
+            <p class="note" style="margin:4px 0 6px">Employers see this directly in their Pay modal so they can pay your exact number with ₱0 fee: <b>${esc(S.p.payout_number)}</b>.</p>
+            <button type="button" class="btn sm alt" onclick="copyTxt('${escJsAttr(S.p.payout_number)}','Wallet number copied!')">📋 Copy My Wallet</button>
           </div>
         </div>` : ""}
         <form onsubmit="svEarnPayout(event)">
@@ -4272,7 +4292,7 @@ const views = {
         <button class="btn sm alt" onclick="editPD(${g.id})">🔐 Private notes</button>
         <button class="btn sm alt" onclick="DUP=gg(${g.id});TB.e='p';render()">${isPast ? "Duplicate for New Date" : "Duplicate"}</button>
         <button class="btn sm alt" onclick="toggleArchiveGig(${g.id},${!isArch})">${isArch ? "↩️ Unarchive" : "📦 Archive"}</button>
-        <button class="btn sm bad" onclick="rm(${g.id})">Remove</button>
+        <button class="btn sm bad" onclick="rm(${g.id})">🗑️ Delete Gig</button>
       </p></div>`;
       };
       const listingsToolbar = `<div class="card" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -4382,7 +4402,7 @@ const views = {
           <div id="est" class="card" style="box-shadow:none;background:var(--pale);margin:12px 0">Set Gig Start and End Time, rate, and Total Students Needed to see wage &amp; ₱20 per completed worker-gig fee breakdown.</div>
           <div id="post-preview-card" class="listing-preview-card" style="margin:12px 0"></div>
           <div class="broadcast-box">
-            <label style="font-weight:700;display:flex;gap:8px;align-items:flex-start;margin:0"><input type="checkbox" name="notify_students" checked style="margin-top:4px"> <span>📢 <b>Instant Student Alert &amp; Two-Way Receipt:</b> Automatically inform matching South Cotabato students as soon as this gig is published (and send you a confirmation notification).</span></label>
+            <label style="font-weight:700;display:flex;gap:8px;align-items:flex-start;margin:0"><input type="checkbox" name="notify_students" checked style="margin-top:4px"> <span>📢 <b>Instant Student Alert:</b> Automatically notify matching South Cotabato students as soon as this gig is published (employers are not alerted for their own post).</span></label>
             <input name="notify_note" maxlength="140" placeholder="Optional announcement note for students (e.g. Free merienda included, beginners welcome!)" style="margin-top:8px">
           </div>
           <label style="font-weight:600;display:flex;gap:8px;align-items:flex-start;margin:10px 0"><input type="checkbox" name="affordability_confirmed" required style="margin-top:4px"> <span>I confirm I have funds ready to pay workers directly in full plus ₱${FEE} per completed worker-gig (₱0 if cancelled or no-show).</span></label>
@@ -4424,7 +4444,7 @@ const views = {
             const wPay = appPay(a, g);
             const wHrs = computeApplicationHours(a, g);
             const win = parseAppTimeWindow(a, g);
-            return `<div class="row"><span><b>${esc(S.stu[a.student_id]?.full_name || "Gigler")}</b> · ${esc(g.t)} · ${fmt(g.d)} (${esc(formatClockLabel(win.startTime))}–${esc(formatClockLabel(win.endTime))} · ${wHrs}h)<br><span class="note">${pst(a) !== "unpaid" ? esc(normalizePayoutMethod(a.pay_method || "")) + (a.pay_ref ? " · ref " + esc(a.pay_ref) : "") : "Waiting for your payout"}</span></span><span><b>₱${wPay}</b> ${payChip(a)}${a.pay_proof_path && role() === "employer" ? ` <button class="btn sm alt" onclick="viewC('${escJsAttr(a.pay_proof_path)}')">🧾 Proof</button>` : ""}${pst(a) === "unpaid" ? ` <button class="btn sm sun" onclick="payModal(${a.id})">💳 Pay ₱${wPay}</button>` : ""}</span></div>`;
+            return `<div class="row"><span><b>${esc(S.stu[a.student_id]?.full_name || "Gigler")}</b> · ${esc(g.t)} · ${fmt(g.d)} (${esc(formatClockLabel(win.startTime))}–${esc(formatClockLabel(win.endTime))} · ${wHrs}h)<br><span class="note">${pst(a) !== "unpaid" ? esc(normalizePayoutMethod(a.pay_method || "")) + (a.pay_ref ? " · ref " + esc(a.pay_ref) : "") : "Waiting for your payout"}</span></span><span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><b>₱${wPay}</b> ${payChip(a)}${a.pay_proof_path && role() === "employer" ? `<button class="btn sm alt" onclick="viewC('${escJsAttr(a.pay_proof_path)}')">🧾 Proof</button>` : ""}<button class="btn sm alt" onclick="chat('${g.id}|${escJsAttr(a.student_id)}')" title="Chat with Gigler">💬</button>${pst(a) === "unpaid" ? `<button class="btn sm sun" onclick="payModal(${a.id})">💳 Pay ₱${wPay}</button>` : ""}</span></div>`;
           })
           .join("") || '<p class="note">Completed gigs will appear here once you Confirm & rate a Gigler.</p>'}
       </div>`;
@@ -5913,11 +5933,11 @@ function detail(id) {
     <p class="note">Safety: meet in public or staffed places, ping your emergency contact, and never pay a fee to get a gig. <a href="#" onclick="rep(${id});return false">🚩 Report</a></p>
     ${
       expired
-        ? '<button class="btn alt" onclick="closeM()">Close</button>'
+        ? `<p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn alt" onclick="closeM()">Close</button>${g.eid === S.user?.id || role() === "admin" ? `<button type="button" class="btn sm bad" onclick="closeM();rm(${g.id})">🗑️ Delete Gig</button>` : ""}</p>`
         : g.st !== "open" || gs.partialCoverageAccepted
-          ? `<p class="chip">${gs.partialCoverageAccepted ? "Hiring closed (partial coverage accepted)" : `This gig is ${g.st === "filled" ? "fully staffed" : "closed"}`}</p>`
+          ? `<p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="chip">${gs.partialCoverageAccepted ? "Hiring closed (partial coverage accepted)" : `This gig is ${g.st === "filled" ? "fully staffed" : "closed"}`}</span>${g.eid === S.user?.id || role() === "admin" ? `<button type="button" class="btn sm bad" onclick="closeM();rm(${g.id})">🗑️ Delete Gig</button>` : ""}</p>`
           : role() === "employer" || role() === "admin"
-            ? `<p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="note">Log in as a Gigler (student) to apply.</span>${g.eid === S.user?.id || role() === "admin" ? `<button type="button" class="btn sm bad" onclick="closeM();rm(${g.id})">🗑️ Remove Gig</button>` : ""}</p>`
+            ? `<p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="note">Log in as a Gigler (student) to apply.</span>${g.eid === S.user?.id || role() === "admin" ? `<button type="button" class="btn sm bad" onclick="closeM();rm(${g.id})">🗑️ Delete Gig</button>` : ""}</p>`
             : !v
               ? '<button class="btn alt" onclick="closeM()">Close</button>'
               : !safetyCheck.allowed
@@ -6742,7 +6762,7 @@ async function postGig(e) {
       modal(`<h2>⚠ Your gig is under review</h2><p>It was held back automatically: <b>${esc(r.data.review_note || "needs a quick check")}</b>.</p><button class="btn sun" onclick="closeM()">OK</button>`);
     } else {
       const broadcastMsg = notifiedStudents != null
-        ? `Gig published & ${notifiedStudents} matching student(s) notified! Confirmation saved in Notifications. 📍🐸`
+        ? `Gig published & ${notifiedStudents} matching student(s) notified! 📍🐸`
         : S.p?.verified
           ? "Gig published with exact location pin! 📍🐸"
           : "Saved. It shows as Unverified until you're verified.";
@@ -7057,14 +7077,14 @@ async function performRemoveGig(id) {
   const gig = gg(id);
   const gigApps = S.apps.filter((a) => a.gig_id === id);
   const verdict = evaluateGigRemovalAction(gig, gigApps, role());
-  if (verdict.hasActiveCheckedIn) {
-    toast(verdict.reason);
+  if (!verdict.canDelete && !verdict.shouldArchive) {
+    toast(verdict.blockedReason || "This gig cannot be deleted right now.");
     return false;
   }
   if (verdict.shouldArchive && role() !== "admin") {
     confirmBox(
       "Archive completed / paid previous gig?",
-      verdict.reason,
+      verdict.blockedReason,
       "📦 Archive & Hide",
       () => toggleArchiveGig(id, true),
       false
@@ -7075,9 +7095,14 @@ async function performRemoveGig(id) {
   try {
     let r = await sb.rpc("remove_gig", { p_gig_id: id });
     if (r.error && /function|schema cache|does not exist/i.test(r.error.message || "")) {
-      await sb.from("gig_private").delete().eq("gig_id", id);
-      await sb.from("messages").delete().eq("gig_id", id);
-      await sb.from("applications").delete().eq("gig_id", id);
+      const activeApps = gigApps.filter((a) => ["Pending", "Waitlisted", "Accepted"].includes(a.status));
+      for (const a of activeApps) {
+        await sb.from("notifications").insert({
+          user_id: a.student_id,
+          body: `🗑️ Gig Deleted: "${gig?.t || "Shift"}" was deleted by the employer.`,
+          link: "gigs",
+        }).catch(() => {});
+      }
       r = await sb.from("gigs").delete().eq("id", id).select("id");
       if (!r.error && (!Array.isArray(r.data) || !r.data.length)) {
         toast("Could not delete this gig directly (check permissions or Archive it instead).");
@@ -7099,13 +7124,16 @@ async function performRemoveGig(id) {
         );
         return false;
       }
-      toast(msg || "Could not remove gig.");
+      toast(msg || "Could not delete gig.");
       return false;
     }
     if (DUP?.id === id) DUP = null;
     archiveGigLocal(id, false);
+    if (S.gigCounts) delete S.gigCounts[id];
+    if (S.gigCoverage) delete S.gigCoverage[id];
     S.gigs = S.gigs.filter((g) => g.id !== id);
     S.apps = S.apps.filter((a) => a.gig_id !== id);
+    S.notes = S.notes.filter((n) => n.link !== `gig:${id}`);
     await load();
     render();
     toast("Gig permanently deleted! 🗑️");
@@ -7119,11 +7147,17 @@ function rm(id) {
   const gig = gg(id);
   const gigApps = S.apps.filter((a) => a.gig_id === id);
   const verdict = evaluateGigRemovalAction(gig, gigApps, role());
-  if (verdict.hasActiveCheckedIn) return toast(verdict.reason);
-  if (verdict.shouldArchive && role() !== "admin") {
-    return confirmBox("Archive previous gig instead?", verdict.reason, "📦 Archive & Hide", () => toggleArchiveGig(id, true), false);
+  if (!verdict.canDelete && !verdict.shouldArchive) {
+    return toast(verdict.blockedReason || "This gig cannot be deleted right now.");
   }
-  return confirmBox("Delete this gig?", verdict.reason, "Delete gig", () => performRemoveGig(id), true);
+  if (verdict.shouldArchive && role() !== "admin") {
+    return confirmBox("Archive previous gig instead?", verdict.blockedReason, "📦 Archive & Hide", () => toggleArchiveGig(id, true), false);
+  }
+  const activeCount = gigApps.filter((a) => ["Pending", "Waitlisted", "Accepted"].includes(a.status)).length;
+  const confirmText = activeCount
+    ? `Permanently delete "${gig?.t || "this gig"}"? All ${activeCount} pending or accepted applicant(s) will be notified and all chats/slots will be removed. This cannot be undone.`
+    : `Permanently delete "${gig?.t || "this gig"}"? This removes the listing and its shift data permanently.`;
+  return confirmBox("🗑️ Delete this gig?", confirmText, "Delete Gig", () => performRemoveGig(id), true);
 }
 
 function ed(id) {
@@ -8945,7 +8979,7 @@ function getEarlyCheckoutInfo(a, g) {
   const timing = evaluateCheckOutTiming(a, g, new Date(a.checked_out));
   const relMsgs = S.msgs.filter((m) => Number(m.gig_id) === Number(g.id) && m.student_id === a.student_id);
   const reqMsg = [...relMsgs].reverse().find((m) => String(m.body || "").includes(`[EARLY_CHECKOUT_REQUEST] app:${a.id}`));
-  if (!timing.isEarly && !reqMsg) return null;
+  if (!timing.isEarlyExit && !reqMsg) return null;
   const decMsg = [...relMsgs].reverse().find((m) => String(m.body || "").includes(`[EARLY_CHECKOUT_DECISION] app:${a.id}`));
   let decision = "pending";
   if (decMsg) {
@@ -9311,6 +9345,18 @@ async function confirmAllPays() {
   const ids = waiting.map((a) => a.id);
   const res = await sb.from("applications").update({ pay_status: "confirmed" }).in("id", ids);
   if (res.error) return toast(res.error.message);
+  if (S.user) {
+    for (const a of waiting) {
+      const g = gg(a.gig_id);
+      const amt = g ? appPay(a, g) : 0;
+      await sb.from("messages").insert({
+        gig_id: a.gig_id,
+        student_id: S.user.id,
+        sender_id: S.user.id,
+        body: `💚 Payment confirmed received: ₱${amt}${a.pay_method ? ` via ${a.pay_method}` : ""}${a.pay_ref ? ` (Ref: ${a.pay_ref})` : ""}.`,
+      }).catch(() => {});
+    }
+  }
   await load();
   confetti(60);
   toast(`Confirmed ${waiting.length} payout(s)! Earnings counter updated 💚`);
@@ -9557,16 +9603,30 @@ async function confirmFeeSettlement(fbId, empId, dueCount) {
   render();
 }
 
-async function payModal(id) {
+function previewPayProof(input) {
+  const wrap = $("#pf-prev");
+  if (!wrap) return;
+  const f = input?.files?.[0];
+  if (!f) {
+    wrap.innerHTML = "";
+    return;
+  }
+  const url = URL.createObjectURL(f);
+  wrap.innerHTML = `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="${url}" alt="Receipt preview" style="width:64px;height:64px;object-fit:cover;border-radius:10px;border:1.5px solid var(--bd)"><span class="note">✔ ${esc(f.name)} ready to attach</span></div>`;
+}
+
+async function payModal(id, opts = {}) {
   const a = S.apps.find((x) => x.id === id);
   const g = a ? gg(a.gig_id) : null;
   const stuName = a ? (S.stu[a.student_id]?.full_name || "Gigler") : "Gigler";
   const amountPhp = g ? appPay(a, g) : 0;
   const workerHrs = g ? computeApplicationHours(a, g) : 0;
   const win = g ? parseAppTimeWindow(a, g) : null;
+  const verifiedRef = String(opts?.verifiedRef || "").trim();
 
   modal(`<h2>💳 Pay ${esc(stuName)}</h2>
     ${g ? `<p class="note">${esc(g.t)} · ${fmt(g.d)}${win ? ` · ${esc(formatClockLabel(win.startTime))}–${esc(formatClockLabel(win.endTime))} (${workerHrs}h)` : ""}</p>` : ""}
+    ${verifiedRef ? `<div class="chip v" style="margin-bottom:10px">✔ PayMongo Checkout Verified (${esc(verifiedRef)}) — confirm details below!</div>` : ""}
     <div class="dispatch-pipeline" style="margin-bottom:10px">
       <div class="pipe-step done"><span>✔</span> Shift Verified</div>
       <div class="pipe-step curr"><span>2</span> Pay Direct / QR</div>
@@ -9587,11 +9647,12 @@ async function payModal(id) {
     <input id="po" placeholder="Describe the method" style="display:none;margin-top:6px">
     <label>Reference no. / Transaction ID</label>
     <div style="display:flex;gap:8px;align-items:center">
-      <input id="pr" placeholder="e.g. GCash/Maya/MariBank Ref # or CASH-1234" style="flex:1">
+      <input id="pr" value="${esc(verifiedRef)}" placeholder="e.g. GCash/Maya/MariBank Ref # or CASH-1234" style="flex:1">
       <button type="button" id="pm-cash-btn" class="btn sm alt" style="display:none;flex:none" onclick="genCashRef()">💵 Cash code</button>
     </div>
     <label>Photo of receipt or screenshot (optional)</label>
-    <input type="file" id="pf" accept="image/*">
+    <input type="file" id="pf" accept="image/*" onchange="previewPayProof(this)">
+    <div id="pf-prev"></div>
     <p style="margin-top:12px"><button class="btn sun" onclick="savePay(${id})">✔ Record Payment & Notify Gigler</button> <button class="btn alt" onclick="closeM()">Cancel</button></p>`);
 
   onPayMethodUi($("#pm")?.value || "GCash", "modal");
@@ -9616,9 +9677,9 @@ async function payModal(id) {
           number: d.number,
         });
       } else {
-        wEl.innerHTML = `<p class="note" style="margin:0">This Gigler hasn't saved a GCash/Maya/MariBank number yet. Ask them in chat or pay in Cash.</p>`;
+        wEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><span class="note" style="margin:0">This Gigler hasn't saved a GCash/Maya/MariBank number yet. Ask them in chat or pay in Cash.</span><button type="button" class="btn sm alt" onclick="closeM();chat('${a.gig_id}|${escJsAttr(a.student_id)}')">💬 Ask in Chat</button></div>`;
       }
-      if (mNorm && $("#pm") && PAYM.includes(mNorm)) {
+      if (!verifiedRef && mNorm && $("#pm") && PAYM.includes(mNorm)) {
         $("#pm").value = mNorm;
         onPayMethodUi(mNorm, "modal");
       }
@@ -9666,15 +9727,24 @@ async function savePay(id) {
       sender_id: S.user.id,
       body: `💳 Payment sent: ₱${wPay} via ${m}${ref ? ` (Ref: ${ref})` : ""} — please tap Confirm Received in your Earnings tab!`,
     }).catch(() => {});
-    await sb.from("notifications").insert({
-      user_id: a.student_id,
-      body: `Payment recorded for "${g?.t || "your gig"}": ₱${wPay} via ${m}${ref ? ` (${ref})` : ""}. Tap to confirm receipt.`,
-      link: "pay",
-    }).catch(() => {});
   }
 }
 
-const confPay = (id) => act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payout confirmed! Counter updated 💚");
+async function confPay(id) {
+  const a = S.apps.find((x) => x.id === id);
+  const g = a ? gg(a.gig_id) : null;
+  const wPay = a && g ? appPay(a, g) : 0;
+  const ok = await act(sb.from("applications").update({ pay_status: "confirmed" }).eq("id", id), "Payout confirmed! Counter updated 💚");
+  if (ok && a && S.user) {
+    await sb.from("messages").insert({
+      gig_id: a.gig_id,
+      student_id: S.user.id,
+      sender_id: S.user.id,
+      body: `💚 Payment confirmed received: ₱${wPay}${a.pay_method ? ` via ${a.pay_method}` : ""}${a.pay_ref ? ` (Ref: ${a.pay_ref})` : ""}.`,
+    }).catch(() => {});
+  }
+  return ok;
+}
 const payChip = (a) =>
   `<span class="st ${pst(a) === "confirmed" ? "Completed" : ""}">${pst(a) === "unpaid" ? "Unpaid" : pst(a) === "paid" ? "Paid · tap confirm" : "Pay confirmed"}</span>${a.pay_proof_path && role() === "student" ? ` <button class="btn sm alt" onclick="viewC('${escJsAttr(a.pay_proof_path)}')">🧾 Proof</button>` : ""}`;
 
@@ -12565,7 +12635,7 @@ function admGigsList() {
             <button class="btn sm alt" onclick="detail(${g.id})">View</button>
             ${g.rs === "flagged" ? `<button class="btn sm" onclick="gset(${g.id},'approved',null)">Approve</button>` : ""}
             <button class="btn sm alt" onclick="rpc('admin_feature',{g:${g.id},f:${!g.f}})">${g.f ? "Unfeature" : "⭐ Feature"}</button>
-            <button class="btn sm bad" onclick="rm(${g.id})">Remove</button>
+            <button class="btn sm bad" onclick="rm(${g.id})">🗑️ Delete Gig</button>
           </span>
         </div>`
       )
@@ -13927,9 +13997,10 @@ async function promoteWaitlisted(appId) {
 function confirmCheckOutPrompt(appId) {
   const a = S.apps.find((x) => x.id === appId);
   const g = a ? gg(a.gig_id) : null;
-  const timing = a && g ? evaluateCheckOutTiming(a, g, new Date()) : { isEarly: false };
-  const earlyWarn = timing.isEarly
-    ? `<div class="warnbox" style="margin:8px 0"><b>⏰ Early Check-Out Detected (${timing.earlyMinutes} mins before ${esc(formatClockLabel(timing.scheduledEnd))})</b><br>Hours worked so far: <b>${timing.actualWorkedHours}h of ${timing.scheduledHours}h</b> · Est. Prorated Pay: <b>₱${timing.proratedPayPhp}</b>. Your employer will be notified to approve prorated pay or flag an unexcused early exit.</div>`
+  const win = a && g ? parseAppTimeWindow(a, g) : null;
+  const timing = a && g ? evaluateCheckOutTiming(a, g, new Date()) : { isEarlyExit: false };
+  const earlyWarn = timing.isEarlyExit
+    ? `<div class="warnbox" style="margin:8px 0"><b>⏰ Early Check-Out Detected (${timing.earlyMinutes} mins before ${esc(formatClockLabel(win?.endTime || ""))})</b><br>Hours worked so far: <b>${timing.actualWorkedHours}h of ${timing.scheduledHours}h</b> · Est. Prorated Pay: <b>₱${timing.proratedPayPhp}</b>. Your employer will be notified to approve prorated pay or flag an unexcused early exit.</div>`
     : "";
   modal(`<h2>🏁 Confirm Shift Check-Out</h2>
     <p class="note">${g ? `${esc(g.t)} · ${esc(g.h)}` : "Active shift"} — confirm you finished your shift cleanly before employer confirmation.</p>
@@ -13937,12 +14008,12 @@ function confirmCheckOutPrompt(appId) {
     <form onsubmit="submitCheckOutPrompt(event,${appId})">
       <label>Shift completion type</label>
       <select name="kind" required>
-        ${!timing.isEarly ? '<option value="Full scheduled shift completed">Full scheduled shift completed</option>' : ""}
+        ${!timing.isEarlyExit ? '<option value="Full scheduled shift completed">Full scheduled shift completed</option>' : ""}
         <option value="Early dismissal approved by employer">Early dismissal approved by employer</option>
         <option value="Incomplete shift (left early / emergency)">Incomplete shift (left early / emergency)</option>
       </select>
-      <label>${timing.isEarly ? "Reason / handoff note (required for early check-out)" : "Optional handoff note (tools returned, supervisor name)"}</label>
-      <input name="note" ${timing.isEarly ? 'required minlength="5"' : ""} maxlength="140" placeholder="e.g. Store closed early per Ate Ana at 6:00 PM">
+      <label>${timing.isEarlyExit ? "Reason / handoff note (required for early check-out)" : "Optional handoff note (tools returned, supervisor name)"}</label>
+      <input name="note" ${timing.isEarlyExit ? 'required minlength="5"' : ""} maxlength="140" placeholder="e.g. Store closed early per Ate Ana at 6:00 PM">
       <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
         <button type="submit" class="btn sun">✔ Confirm Check-Out</button>
         <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
@@ -13957,11 +14028,11 @@ async function submitCheckOutPrompt(e, appId) {
   const note = String(fd.get("note") || "").trim();
   const a = S.apps.find((x) => x.id === appId);
   const g = a ? gg(a.gig_id) : null;
-  const timing = a && g ? evaluateCheckOutTiming(a, g, new Date()) : { isEarly: false };
+  const timing = a && g ? evaluateCheckOutTiming(a, g, new Date()) : { isEarlyExit: false };
   closeM();
   const ok = await chk(appId, "checked_out");
   if (ok && a && S.user) {
-    const isEarlyExit = timing.isEarly || !/Full scheduled/i.test(kind);
+    const isEarlyExit = timing.isEarlyExit || !/Full scheduled/i.test(kind);
     const earlyTag = isEarlyExit
       ? `[EARLY_CHECKOUT_REQUEST] app:${appId} | hrs:${timing.actualWorkedHours || computeApplicationHours(a, g)} | pay:${timing.proratedPayPhp || appPay(a, g)} | earlyMins:${timing.earlyMinutes || 0} | `
       : "";
@@ -14042,7 +14113,7 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   setHowTab, setNotifFilter, setMapMode, mapZoom, toggleEmptyPins, setMapFilter, clearMapTown, setMapTown, toggleMapViewMode, focusGigOnMap, togglePinMySpot, clearMyPin,
   detail, tog, apply, syncApplyAvailability, ask, rep, submitRep, checkInPrompt, confirmCheckIn, arrivedSafely,
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, performRemoveGig, toggleArchiveGig, toggleEmpArchivedView, hideStudentApp, toggleStuHiddenAppsView, canDeleteStudentApp, deleteStudentApp, ed, saveEd, rpc, setApp, setEmpAppFilter, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
-  rateStu, openRateStuModal, fin, rateEmp, saveEmpRating, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, startGatewayFeeSettlement, saveEarningsGoal, invitePastStudent, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
+  rateStu, openRateStuModal, fin, rateEmp, saveEmpRating, previewPayProof, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, startGatewayFeeSettlement, saveEarningsGoal, invitePastStudent, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyConsentSqlFix, copyC, shareC, sigClear, subG, upV, upStuId, viewC, viewDocs,
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, openMsgMenu, closeMsgMenu, editMsg, saveEditMsg, unsendMsgModal, doUnsendAll, doHideForMe, reactMsg, notes, markRead2, deleteNotification, clearAllNotifications, openN,
@@ -14247,10 +14318,7 @@ async function boot() {
         } catch {}
       }
       setTimeout(() => {
-        if (!$("#mod")) payModal(paidReturnId);
-        if (payoutVerified && $("#pr") && verifiedRef && !$("#pr").value) {
-          $("#pr").value = verifiedRef;
-        }
+        if (!$("#mod")) payModal(paidReturnId, { verifiedRef: payoutVerified ? verifiedRef : "" });
         toast(payoutVerified ? "PayMongo checkout verified! Confirm and notify the Gigler." : "Payment session could not be verified — check your transfer receipt before recording.");
       }, 250);
     }

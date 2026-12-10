@@ -4485,5 +4485,22 @@ export function evaluateMinorBreakNeed(hours, breakPolicy = "", requirementsText
   };
 }
 
-
-
+export function shouldSuppressSelfNotification(note, userId = "", roleName = "", ownedGigIds = []) {
+  if (!note) return false;
+  const roleLow = String(roleName || "").toLowerCase();
+  const body = String(note.body || "");
+  const kind = String(note.kind || "").toLowerCase();
+  const link = String(note.link || "");
+  if (roleLow === "employer") {
+    if (/^\s*✔\s*Students Informed\b/i.test(body)) return true;
+    if (kind === "gig") return true;
+    const gigMatch = link.match(/^gig:(\d+)$/i);
+    if (gigMatch) {
+      const gid = Number(gigMatch[1]);
+      if (Array.isArray(ownedGigIds) && ownedGigIds.map(Number).includes(gid) && /New Gig Posted|Students Informed/i.test(body)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}

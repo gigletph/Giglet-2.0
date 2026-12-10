@@ -2360,8 +2360,8 @@ begin
 
   if exists (
     select 1 from notifications n
-    where n.user_id = g.employer_id
-      and n.link = 'gig:' || g.id::text
+    where n.link = 'gig:' || g.id::text
+      and n.kind = 'gig'
       and n.created_at > now() - interval '10 minutes'
   ) then
     raise exception 'Students were just notified for this gig. Please wait a few minutes before alerting again.';
@@ -2398,14 +2398,6 @@ begin
     values (stu.id, msg_body, 'gig', 'gig:' || g.id::text);
     notified_cnt := notified_cnt + 1;
   end loop;
-
-  insert into notifications (user_id, body, kind, link)
-  values (
-    g.employer_id,
-    '✔ Students Informed (' || notified_cnt || '): Matching Giglers were notified about "' || g.title || '".',
-    'gig',
-    'gig:' || g.id::text
-  );
 
   return notified_cnt;
 end $$;

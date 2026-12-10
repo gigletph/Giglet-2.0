@@ -122,6 +122,7 @@ import {
   checkGigFitsStudentSchedule,
   evaluateWithdrawalNotice,
   evaluateMinorBreakNeed,
+  shouldSuppressSelfNotification,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { encodeQrMatrix, renderQrSvg } from "./qr.js";
@@ -1797,6 +1798,54 @@ test("checkGigFitsStudentSchedule, evaluateWithdrawalNotice & evaluateMinorBreak
 
   assert.equal(evaluateMinorBreakNeed(8, "", "Punctual").compliantForEightHours, false);
   assert.equal(evaluateMinorBreakNeed(8, "Unpaid 30-min meal break", "Punctual").compliantForEightHours, true);
+});
+
+test("shouldSuppressSelfNotification blocks employer self-post gig alerts while keeping real applicant/payment alerts", () => {
+  assert.equal(
+    shouldSuppressSelfNotification(
+      { body: '✔ Students Informed (12): Matching Giglers were notified about "Booth Helper".', kind: "gig", link: "gig:55" },
+      "emp-1",
+      "employer",
+      [55]
+    ),
+    true
+  );
+  assert.equal(
+    shouldSuppressSelfNotification(
+      { body: '📢 New Gig Posted: "Booth Helper" by Cafe · ₱80/hr', kind: "gig", link: "gig:55" },
+      "emp-1",
+      "employer",
+      [55]
+    ),
+    true
+  );
+  assert.equal(
+    shouldSuppressSelfNotification(
+      { body: '📢 New Gig Posted: "Booth Helper" by Cafe · ₱80/hr', kind: "gig", link: "gig:55" },
+      "stu-1",
+      "student",
+      []
+    ),
+    false
+  );
+  assert.equal(
+    shouldSuppressSelfNotification(
+      { body: "Maria Santos applied to Booth Helper.", kind: "app", link: "gig:55" },
+      "emp-1",
+      "employer",
+      [55]
+    ),
+    false
+  );
+  assert.equal(
+    shouldSuppressSelfNotification(
+      { body: "Maria Santos confirmed receiving payment for Booth Helper.", kind: "pay", link: "app:9" },
+      "emp-1",
+      "employer",
+      [55]
+    ),
+    false
+  );
 });
 
 
