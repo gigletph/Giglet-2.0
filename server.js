@@ -15,15 +15,19 @@ import {
   buildGatewayPaymentSummary,
   buildShiftCoverageTimeline,
   calculateApplicationPay,
+  calculateEscrowQuote,
   calculatePay,
   canAcceptPartialCoverage,
   canMarkGigFullyStaffed,
+  classifyAccountAge,
   computePinAttemptThrottle,
   evaluateApplicantCoverageFit,
   generateCheckInCode,
+  getGigAgePolicy,
   getGigStaffingSettings,
   hydrateGigStaffingForCalc,
   normalizeEmailBranding,
+  parseAppTimeWindow,
   sanitizeCoverageForPublic,
   validateGigPostingInput,
   validateScheduleModificationRequest,
@@ -341,9 +345,15 @@ app.post("/api/notify", async (req, res) => {
 async function fetchSupabaseGigById(gigId, token = "") {
   const headers = { apikey: SB_PK, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   let r = await fetch(
-    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,status,description,requirements`,
+    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,age_policy,status,description,requirements`,
     { headers }
   );
+  if (!r.ok) {
+    r = await fetch(
+      `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,status,description,requirements`,
+      { headers }
+    );
+  }
   if (!r.ok) {
     r = await fetch(
       `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,rate,comp_type,status,description,requirements`,
@@ -354,6 +364,17 @@ async function fetchSupabaseGigById(gigId, token = "") {
   const rows = await r.json().catch(() => []);
   const row = Array.isArray(rows) ? rows[0] || null : null;
   return row ? hydrateGigStaffingForCalc(row) : null;
+}
+
+async function fetchProfileAgeContext(userId, token) {
+  if (!userId || !token) return null;
+  const r = await fetch(
+    `${SB_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=id,role,birthdate,consent_status`,
+    { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+  );
+  if (!r.ok) return null;
+  const rows = await r.json().catch(() => []);
+  return Array.isArray(rows) ? rows[0] || null : null;
 }
 
 async function fetchSupabaseAppsForGig(gigId, token) {
@@ -462,6 +483,7 @@ app.post("/api/shift-validate", async (req, res) => {
         ok: check.ok,
         error: check.errors[0] || "",
         errors: check.errors,
+        agePolicy: check.agePolicy,
         schedulingMode: check.schedulingMode,
         simultaneousStaff: check.simultaneousStaff,
         totalWorkerLimit: check.totalWorkerLimit,
@@ -488,7 +510,7 @@ app.post("/api/shift-validate", async (req, res) => {
         if (Array.isArray(rows) && rows.length) timeline = buildCoverageTimelineFromPublicRows(gig, rows);
       }
       let stuAppsRes = await fetch(
-        `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,gigs(id,title,mode,work_date,hours,hours_text,start_time,end_time,scheduling_mode)`,
+        `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,gigs(id,title,mode,work_date,hours,hours_text,start_time,end_time,scheduling_mode,age_policy)`,
         { headers }
       );
       if (!stuAppsRes.ok) {
@@ -498,6 +520,7 @@ app.post("/api/shift-validate", async (req, res) => {
         );
       }
       const stuApps = stuAppsRes.ok ? await stuAppsRes.json().catch(() => []) : [];
+      const studentProfile = await fetchProfileAgeContext(user.id, token);
       const gigLookup = {};
       for (const sa of Array.isArray(stuApps) ? stuApps : []) {
         if (sa?.gigs?.id) gigLookup[sa.gigs.id] = { ...sa.gigs, d: sa.gigs.work_date, t: sa.gigs.title };
@@ -509,6 +532,7 @@ app.post("/api/shift-validate", async (req, res) => {
           timeline: timeline || buildShiftCoverageTimeline(gig, []),
           studentApps: Array.isArray(stuApps) ? stuApps : [],
           gigLookup,
+          studentProfile,
         }
       );
       return res.status(check.ok ? 200 : 409).json({
@@ -612,6 +636,18 @@ app.post("/api/shift-validate", async (req, res) => {
         assigned_start: req.body?.startTime || targetApp.assigned_start || targetApp.avail_start,
         assigned_end: req.body?.endTime || targetApp.assigned_end || targetApp.avail_end,
       };
+      const ap = getGigAgePolicy(gig);
+      const stuProf = await fetchProfileAgeContext(targetApp.student_id, token);
+      if (stuProf) {
+        const ageInfo = classifyAccountAge(stuProf);
+        const win = parseAppTimeWindow(candidate, gig);
+        if (ap === "adults_18_plus" && !ageInfo.isAdult) {
+          return res.status(409).json({ ok: false, error: "This 18+ night/adult shift can only accept verified 18+ workers." });
+        }
+        if (ageInfo.isMinor && (win.startMin < 6 * 60 || win.endMin > 20 * 60)) {
+          return res.status(409).json({ ok: false, error: "Minors (15–17) may only be assigned daytime hours before 8:00 PM." });
+        }
+      }
       const fit = evaluateApplicantCoverageFit(candidate, gig, gigApps, [], {});
       return res.status(fit.canAccept ? 200 : 409).json({
         ok: fit.canAccept,
@@ -722,8 +758,8 @@ app.get("/api/payout-checkout", (req, res) => {
   return res.json({
     ok: true,
     hasPayMongo,
-    gatewayName: hasPayMongo ? "PayMongo Instant + QR Ph Gateway" : "Built-In QR Ph / e-Wallet Gateway",
-    methods: ["gcash", "paymaya", "qrph", "dob", "card"],
+    gatewayName: hasPayMongo ? "PayMongo GCash, Maya & QR Ph Gateway" : "Built-In QR Ph / e-Wallet Gateway",
+    methods: ["gcash", "paymaya", "qrph"],
   });
 });
 
@@ -742,7 +778,7 @@ app.post("/api/payout-checkout", async (req, res) => {
   if (!token) return res.status(401).json({ error: "Sign in required" });
 
   const kind = String(req.body?.kind || "payout");
-  if (!["payout", "fee_settlement", "verify_session"].includes(kind)) {
+  if (!["payout", "fee_settlement", "escrow_fund", "escrow_complete", "verify_session"].includes(kind)) {
     return res.status(400).json({ error: "Unsupported payment gateway action" });
   }
 
@@ -785,6 +821,8 @@ app.post("/api/payout-checkout", async (req, res) => {
         amountPhp: verdict.amountPhp,
         gigsCount: verdict.gigsCount,
         appId: verdict.appId,
+        gigId: verdict.gigId,
+        includeFee: verdict.includeFee,
         sessionId,
         referenceNumber: verdict.referenceNumber,
         metadata: verdict.metadata,
@@ -812,7 +850,7 @@ app.post("/api/payout-checkout", async (req, res) => {
         description: summary.label,
         itemName: summary.label,
         amountPhp: summary.amountPhp,
-        paymentMethods: ["gcash", "paymaya", "qrph", "dob", "card"],
+        paymentMethods: ["gcash", "paymaya", "qrph"],
         successUrl: `${base}/employer?fee_paid=1&session_id={CHECKOUT_SESSION_ID}`,
         cancelUrl: `${base}/employer`,
         referenceNumber: ref,
@@ -828,13 +866,81 @@ app.post("/api/payout-checkout", async (req, res) => {
       return res.json(out);
     }
 
+    if (kind === "escrow_fund" || kind === "escrow_complete") {
+      const appId = Number(req.body?.applicationId);
+      if (!Number.isInteger(appId) || appId <= 0) {
+        return res.status(400).json({ error: "Invalid application ID" });
+      }
+      let aRes = await fetch(
+        `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,fee_paid,fee_waived,no_show,escrow_status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type,scheduling_mode,age_policy)`,
+        { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+      );
+      if (!aRes.ok) {
+        aRes = await fetch(
+          `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,fee_paid,availability,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type)`,
+          { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+        );
+      }
+      if (!aRes.ok) return res.status(403).json({ error: "Could not verify gig application" });
+      const rows = await aRes.json();
+      const appRow = Array.isArray(rows) ? rows[0] : null;
+      if (!appRow || !appRow.gigs || appRow.gigs.employer_id !== user.id) {
+        return res.status(403).json({ error: "Only the gig employer can manage Digital Escrow" });
+      }
+      if (appRow.no_show) {
+        return res.status(400).json({ error: "Absent / no-show workers cannot use escrow checkout" });
+      }
+      if (kind === "escrow_fund") {
+        if (appRow.status !== "Accepted") {
+          return res.status(400).json({ error: "Accept the worker first before locking Digital Escrow" });
+        }
+        if (appRow.escrow_status === "held" || appRow.escrow_status === "released") {
+          return res.status(400).json({ error: `Digital Escrow is already ${appRow.escrow_status}` });
+        }
+      } else if (!["Accepted", "Completed"].includes(appRow.status)) {
+        return res.status(400).json({ error: "Shift must be Accepted or Completed for checkout" });
+      }
+      const wageDue = appRow.pay_status === "confirmed" ? 0 : calculateApplicationPay(appRow, appRow.gigs);
+      const wantFee = req.body?.includeFee === false ? false : (!appRow.fee_paid && !appRow.fee_waived);
+      const quote = calculateEscrowQuote(wageDue, wantFee, FEE);
+      if (quote.totalPhp < 20) {
+        return res.status(400).json({ error: "PayMongo checkout requires at least ₱20" });
+      }
+      const gigTitle = String(appRow.gigs.title || "Giglet Shift").slice(0, 90);
+      const ref = `${kind === "escrow_fund" ? "ESCROW" : "GIGCOM"}-${appId}-${Date.now().toString().slice(-4)}`;
+      const queryFlag = kind === "escrow_fund" ? `escrow_paid=${appId}` : `escrow_complete=${appId}`;
+      const labelPrefix = kind === "escrow_fund" ? "Giglet Digital Escrow Hold" : "Giglet Completion + ₱20 Fee";
+      const out = await createExpressPayMongoSession({
+        secret,
+        description: `${labelPrefix} #${appId} — ${gigTitle} (Wage ₱${quote.wagePhp}${quote.feePhp > 0 ? ` + ₱${quote.feePhp} Fee` : ""})`,
+        itemName: `${labelPrefix}: ${gigTitle}`,
+        amountPhp: quote.totalPhp,
+        paymentMethods: ["gcash", "paymaya", "qrph"],
+        successUrl: `${base}/employer?${queryFlag}&session_id={CHECKOUT_SESSION_ID}`,
+        cancelUrl: `${base}/employer`,
+        referenceNumber: ref,
+        metadata: {
+          kind,
+          uid: user.id,
+          appId: String(appId),
+          gigId: String(appRow.gig_id),
+          gigsCount: String(quote.feePhp > 0 ? 1 : 0),
+          includeFee: quote.includeFee ? "true" : "false",
+          expectedAmountPhp: String(quote.totalPhp),
+          ref,
+        },
+      });
+      if (!out.ok) return res.status(502).json({ error: out.error });
+      return res.json(out);
+    }
+
     // Default: kind === "payout"
     const appId = Number(req.body?.applicationId);
     if (!Number.isInteger(appId) || appId <= 0) {
       return res.status(400).json({ error: "Invalid application ID" });
     }
     let aRes = await fetch(
-      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type,scheduling_mode)`,
+      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type,scheduling_mode,age_policy)`,
       { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
     );
     if (!aRes.ok) {
@@ -867,7 +973,7 @@ app.post("/api/payout-checkout", async (req, res) => {
       description: `Giglet Payout #${appId} — ${gigTitle}`,
       itemName: `Giglet Payout: ${gigTitle}`,
       amountPhp,
-      paymentMethods: ["gcash", "paymaya", "qrph", "dob", "card"],
+      paymentMethods: ["gcash", "paymaya", "qrph"],
       successUrl: `${base}/employer?paid=${appId}&session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${base}/employer`,
       referenceNumber: `GIGLET-${appId}`,
@@ -875,6 +981,7 @@ app.post("/api/payout-checkout", async (req, res) => {
         kind: "payout",
         uid: user.id,
         appId: String(appId),
+        gigId: String(appRow.gig_id),
         expectedAmountPhp: String(amountPhp),
       },
     });

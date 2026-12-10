@@ -1,4 +1,4 @@
-import { FEE, buildGatewayPaymentSummary, calculateApplicationPay, verifyPayMongoCheckoutSessionResult } from "../../js/logic.js";
+import { FEE, buildGatewayPaymentSummary, calculateApplicationPay, calculateEscrowQuote, verifyPayMongoCheckoutSessionResult } from "../../js/logic.js";
 import { isTrustedGigletOrigin } from "../_cors.js";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
@@ -69,8 +69,8 @@ export async function onRequestGet({ env }) {
   return Response.json({
     ok: true,
     hasPayMongo,
-    gatewayName: hasPayMongo ? "PayMongo Instant + QR Ph Gateway" : "Built-In QR Ph / e-Wallet Gateway",
-    methods: ["gcash", "paymaya", "qrph", "dob", "card"],
+    gatewayName: hasPayMongo ? "PayMongo GCash, Maya & QR Ph Gateway" : "Built-In QR Ph / e-Wallet Gateway",
+    methods: ["gcash", "paymaya", "qrph"],
   });
 }
 
@@ -98,7 +98,7 @@ export async function onRequestPost({ request, env }) {
   }
 
   const kind = String(body?.kind || "payout");
-  if (!["payout", "fee_settlement", "verify_session"].includes(kind)) {
+  if (!["payout", "fee_settlement", "escrow_fund", "escrow_complete", "verify_session"].includes(kind)) {
     return Response.json({ error: "Unsupported payment gateway action" }, { status: 400 });
   }
 
@@ -139,6 +139,8 @@ export async function onRequestPost({ request, env }) {
         amountPhp: verdict.amountPhp,
         gigsCount: verdict.gigsCount,
         appId: verdict.appId,
+        gigId: verdict.gigId,
+        includeFee: verdict.includeFee,
         sessionId,
         referenceNumber: verdict.referenceNumber,
         metadata: verdict.metadata,
@@ -166,7 +168,7 @@ export async function onRequestPost({ request, env }) {
         description: summary.label,
         itemName: summary.label,
         amountPhp: summary.amountPhp,
-        paymentMethods: ["gcash", "paymaya", "qrph", "dob", "card"],
+        paymentMethods: ["gcash", "paymaya", "qrph"],
         successUrl: `${base}/employer?fee_paid=1&session_id={CHECKOUT_SESSION_ID}`,
         cancelUrl: `${base}/employer`,
         referenceNumber: ref,
@@ -182,13 +184,81 @@ export async function onRequestPost({ request, env }) {
       return Response.json(out);
     }
 
+    if (kind === "escrow_fund" || kind === "escrow_complete") {
+      const appId = Number(body?.applicationId);
+      if (!Number.isInteger(appId) || appId <= 0) {
+        return Response.json({ error: "Invalid application ID" }, { status: 400 });
+      }
+      let aRes = await fetch(
+        `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,fee_paid,fee_waived,no_show,escrow_status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type,scheduling_mode,age_policy)`,
+        { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+      );
+      if (!aRes.ok) {
+        aRes = await fetch(
+          `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,fee_paid,availability,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type)`,
+          { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+        );
+      }
+      if (!aRes.ok) return Response.json({ error: "Could not verify gig application" }, { status: 403 });
+      const rows = await aRes.json();
+      const appRow = Array.isArray(rows) ? rows[0] : null;
+      if (!appRow || !appRow.gigs || appRow.gigs.employer_id !== user.id) {
+        return Response.json({ error: "Only the gig employer can manage Digital Escrow" }, { status: 403 });
+      }
+      if (appRow.no_show) {
+        return Response.json({ error: "Absent / no-show workers cannot use escrow checkout" }, { status: 400 });
+      }
+      if (kind === "escrow_fund") {
+        if (appRow.status !== "Accepted") {
+          return Response.json({ error: "Accept the worker first before locking Digital Escrow" }, { status: 400 });
+        }
+        if (appRow.escrow_status === "held" || appRow.escrow_status === "released") {
+          return Response.json({ error: `Digital Escrow is already ${appRow.escrow_status}` }, { status: 400 });
+        }
+      } else if (!["Accepted", "Completed"].includes(appRow.status)) {
+        return Response.json({ error: "Shift must be Accepted or Completed for checkout" }, { status: 400 });
+      }
+      const wageDue = appRow.pay_status === "confirmed" ? 0 : calculateApplicationPay(appRow, appRow.gigs);
+      const wantFee = body?.includeFee === false ? false : (!appRow.fee_paid && !appRow.fee_waived);
+      const quote = calculateEscrowQuote(wageDue, wantFee, FEE);
+      if (quote.totalPhp < 20) {
+        return Response.json({ error: "PayMongo checkout requires at least ₱20" }, { status: 400 });
+      }
+      const gigTitle = String(appRow.gigs.title || "Giglet Shift").slice(0, 90);
+      const ref = `${kind === "escrow_fund" ? "ESCROW" : "GIGCOM"}-${appId}-${Date.now().toString().slice(-4)}`;
+      const queryFlag = kind === "escrow_fund" ? `escrow_paid=${appId}` : `escrow_complete=${appId}`;
+      const labelPrefix = kind === "escrow_fund" ? "Giglet Digital Escrow Hold" : "Giglet Completion + ₱20 Fee";
+      const out = await createPayMongoSession({
+        secret,
+        description: `${labelPrefix} #${appId} — ${gigTitle} (Wage ₱${quote.wagePhp}${quote.feePhp > 0 ? ` + ₱${quote.feePhp} Fee` : ""})`,
+        itemName: `${labelPrefix}: ${gigTitle}`,
+        amountPhp: quote.totalPhp,
+        paymentMethods: ["gcash", "paymaya", "qrph"],
+        successUrl: `${base}/employer?${queryFlag}&session_id={CHECKOUT_SESSION_ID}`,
+        cancelUrl: `${base}/employer`,
+        referenceNumber: ref,
+        metadata: {
+          kind,
+          uid: user.id,
+          appId: String(appId),
+          gigId: String(appRow.gig_id),
+          gigsCount: String(quote.feePhp > 0 ? 1 : 0),
+          includeFee: quote.includeFee ? "true" : "false",
+          expectedAmountPhp: String(quote.totalPhp),
+          ref,
+        },
+      });
+      if (!out.ok) return Response.json({ error: out.error }, { status: 502 });
+      return Response.json(out);
+    }
+
     // Default: kind === "payout"
     const appId = Number(body?.applicationId);
     if (!Number.isInteger(appId) || appId <= 0) {
       return Response.json({ error: "Invalid application ID" }, { status: 400 });
     }
     let aRes = await fetch(
-      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type,scheduling_mode)`,
+      `${SB_URL}/rest/v1/applications?id=eq.${appId}&select=id,status,pay_status,availability,avail_start,avail_end,assigned_start,assigned_end,actual_hours,gig_id,student_id,gigs(id,title,employer_id,rate,hours,hours_text,start_time,end_time,comp_type,scheduling_mode,age_policy)`,
       { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
     );
     if (!aRes.ok) {
@@ -221,7 +291,7 @@ export async function onRequestPost({ request, env }) {
       description: `Giglet Payout #${appId} — ${gigTitle}`,
       itemName: `Giglet Payout: ${gigTitle}`,
       amountPhp,
-      paymentMethods: ["gcash", "paymaya", "qrph", "dob", "card"],
+      paymentMethods: ["gcash", "paymaya", "qrph"],
       successUrl: `${base}/employer?paid=${appId}&session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${base}/employer`,
       referenceNumber: `GIGLET-${appId}`,
@@ -229,6 +299,7 @@ export async function onRequestPost({ request, env }) {
         kind: "payout",
         uid: user.id,
         appId: String(appId),
+        gigId: String(appRow.gig_id),
         expectedAmountPhp: String(amountPhp),
       },
     });

@@ -61,6 +61,7 @@ create table if not exists gigs (
   featured boolean default false,
   mode text default 'physical' check (mode in ('physical', 'online')),
   scheduling_mode text not null default 'full' check (scheduling_mode in ('full', 'flexible')),
+  age_policy text not null default 'daytime_15_plus' check (age_policy in ('daytime_15_plus', 'split_8pm_adults', 'adults_18_plus')),
   start_time text,
   end_time text,
   review_status text default 'approved' check (review_status in ('approved', 'flagged', 'rejected')),
@@ -105,9 +106,38 @@ create table if not exists applications (
   paid_at timestamptz,
   pay_proof_path text,
   fee_paid boolean default false,
+  escrow_status text not null default 'none' check (escrow_status in ('none', 'held', 'released', 'refunded')),
+  escrow_amount numeric,
+  escrow_fee_php numeric default 0,
+  escrow_channel text,
+  escrow_ref text,
+  escrow_session_id text,
+  escrow_funded_at timestamptz,
+  escrow_released_at timestamptz,
+  cashout_status text not null default 'none' check (cashout_status in ('none', 'requested', 'completed')),
+  cashout_ref text,
+  cashout_requested_at timestamptz,
   endorsed text[] default '{}',
   created_at timestamptz default now(),
   unique (gig_id, student_id)
+);
+
+create table if not exists escrow_transactions (
+  id bigint generated always as identity primary key,
+  application_id bigint references applications(id) on delete set null,
+  gig_id bigint references gigs(id) on delete set null,
+  employer_id uuid references profiles(id) on delete set null,
+  student_id uuid references profiles(id) on delete set null,
+  kind text not null check (kind in ('escrow_fund', 'escrow_release', 'escrow_refund', 'fee_settlement', 'cashout_request')),
+  channel text,
+  reference text,
+  session_id text,
+  wages_php numeric default 0,
+  fee_php numeric default 0,
+  total_php numeric default 0,
+  status text default 'recorded',
+  note text,
+  created_at timestamptz default now()
 );
 
 create table if not exists messages (
@@ -236,6 +266,7 @@ alter table gigs add column if not exists review_note text;
 alter table gigs add column if not exists application_deadline date;
 alter table gigs add column if not exists affordability_confirmed boolean default false;
 alter table gigs add column if not exists scheduling_mode text default 'full';
+alter table gigs add column if not exists age_policy text default 'daytime_15_plus';
 alter table gigs add column if not exists comp_type text default 'hourly';
 alter table gigs add column if not exists required_skills text[] default '{}';
 alter table gigs add column if not exists simultaneous_staff int not null default 1;
@@ -255,6 +286,17 @@ alter table applications add column if not exists pay_ref text;
 alter table applications add column if not exists paid_at timestamptz;
 alter table applications add column if not exists pay_proof_path text;
 alter table applications add column if not exists fee_paid boolean default false;
+alter table applications add column if not exists escrow_status text default 'none';
+alter table applications add column if not exists escrow_amount numeric;
+alter table applications add column if not exists escrow_fee_php numeric default 0;
+alter table applications add column if not exists escrow_channel text;
+alter table applications add column if not exists escrow_ref text;
+alter table applications add column if not exists escrow_session_id text;
+alter table applications add column if not exists escrow_funded_at timestamptz;
+alter table applications add column if not exists escrow_released_at timestamptz;
+alter table applications add column if not exists cashout_status text default 'none';
+alter table applications add column if not exists cashout_ref text;
+alter table applications add column if not exists cashout_requested_at timestamptz;
 alter table applications add column if not exists endorsed text[] default '{}';
 alter table applications add column if not exists checked_in timestamptz;
 alter table applications add column if not exists checked_out timestamptz;
@@ -303,6 +345,12 @@ end $$;
 do $$ begin
   alter table gigs drop constraint if exists gigs_scheduling_mode_check;
   alter table gigs add constraint gigs_scheduling_mode_check check (scheduling_mode in ('full', 'flexible'));
+  alter table gigs drop constraint if exists gigs_age_policy_check;
+  alter table gigs add constraint gigs_age_policy_check check (age_policy in ('daytime_15_plus', 'split_8pm_adults', 'adults_18_plus'));
+  alter table applications drop constraint if exists applications_escrow_status_check;
+  alter table applications add constraint applications_escrow_status_check check (escrow_status in ('none', 'held', 'released', 'refunded'));
+  alter table applications drop constraint if exists applications_cashout_status_check;
+  alter table applications add constraint applications_cashout_status_check check (cashout_status in ('none', 'requested', 'completed'));
 exception when others then null;
 end $$;
 
@@ -515,11 +563,17 @@ alter table consent_requests enable row level security;
 alter table announcements enable row level security;
 alter table feedback enable row level security;
 alter table app_config enable row level security;
+alter table escrow_transactions enable row level security;
 
 drop policy if exists sa_sel on safety_alerts;
 drop policy if exists sa_adm on safety_alerts;
 create policy sa_sel on safety_alerts for select using (student_id = auth.uid() or actor_id = auth.uid() or is_admin());
 create policy sa_adm on safety_alerts for all using (is_admin()) with check (is_admin());
+
+drop policy if exists et_sel on escrow_transactions;
+drop policy if exists et_adm on escrow_transactions;
+create policy et_sel on escrow_transactions for select using (employer_id = auth.uid() or student_id = auth.uid() or is_admin());
+create policy et_adm on escrow_transactions for all using (is_admin()) with check (is_admin());
 
 -- Profiles policies (strictly column-scoped; sensitive columns protected by profile_guard trigger)
 drop policy if exists p_sel on profiles;
@@ -738,7 +792,7 @@ end $$;
 
 create or replace function minutes_to_hhmm(p_mins int) returns text
 language sql immutable as $$
-  select lpad((greatest(0, least(1440, p_mins)) / 60)::text, 2, '0') || ':' || lpad((greatest(0, least(1440, p_mins)) % 60)::text, 2, '0');
+  select lpad((((greatest(0, p_mins) % 1440) + 1440) % 1440 / 60)::text, 2, '0') || ':' || lpad((((greatest(0, p_mins) % 1440) + 1440) % 1440 % 60)::text, 2, '0');
 $$;
 
 create or replace function gig_bounds_minutes(g gigs)
@@ -748,15 +802,19 @@ declare
   s int;
   e int;
   parts text[];
+  is_adult_only boolean := coalesce(g.age_policy, 'daytime_15_plus') = 'adults_18_plus';
 begin
   s := parse_hhmm_minutes(g.start_time);
   e := parse_hhmm_minutes(g.end_time);
-  if s is null or e is null or e <= s then
+  if s is null or e is null or (e <= s and not is_adult_only) then
     parts := regexp_split_to_array(coalesce(g.hours_text, ''), '\s*(?:-|–|—|\bto\b)\s*');
     if array_length(parts, 1) >= 2 then
-      s := parse_hhmm_minutes(parts[1]);
-      e := parse_hhmm_minutes(parts[2]);
+      s := coalesce(s, parse_hhmm_minutes(parts[1]));
+      e := coalesce(e, parse_hhmm_minutes(parts[2]));
     end if;
+  end if;
+  if is_adult_only and s is not null and e is not null and e <= s and (e + 1440 - s) between 30 and 480 then
+    e := e + 1440;
   end if;
   if s is null or e is null or e <= s then
     s := 540;
@@ -784,12 +842,16 @@ begin
   select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
   s := coalesce(parse_hhmm_minutes(p_assigned_start), parse_hhmm_minutes(p_avail_start));
   e := coalesce(parse_hhmm_minutes(p_assigned_end), parse_hhmm_minutes(p_avail_end));
-  if s is null or e is null or e <= s then
+  if (s is null or e is null or (e <= s and ge <= 1440)) then
     m := regexp_match(coalesce(p_avail, ''), '(\d{1,2}(?::\d{2})?\s*(?:AM|PM|NN|MN)?)\s*(?:-|–|—|\bto\b)\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM|NN|MN)?)', 'i');
     if m is not null then
-      s := parse_hhmm_minutes(m[1]);
-      e := parse_hhmm_minutes(m[2]);
+      s := coalesce(s, parse_hhmm_minutes(m[1]));
+      e := coalesce(e, parse_hhmm_minutes(m[2]));
     end if;
+  end if;
+  if ge > 1440 then
+    if s is not null and s < gs and (s + 1440) <= ge then s := s + 1440; end if;
+    if e is not null and e <= coalesce(s, gs) and (e + 1440) <= ge then e := e + 1440; end if;
   end if;
   if s is null or e is null or e <= s then
     return query select gs, ge;
@@ -931,6 +993,10 @@ declare
 begin
   if auth.uid() is null or is_admin() or current_setting('giglet.trusted_rpc', true) = '1' then return new; end if;
   new.scheduling_mode := case when lower(trim(coalesce(new.scheduling_mode, 'full'))) = 'flexible' then 'flexible' else 'full' end;
+  new.age_policy := case
+    when lower(trim(coalesce(new.age_policy, 'daytime_15_plus'))) in ('adults_18_plus', 'split_8pm_adults', 'daytime_15_plus') then lower(trim(new.age_policy))
+    else 'daytime_15_plus'
+  end;
   new.simultaneous_staff := greatest(1, coalesce(new.simultaneous_staff, case when new.total_worker_limit is null then new.slots else 1 end, 1));
   new.total_worker_limit := greatest(1, coalesce(new.total_worker_limit, new.slots, new.simultaneous_staff));
   new.slots := new.simultaneous_staff;
@@ -986,8 +1052,9 @@ begin
       or new.simultaneous_staff is distinct from old.simultaneous_staff
       or new.comp_type is distinct from old.comp_type
       or new.scheduling_mode is distinct from old.scheduling_mode
+      or new.age_policy is distinct from old.age_policy
     ) and uniq_acc > 0 then
-      raise exception 'Cannot change agreed compensation, schedule, or simultaneous staffing after a Gigler has been accepted';
+      raise exception 'Cannot change agreed compensation, schedule, age eligibility, or simultaneous staffing after a Gigler has been accepted';
     end if;
     if (
       new.mode is distinct from old.mode
@@ -1113,6 +1180,10 @@ begin
       and right(regexp_replace(coalesce(p_dup.phone, ''), '\D', '', 'g'), 10) = right(regexp_replace(sp.phone, '\D', '', 'g'), 10)
   ) then
     raise exception 'An accepted worker on this gig already shares this verified mobile number';
+  end if;
+
+  if coalesce(g.age_policy, 'daytime_15_plus') = 'adults_18_plus' and stu_age < 18 then
+    raise exception 'This night/adult-only shift is restricted to 18+ Adult Giglers only.';
   end if;
 
   if stu_age < 18 then
@@ -1361,6 +1432,17 @@ begin
      or new.student_id <> old.student_id
      or new.fee_paid is distinct from old.fee_paid
      or new.fee_waived is distinct from old.fee_waived
+     or new.escrow_status is distinct from old.escrow_status
+     or new.escrow_amount is distinct from old.escrow_amount
+     or new.escrow_fee_php is distinct from old.escrow_fee_php
+     or new.escrow_channel is distinct from old.escrow_channel
+     or new.escrow_ref is distinct from old.escrow_ref
+     or new.escrow_session_id is distinct from old.escrow_session_id
+     or new.escrow_funded_at is distinct from old.escrow_funded_at
+     or new.escrow_released_at is distinct from old.escrow_released_at
+     or new.cashout_status is distinct from old.cashout_status
+     or new.cashout_ref is distinct from old.cashout_ref
+     or new.cashout_requested_at is distinct from old.cashout_requested_at
      or new.schedule_change_status is distinct from old.schedule_change_status
      or new.schedule_change_request is distinct from old.schedule_change_request
      or new.replaced_by_id is distinct from old.replaced_by_id then
@@ -1540,6 +1622,13 @@ begin
       from app_window_minutes(g, new.availability, new.avail_start, new.avail_end, coalesce(new.assigned_start, new.avail_start), coalesce(new.assigned_end, new.avail_end)) aw;
       new.assigned_start := minutes_to_hhmm(as_min);
       new.assigned_end := minutes_to_hhmm(ae_min);
+
+      if coalesce(g.age_policy, 'daytime_15_plus') = 'adults_18_plus' and (sp.birthdate is null or date_part('year', age(sp.birthdate))::int < 18) then
+        raise exception 'This night/adult-only shift is restricted to 18+ Adult Giglers only.';
+      end if;
+      if sp.birthdate is not null and date_part('year', age(sp.birthdate))::int < 18 and (as_min < 360 or ae_min > 1200) then
+        raise exception 'Minors (15-17) can only be accepted for daytime hours (6:00 AM - 8:00 PM).';
+      end if;
 
       if exists (
         select 1
@@ -2389,8 +2478,11 @@ begin
     limit 200
   loop
     if date_part('year', age(stu.birthdate)) < 18 then
+      if coalesce(g.age_policy, 'daytime_15_plus') = 'adults_18_plus' then continue; end if;
       if coalesce(stu.consent_status, 'none') <> 'verified' then continue; end if;
-      if g.mode <> 'online' and (coalesce(g.start_time, '09:00') < '06:00' or coalesce(g.end_time, '17:00') > '20:00') then
+      if coalesce(g.age_policy, 'daytime_15_plus') <> 'split_8pm_adults'
+         and g.mode <> 'online'
+         and (coalesce(g.start_time, '09:00') < '06:00' or coalesce(g.end_time, '17:00') > '20:00') then
         continue;
       end if;
     end if;
@@ -2601,42 +2693,68 @@ declare
   uid uuid := auth.uid();
   g gigs;
   app_rec record;
+  refunded_cnt int := 0;
 begin
   if uid is null then raise exception 'Not authenticated'; end if;
   select * into g from gigs where id = p_gig_id for update;
   if g.id is null then raise exception 'Gig not found'; end if;
   if g.employer_id <> uid and not is_admin() then raise exception 'Not authorized to remove this gig'; end if;
 
+  -- Only block non-admins while an Accepted worker is actively mid-shift checked in
   if not is_admin() and exists (
     select 1 from applications a
     where a.gig_id = p_gig_id
-      and (
-        (a.status = 'Accepted' and a.checked_in is not null and not coalesce(a.no_show, false))
-        or a.status = 'Completed'
-        or coalesce(a.pay_status, 'unpaid') in ('paid', 'confirmed')
-        or coalesce(a.fee_paid, false)
-      )
+      and a.status = 'Accepted'
+      and a.checked_in is not null
+      and not coalesce(a.no_show, false)
   ) then
-    raise exception 'Completed or paid gigs cannot be erased because Passport & fee receipts are preserved. Archive the previous gig from My listings instead.';
+    raise exception 'Cannot delete while a worker is currently checked in on shift. Complete the shift or resolve attendance first.';
   end if;
 
   for app_rec in
-    select id, student_id from applications
-    where gig_id = p_gig_id and status in ('Pending', 'Waitlisted', 'Accepted')
+    select id, student_id, status, coalesce(escrow_status, 'none') as escrow_status, coalesce(escrow_amount, 0) as escrow_amount, coalesce(escrow_fee_php, 0) as escrow_fee_php, escrow_channel, escrow_ref
+    from applications
+    where gig_id = p_gig_id
   loop
-    insert into notifications (user_id, body, kind, link)
-    values (app_rec.student_id, '🗑️ Gig Removed: "' || g.title || '" was removed by the employer.', 'app', 'gigs');
+    if app_rec.escrow_status = 'held' then
+      insert into escrow_transactions (application_id, gig_id, employer_id, student_id, kind, channel, reference, wages_php, fee_php, total_php, status, note)
+      values (
+        app_rec.id,
+        null,
+        g.employer_id,
+        app_rec.student_id,
+        'escrow_refund',
+        coalesce(app_rec.escrow_channel, 'Escrow'),
+        app_rec.escrow_ref,
+        app_rec.escrow_amount,
+        app_rec.escrow_fee_php,
+        coalesce(app_rec.escrow_amount, 0) + coalesce(app_rec.escrow_fee_php, 0),
+        'refund_pending',
+        'Listing "' || g.title || '" deleted by creator; held escrow marked for refund.'
+      );
+      refunded_cnt := refunded_cnt + 1;
+    end if;
+    if app_rec.status in ('Pending', 'Waitlisted', 'Accepted') then
+      insert into notifications (user_id, body, kind, link)
+      values (
+        app_rec.student_id,
+        '🗑️ Gig Removed: "' || g.title || '" was removed by the employer.' || case when app_rec.escrow_status = 'held' then ' Any held digital escrow has been flagged for refund.' else '' end,
+        'app',
+        'gigs'
+      );
+    end if;
   end loop;
 
   perform set_config('giglet.trusted_rpc', '1', true);
   delete from gig_private where gig_id = p_gig_id;
   delete from messages where gig_id = p_gig_id;
+  update escrow_transactions set gig_id = null, application_id = null where gig_id = p_gig_id;
   delete from applications where gig_id = p_gig_id;
   update reports set gig_id = null where gig_id = p_gig_id;
   update safety_alerts set gig_id = null where gig_id = p_gig_id;
   delete from gigs where id = p_gig_id;
 
-  return json_build_object('ok', true, 'deleted_id', p_gig_id);
+  return json_build_object('ok', true, 'deleted_id', p_gig_id, 'escrow_refund_flagged', refunded_cnt);
 end $$;
 grant execute on function remove_gig(bigint) to authenticated;
 
@@ -2749,6 +2867,12 @@ begin
     select gb.start_min, gb.end_min into gs, ge from gig_bounds_minutes(g) gb;
     select aw.start_min, aw.end_min into as_min, ae_min
     from app_window_minutes(g, new_app.availability, new_app.avail_start, new_app.avail_end, coalesce(new_app.assigned_start, new_app.avail_start), coalesce(new_app.assigned_end, new_app.avail_end)) aw;
+    if coalesce(g.age_policy, 'daytime_15_plus') = 'adults_18_plus' and (sp.birthdate is null or date_part('year', age(sp.birthdate))::int < 18) then
+      raise exception 'This night/adult-only shift requires an 18+ Adult Gigler.';
+    end if;
+    if sp.birthdate is not null and date_part('year', age(sp.birthdate))::int < 18 and (as_min < 360 or ae_min > 1200) then
+      raise exception 'Minors (15-17) can only cover daytime hours (6:00 AM - 8:00 PM).';
+    end if;
     if coalesce(g.scheduling_mode, 'full') = 'full' and (as_min <> gs or ae_min <> ge) then
       raise exception 'Full-Shift gigs require full schedule coverage';
     end if;
@@ -2902,6 +3026,12 @@ begin
   select aw.start_min, aw.end_min into as_min, ae_min
   from app_window_minutes(g, a.availability, a.avail_start, a.avail_end, coalesce(nullif(trim(p_start), ''), a.assigned_start, a.avail_start), coalesce(nullif(trim(p_end), ''), a.assigned_end, a.avail_end)) aw;
 
+  if coalesce(g.age_policy, 'daytime_15_plus') = 'adults_18_plus' and (sp.birthdate is null or date_part('year', age(sp.birthdate))::int < 18) then
+    raise exception 'This night/adult-only shift is restricted to 18+ Adult Giglers only.';
+  end if;
+  if sp.birthdate is not null and date_part('year', age(sp.birthdate))::int < 18 and (as_min < 360 or ae_min > 1200) then
+    raise exception 'Minors (15-17) can only be accepted for daytime hours (6:00 AM - 8:00 PM).';
+  end if;
   if coalesce(g.scheduling_mode, 'full') = 'full' and (as_min <> gs or ae_min <> ge) then
     raise exception 'Full-Shift gigs require full schedule coverage';
   end if;
@@ -3342,6 +3472,428 @@ begin
   );
 end $$;
 grant execute on function respond_schedule_modification(bigint, boolean, text) to authenticated;
+
+-- 9b. Digital Escrow, Atomic ₱20 Fee Settlement, Cashout Requests & Official Gateway Config
+drop function if exists get_payout_gateway_config();
+create or replace function get_payout_gateway_config() returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  raw_val text;
+  parsed jsonb;
+begin
+  select v into raw_val from app_config where k = 'payout_gateway' limit 1;
+  if coalesce(trim(raw_val), '') = '' then
+    return json_build_object('configured', false);
+  end if;
+  begin
+    parsed := raw_val::jsonb;
+  exception when others then
+    return json_build_object('configured', false);
+  end;
+  if coalesce(trim(parsed->>'account_number'), '') = '' then
+    return json_build_object('configured', false);
+  end if;
+  return json_build_object(
+    'configured', true,
+    'label', coalesce(nullif(trim(parsed->>'label'), ''), 'Giglet Official Settlement'),
+    'channel', coalesce(nullif(trim(parsed->>'channel'), ''), 'GCash / QR Ph'),
+    'account_name', coalesce(nullif(trim(parsed->>'account_name'), ''), 'Giglet Platform'),
+    'account_number', trim(parsed->>'account_number')
+  );
+end $$;
+grant execute on function get_payout_gateway_config() to anon, authenticated;
+
+drop function if exists fund_application_escrow(bigint, text, text, text, numeric, boolean);
+create or replace function fund_application_escrow(
+  p_app_id bigint,
+  p_channel text,
+  p_ref text,
+  p_session_id text default null,
+  p_amount numeric default null,
+  p_include_fee boolean default true
+) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  a applications;
+  g gigs;
+  aw_start int;
+  aw_end int;
+  eff_hrs numeric;
+  expected_wage numeric;
+  wage_amt numeric;
+  fee_amt numeric := case when coalesce(p_include_fee, true) then 20 else 0 end;
+  clean_ref text := trim(coalesce(p_ref, ''));
+  clean_ch text := trim(coalesce(p_channel, ''));
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into a from applications where id = p_app_id for update;
+  if a.id is null then raise exception 'Application not found'; end if;
+  select * into g from gigs where id = a.gig_id;
+  if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
+  if a.status <> 'Accepted' then raise exception 'Digital escrow can only be funded for Accepted shifts'; end if;
+  if coalesce(a.no_show, false) then raise exception 'Cannot fund escrow for a no-show record'; end if;
+  if length(clean_ref) < 6 then raise exception 'Enter a valid payment/escrow reference number (min 6 characters)'; end if;
+  if clean_ch not in ('GCash', 'Maya', 'MariBank', 'QR Ph', 'PayMongo Gateway') then
+    raise exception 'Unsupported digital escrow channel (use GCash, Maya, MariBank, or QR Ph)';
+  end if;
+
+  select aw.start_min, aw.end_min into aw_start, aw_end
+  from app_window_minutes(g, a.availability, a.avail_start, a.avail_end, a.assigned_start, a.assigned_end) aw;
+  eff_hrs := greatest(0.5, round(((aw_end - aw_start)::numeric / 60.0), 2));
+  if coalesce(g.comp_type, 'hourly') = 'fixed' then
+    expected_wage := greatest(0, round(coalesce(g.rate, 0)));
+  else
+    expected_wage := greatest(0, round(coalesce(g.rate, 0) * eff_hrs));
+  end if;
+  wage_amt := greatest(expected_wage, coalesce(round(p_amount), expected_wage));
+
+  if coalesce(a.escrow_status, 'none') = 'held' and coalesce(trim(p_session_id), '') <> '' and a.escrow_session_id = trim(p_session_id) then
+    return json_build_object(
+      'ok', true,
+      'already_funded', true,
+      'application_id', a.id,
+      'escrow_status', 'held',
+      'escrow_amount', a.escrow_amount,
+      'escrow_fee_php', a.escrow_fee_php
+    );
+  end if;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update applications
+  set escrow_status = 'held',
+      escrow_amount = wage_amt,
+      escrow_fee_php = fee_amt,
+      escrow_channel = clean_ch,
+      escrow_ref = clean_ref,
+      escrow_session_id = nullif(trim(coalesce(p_session_id, '')), ''),
+      escrow_funded_at = now()
+  where id = a.id;
+
+  insert into escrow_transactions (application_id, gig_id, employer_id, student_id, kind, channel, reference, session_id, wages_php, fee_php, total_php, status, note)
+  values (
+    a.id,
+    g.id,
+    g.employer_id,
+    a.student_id,
+    'escrow_fund',
+    clean_ch,
+    clean_ref,
+    nullif(trim(coalesce(p_session_id, '')), ''),
+    wage_amt,
+    fee_amt,
+    wage_amt + fee_amt,
+    'held',
+    'Digital escrow funded for "' || g.title || '".'
+  );
+
+  insert into notifications (user_id, body, kind, link)
+  values (
+    a.student_id,
+    '🔒 Digital Escrow Funded: ₱' || wage_amt::text || ' wage is secured in escrow for "' || g.title || '" via ' || clean_ch || ' (Ref: ' || clean_ref || ').',
+    'pay',
+    'app:' || a.id::text
+  );
+
+  return json_build_object(
+    'ok', true,
+    'application_id', a.id,
+    'escrow_status', 'held',
+    'escrow_amount', wage_amt,
+    'escrow_fee_php', fee_amt,
+    'total_php', wage_amt + fee_amt
+  );
+end $$;
+grant execute on function fund_application_escrow(bigint, text, text, text, numeric, boolean) to authenticated;
+
+drop function if exists complete_application_with_escrow(bigint, numeric, int, int, int, text, text[], text, text, text);
+create or replace function complete_application_with_escrow(
+  p_app_id bigint,
+  p_actual_hours numeric default null,
+  p_rq int default 5,
+  p_rp int default 5,
+  p_ra int default 5,
+  p_feedback text default null,
+  p_endorsed text[] default '{}',
+  p_override_note text default null,
+  p_pay_method text default null,
+  p_pay_ref text default null
+) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  a applications;
+  g gigs;
+  aw_start int;
+  aw_end int;
+  manila_now timestamp := now() at time zone 'Asia/Manila';
+  manila_date date := manila_now::date;
+  manila_min int := extract(hour from manila_now)::int * 60 + extract(minute from manila_now)::int;
+  override_txt text := trim(coalesce(p_override_note, ''));
+  clean_pm text := nullif(trim(coalesce(p_pay_method, '')), '');
+  clean_pr text := nullif(trim(coalesce(p_pay_ref, '')), '');
+  has_escrow boolean;
+  settle_fee boolean := false;
+  release_wages boolean := false;
+  final_wage numeric := 0;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into a from applications where id = p_app_id for update;
+  if a.id is null then raise exception 'Application not found'; end if;
+  select * into g from gigs where id = a.gig_id;
+  if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
+  if a.status <> 'Accepted' or coalesce(a.no_show, false) then
+    raise exception 'Only Accepted non-absent workers can be marked Completed';
+  end if;
+
+  if override_txt = '' then override_txt := trim(coalesce(a.check_in_override_note, '')); end if;
+  if a.checked_in is null and length(override_txt) < 8 then
+    raise exception 'Verify Check-in PIN or record an 8+ character attendance confirmation note first';
+  end if;
+
+  select aw.start_min, aw.end_min into aw_start, aw_end
+  from app_window_minutes(g, a.availability, a.avail_start, a.avail_end, a.assigned_start, a.assigned_end) aw;
+  if (g.work_date > manila_date or (g.work_date = manila_date and manila_min < aw_end - 15))
+     and length(override_txt) < 8 then
+    raise exception 'Cannot complete shift more than 15 minutes before scheduled end without a written exception note';
+  end if;
+
+  if p_rq < 1 or p_rq > 5 or p_rp < 1 or p_rp > 5 or p_ra < 1 or p_ra > 5 then
+    raise exception 'Ratings must be between 1 and 5';
+  end if;
+
+  has_escrow := coalesce(a.escrow_status, 'none') = 'held';
+  release_wages := has_escrow or (clean_pm is not null and clean_pr is not null);
+  settle_fee := (has_escrow and coalesce(a.escrow_fee_php, 0) >= 20) or coalesce(a.fee_paid, false);
+  final_wage := coalesce(
+    a.escrow_amount,
+    case when coalesce(g.comp_type, 'hourly') = 'fixed' then round(g.rate)
+         else round(g.rate * coalesce(p_actual_hours, greatest(0.5, round(((aw_end - aw_start)::numeric / 60.0), 2))))
+    end
+  );
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update applications
+  set status = 'Completed',
+      actual_hours = coalesce(p_actual_hours, a.actual_hours, greatest(0.5, round(((aw_end - aw_start)::numeric / 60.0), 2))),
+      rating_quality = p_rq,
+      rating_punctuality = p_rp,
+      rating_attitude = p_ra,
+      feedback = nullif(trim(coalesce(p_feedback, '')), ''),
+      endorsed = coalesce(p_endorsed, '{}'),
+      check_in_override_note = case when length(override_txt) >= 8 then left(override_txt, 240) else a.check_in_override_note end,
+      escrow_status = case when has_escrow then 'released' else coalesce(a.escrow_status, 'none') end,
+      escrow_released_at = case when has_escrow then now() else a.escrow_released_at end,
+      pay_status = case when release_wages then 'paid' else a.pay_status end,
+      pay_method = case when release_wages then coalesce(clean_pm, a.escrow_channel, 'GCash') else a.pay_method end,
+      pay_ref = case when release_wages then coalesce(clean_pr, a.escrow_ref) else a.pay_ref end,
+      paid_at = case when release_wages then coalesce(a.paid_at, now()) else a.paid_at end,
+      fee_paid = settle_fee
+  where id = a.id;
+
+  if release_wages then
+    insert into escrow_transactions (application_id, gig_id, employer_id, student_id, kind, channel, reference, wages_php, fee_php, total_php, status, note)
+    values (
+      a.id,
+      g.id,
+      g.employer_id,
+      a.student_id,
+      'escrow_release',
+      coalesce(clean_pm, a.escrow_channel, 'GCash'),
+      coalesce(clean_pr, a.escrow_ref),
+      final_wage,
+      case when settle_fee then 20 else 0 end,
+      final_wage + case when settle_fee then 20 else 0 end,
+      'released',
+      case when has_escrow then 'Released held escrow wages & settled platform fee upon completion.'
+           else 'Direct payout recorded upon completion.' end
+    );
+    insert into notifications (user_id, body, kind, link)
+    values (
+      a.student_id,
+      '💸 Escrow Released! Your shift "' || g.title || '" is Completed and ₱' || final_wage::text || ' payout was recorded (' || coalesce(clean_pm, a.escrow_channel, 'GCash') || '). Confirm receipt in Earnings.',
+      'pay',
+      'app:' || a.id::text
+    );
+  end if;
+
+  return json_build_object(
+    'ok', true,
+    'application_id', a.id,
+    'status', 'Completed',
+    'escrow_released', has_escrow,
+    'pay_status', case when release_wages then 'paid' else a.pay_status end,
+    'fee_paid', settle_fee
+  );
+end $$;
+grant execute on function complete_application_with_escrow(bigint, numeric, int, int, int, text, text[], text, text, text) to authenticated;
+
+drop function if exists settle_employer_fees_atomic(bigint[], text, text, text, boolean);
+create or replace function settle_employer_fees_atomic(
+  p_app_ids bigint[],
+  p_channel text,
+  p_ref text,
+  p_session_id text default null,
+  p_verified_online boolean default false
+) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  clean_ch text := trim(coalesce(p_channel, ''));
+  clean_ref text := trim(coalesce(p_ref, ''));
+  clean_sid text := nullif(trim(coalesce(p_session_id, '')), '');
+  target_ids bigint[];
+  settled_cnt int := 0;
+  total_fee numeric := 0;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if length(clean_ref) < 6 then raise exception 'Valid payment reference number (min 6 characters) is required'; end if;
+  if clean_ch in ('Bank', 'Bank transfer', 'bank', 'bank transfer') then
+    raise exception 'Bank transfer is disabled; use GCash, Maya, QR Ph, or PayMongo Gateway';
+  end if;
+  if coalesce(array_length(p_app_ids, 1), 0) = 0 then
+    raise exception 'No completed applications selected for fee settlement';
+  end if;
+
+  select array_agg(a.id) into target_ids
+  from applications a
+  join gigs g on g.id = a.gig_id
+  where a.id = any(p_app_ids)
+    and (g.employer_id = uid or is_admin())
+    and a.status = 'Completed'
+    and not coalesce(a.no_show, false)
+    and not coalesce(a.fee_waived, false)
+    and not coalesce(a.fee_paid, false);
+
+  if coalesce(array_length(target_ids, 1), 0) = 0 then
+    return json_build_object('ok', true, 'already_settled', true, 'settled_count', 0, 'total_fee', 0);
+  end if;
+
+  settled_cnt := array_length(target_ids, 1);
+  total_fee := settled_cnt * 20;
+
+  if coalesce(p_verified_online, false) or is_admin() then
+    perform set_config('giglet.trusted_rpc', '1', true);
+    update applications set fee_paid = true where id = any(target_ids);
+  end if;
+
+  insert into escrow_transactions (application_id, gig_id, employer_id, student_id, kind, channel, reference, session_id, wages_php, fee_php, total_php, status, note)
+  select
+    a.id,
+    a.gig_id,
+    g.employer_id,
+    a.student_id,
+    'fee_settlement',
+    clean_ch,
+    clean_ref,
+    clean_sid,
+    0,
+    20,
+    20,
+    case when coalesce(p_verified_online, false) or is_admin() then 'settled' else 'submitted' end,
+    'Platform ₱20 fee settlement (' || array_to_string(target_ids, ',') || ')'
+  from applications a
+  join gigs g on g.id = a.gig_id
+  where a.id = any(target_ids);
+
+  return json_build_object(
+    'ok', true,
+    'settled_count', settled_cnt,
+    'settled_ids', target_ids,
+    'total_fee', total_fee,
+    'marked_paid', (coalesce(p_verified_online, false) or is_admin())
+  );
+end $$;
+grant execute on function settle_employer_fees_atomic(bigint[], text, text, text, boolean) to authenticated;
+
+drop function if exists request_student_cashout(bigint[], text, text, text, text, text);
+create or replace function request_student_cashout(
+  p_app_ids bigint[],
+  p_method text,
+  p_account_name text default null,
+  p_account_num text default null,
+  p_ref text default null,
+  p_note text default null
+) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  clean_m text := trim(coalesce(p_method, ''));
+  clean_name text := trim(coalesce(p_account_name, ''));
+  clean_num text := regexp_replace(coalesce(p_account_num, ''), '\D', '', 'g');
+  clean_ref text := coalesce(nullif(trim(coalesce(p_ref, '')), ''), 'CO-' || to_char(now(), 'YYMMDDHH24MISS'));
+  clean_note text := left(trim(coalesce(p_note, '')), 180);
+  target_ids bigint[];
+  rec record;
+  total_amt numeric := 0;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if clean_m not in ('GCash', 'Maya', 'MariBank', 'Cash') then
+    raise exception 'Unsupported cashout method. Choose GCash, Maya, MariBank, or Cash.';
+  end if;
+  if clean_m <> 'Cash' and (clean_name = '' or length(clean_num) < 10) then
+    raise exception 'Valid account name and 10+ digit wallet number are required for %', clean_m;
+  end if;
+
+  select array_agg(a.id) into target_ids
+  from applications a
+  where a.id = any(p_app_ids)
+    and a.student_id = uid
+    and a.status = 'Completed'
+    and not coalesce(a.no_show, false)
+    and coalesce(a.pay_status, 'unpaid') = 'unpaid';
+
+  if coalesce(array_length(target_ids, 1), 0) = 0 then
+    raise exception 'No eligible unpaid completed shifts found for cashout';
+  end if;
+
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update profiles
+  set payout_method = clean_m,
+      payout_name = case when clean_m = 'Cash' then null else clean_name end,
+      payout_number = case when clean_m = 'Cash' then null else clean_num end
+  where id = uid;
+
+  update applications
+  set cashout_status = 'requested',
+      cashout_ref = clean_ref,
+      cashout_requested_at = now()
+  where id = any(target_ids);
+
+  for rec in
+    select a.id, a.gig_id, g.employer_id, g.title, g.rate, g.comp_type,
+      coalesce(a.actual_hours, greatest(0.5, round(((aw.end_min - aw.start_min)::numeric / 60.0), 2))) as hrs
+    from applications a
+    join gigs g on g.id = a.gig_id
+    cross join lateral app_window_minutes(g, a.availability, a.avail_start, a.avail_end, a.assigned_start, a.assigned_end) aw
+    where a.id = any(target_ids)
+  loop
+    declare w numeric := case when coalesce(rec.comp_type, 'hourly') = 'fixed' then round(rec.rate) else round(rec.rate * rec.hrs) end;
+    begin
+      total_amt := total_amt + w;
+      insert into escrow_transactions (application_id, gig_id, employer_id, student_id, kind, channel, reference, wages_php, fee_php, total_php, status, note)
+      values (rec.id, rec.gig_id, rec.employer_id, uid, 'cashout_request', clean_m, clean_ref, w, 0, w, 'requested', clean_note);
+
+      insert into notifications (user_id, body, kind, link)
+      values (
+        rec.employer_id,
+        '💸 Cash Out Request (' || clean_ref || '): Gigler requested ₱' || w::text || ' via ' || clean_m || case when clean_m = 'Cash' then ' (in-person)' else ' (' || clean_num || ')' end || ' for "' || rec.title || '".',
+        'pay',
+        'gig:' || rec.gig_id::text
+      );
+    end;
+  end loop;
+
+  return json_build_object(
+    'ok', true,
+    'ref', clean_ref,
+    'method', clean_m,
+    'count', array_length(target_ids, 1),
+    'total_php', total_amt,
+    'app_ids', target_ids
+  );
+end $$;
+grant execute on function request_student_cashout(bigint[], text, text, text, text, text) to authenticated;
 
 -- 10. Auto-Promote Platform Admin Accounts (idempotent, safe to re-run)
 insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)

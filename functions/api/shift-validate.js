@@ -3,11 +3,14 @@ import {
   buildShiftCoverageTimeline,
   canAcceptPartialCoverage,
   canMarkGigFullyStaffed,
+  classifyAccountAge,
   computePinAttemptThrottle,
   evaluateApplicantCoverageFit,
   generateCheckInCode,
+  getGigAgePolicy,
   getGigStaffingSettings,
   hydrateGigStaffingForCalc,
+  parseAppTimeWindow,
   sanitizeCoverageForPublic,
   validateGigPostingInput,
   validateScheduleModificationRequest,
@@ -22,9 +25,15 @@ const PIN_FAIL_BUCKETS = new Map();
 async function fetchSupabaseGigById(gigId, token = "") {
   const headers = { apikey: SB_PK, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   let r = await fetch(
-    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,status,description,requirements`,
+    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,age_policy,status,description,requirements`,
     { headers }
   );
+  if (!r.ok) {
+    r = await fetch(
+      `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,status,description,requirements`,
+      { headers }
+    );
+  }
   if (!r.ok) {
     r = await fetch(
       `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,mode,work_date,hours,hours_text,start_time,end_time,slots,rate,comp_type,status,description,requirements`,
@@ -35,6 +44,17 @@ async function fetchSupabaseGigById(gigId, token = "") {
   const rows = await r.json().catch(() => []);
   const row = Array.isArray(rows) ? rows[0] || null : null;
   return row ? hydrateGigStaffingForCalc(row) : null;
+}
+
+async function fetchProfileAgeContext(userId, token) {
+  if (!userId || !token) return null;
+  const r = await fetch(
+    `${SB_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=id,role,birthdate,consent_status`,
+    { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
+  );
+  if (!r.ok) return null;
+  const rows = await r.json().catch(() => []);
+  return Array.isArray(rows) ? rows[0] || null : null;
 }
 
 async function fetchSupabaseAppsForGig(gigId, token) {
@@ -102,6 +122,7 @@ export async function onRequestPost({ request }) {
           ok: check.ok,
           error: check.errors[0] || "",
           errors: check.errors,
+          agePolicy: check.agePolicy,
           schedulingMode: check.schedulingMode,
           simultaneousStaff: check.simultaneousStaff,
           totalWorkerLimit: check.totalWorkerLimit,
@@ -129,7 +150,7 @@ export async function onRequestPost({ request }) {
         if (Array.isArray(rows) && rows.length) timeline = buildCoverageTimelineFromPublicRows(gig, rows);
       }
       let stuAppsRes = await fetch(
-        `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,gigs(id,title,mode,work_date,hours,hours_text,start_time,end_time,scheduling_mode)`,
+        `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,gigs(id,title,mode,work_date,hours,hours_text,start_time,end_time,scheduling_mode,age_policy)`,
         { headers }
       );
       if (!stuAppsRes.ok) {
@@ -139,6 +160,7 @@ export async function onRequestPost({ request }) {
         );
       }
       const stuApps = stuAppsRes.ok ? await stuAppsRes.json().catch(() => []) : [];
+      const studentProfile = await fetchProfileAgeContext(user.id, token);
       const gigLookup = {};
       for (const sa of Array.isArray(stuApps) ? stuApps : []) {
         if (sa?.gigs?.id) gigLookup[sa.gigs.id] = { ...sa.gigs, d: sa.gigs.work_date, t: sa.gigs.title };
@@ -150,6 +172,7 @@ export async function onRequestPost({ request }) {
           timeline: timeline || buildShiftCoverageTimeline(gig, []),
           studentApps: Array.isArray(stuApps) ? stuApps : [],
           gigLookup,
+          studentProfile,
         }
       );
       return Response.json(
@@ -254,6 +277,18 @@ export async function onRequestPost({ request }) {
         assigned_start: body?.startTime || targetApp.assigned_start || targetApp.avail_start,
         assigned_end: body?.endTime || targetApp.assigned_end || targetApp.avail_end,
       };
+      const ap = getGigAgePolicy(gig);
+      const stuProf = await fetchProfileAgeContext(targetApp.student_id, token);
+      if (stuProf) {
+        const ageInfo = classifyAccountAge(stuProf);
+        const win = parseAppTimeWindow(candidate, gig);
+        if (ap === "adults_18_plus" && !ageInfo.isAdult) {
+          return Response.json({ ok: false, error: "This 18+ night/adult shift can only accept verified 18+ workers." }, { status: 409 });
+        }
+        if (ageInfo.isMinor && (win.startMin < 6 * 60 || win.endMin > 20 * 60)) {
+          return Response.json({ ok: false, error: "Minors (15–17) may only be assigned daytime hours before 8:00 PM." }, { status: 409 });
+        }
+      }
       const fit = evaluateApplicantCoverageFit(candidate, gig, gigApps, [], {});
       return Response.json(
         {

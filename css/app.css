@@ -5734,3 +5734,132 @@ body.vip-mode .passport-rank-pill {
   color: #fde68a;
   background: rgba(245, 158, 11, 0.16);
 }
+
+/* Employer Age-Policy Selector & Shift Filter Segmented Toggle */
+.emp-age-toggle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1.5px solid var(--bd);
+  background: var(--pale);
+  margin: 0;
+}
+.emp-age-seg {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 6px 11px;
+  border-radius: 9px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.emp-age-seg:hover {
+  background: color-mix(in srgb, var(--sun) 18%, var(--card));
+}
+.emp-age-seg.active {
+  background: var(--forest-deep);
+  color: #ffffff;
+  border-color: var(--forest-deep);
+  box-shadow: 0 2px 6px rgba(16, 42, 23, 0.18);
+}
+.age-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 6px 0 12px;
+}
+.age-policy-card {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--bd);
+  background: var(--card);
+  cursor: pointer;
+  margin: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.age-policy-card.active {
+  border-color: var(--forest-deep);
+  background: var(--pale);
+}
+.age-policy-card input {
+  width: auto;
+  margin: 3px 0 0;
+  flex: none;
+}
+.age-policy-card span {
+  display: block;
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+.age-policy-card small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 0.74rem;
+}
+@media (max-width: 780px) {
+  .age-policy-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.escrow-box {
+  border: 1.5px solid #16a34a;
+  background: #f0fdf4;
+  color: #14532d;
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+.escrow-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  border: 1px solid #16a34a;
+  background: #dcfce7;
+  color: #14532d;
+  font-variant-numeric: tabular-nums;
+}
+.escrow-badge.released {
+  border-color: var(--forest-deep);
+  background: var(--pale);
+  color: var(--forest-deep);
+}
+:root[data-theme="dark"] .emp-age-seg.active {
+  background: var(--sun);
+  color: #102a17;
+  border-color: var(--sun);
+}
+:root[data-theme="dark"] .age-policy-card.active {
+  border-color: var(--sun);
+}
+:root[data-theme="dark"] .escrow-box {
+  background: rgba(22, 163, 74, 0.16);
+  color: #bbf7d0;
+  border-color: #22c55e;
+}
+:root[data-theme="dark"] .escrow-badge {
+  background: rgba(22, 163, 74, 0.22);
+  color: #bbf7d0;
+  border-color: #22c55e;
+}
+

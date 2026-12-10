@@ -123,6 +123,15 @@ import {
   evaluateWithdrawalNotice,
   evaluateMinorBreakNeed,
   shouldSuppressSelfNotification,
+  AGE_POLICIES,
+  normalizeGigAgePolicy,
+  getGigAgePolicy,
+  isNightOrAdultShift,
+  filterEmployerGigsByShiftCategory,
+  calculateEscrowQuote,
+  canFundEscrow,
+  summarizeEmployerEscrow,
+  computeEmployerFeeSamples,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { encodeQrMatrix, renderQrSvg } from "./qr.js";
@@ -244,8 +253,10 @@ test("inferNotificationTarget routes SQL trigger notifications accurately", () =
   assert.deepEqual(inferNotificationTarget({ body: "New message about Fiesta Booth Assistant", link: "chat:1|stu-1" }, ctx), { type: "chat", thread: "1|stu-1" });
 });
 
-test("payout channels include GCash, Maya (PayMaya), MariBank, Bank transfer, Cash & computePayoutSummary counts accurately", () => {
+test("payout channels include GCash, Maya (PayMaya), MariBank, Cash (excluding Bank transfer) & computePayoutSummary counts accurately", () => {
   assert.ok(PAYOUT_METHODS.some((m) => m.id === "MariBank"));
+  assert.equal(PAYOUT_METHODS.some((m) => /bank transfer/i.test(m.id)), false);
+  assert.equal(normalizePayoutMethod("Bank transfer"), "");
   assert.equal(normalizePayoutMethod("PayMaya"), "Maya (PayMaya)");
   assert.equal(normalizePayoutMethod("seabank"), "MariBank");
   assert.equal(isPayoutConfigured({ payout_method: "Cash", payout_number: "" }), true);
@@ -1754,9 +1765,15 @@ test("hasOverdueUnconfirmedShifts & evaluateGigRemovalAction protect records whi
   assert.equal(evaluateGigRemovalAction(gig, [{ status: "Pending" }], "employer").canDelete, true);
   assert.equal(evaluateGigRemovalAction(gig, [{ status: "Accepted", checked_in: "2027-03-01T08:00:00Z" }], "employer").canDelete, false);
   const completedRes = evaluateGigRemovalAction(gig, [{ status: "Completed", pay_status: "confirmed", fee_paid: true }], "employer");
-  assert.equal(completedRes.canDelete, false);
-  assert.equal(completedRes.shouldArchive, true);
+  assert.equal(completedRes.canDelete, true);
+  assert.equal(completedRes.shouldArchive, false);
+  assert.equal(completedRes.hasCompletedRecords, true);
   assert.equal(completedRes.hasUnsettledObligations, false);
+  assert.ok(completedRes.confirmWarning.length > 0);
+  const escrowRes = evaluateGigRemovalAction(gig, [{ status: "Accepted", escrow_status: "held" }], "employer");
+  assert.equal(escrowRes.canDelete, true);
+  assert.equal(escrowRes.hasHeldEscrow, true);
+  assert.match(escrowRes.confirmWarning, /refund/i);
   assert.equal(evaluateGigRemovalAction(gig, [{ status: "Completed" }], "admin").canDelete, true);
 });
 
@@ -1847,6 +1864,147 @@ test("shouldSuppressSelfNotification blocks employer self-post gig alerts while 
     false
   );
 });
+
+test("age_policy, cross-midnight 18+ shifts, split 8PM curfew, and employer shift filter toggle work consistently", () => {
+  assert.equal(Object.keys(AGE_POLICIES).length, 3);
+  assert.equal(normalizeGigAgePolicy("18+"), "adults_18_plus");
+  assert.equal(normalizeGigAgePolicy("split_curfew"), "split_8pm_adults");
+
+  const minor16 = {
+    role: "student",
+    birthdate: "2011-01-15",
+    consent_status: "approved",
+    consent_parent_id_url: "id.png",
+    consent_parent_selfie_url: "selfie.png",
+    consent_signature_url: "sig.png",
+  };
+  const adult22 = {
+    role: "student",
+    birthdate: "2004-06-01",
+    consent_status: "none",
+  };
+
+  // 18+ cross-midnight shift 22:00 -> 04:00 (6 hrs)
+  const nightGig = {
+    id: 801,
+    t: "Late Event Pack-Up",
+    r: 100,
+    d: "2027-04-20",
+    stt: "22:00",
+    ett: "04:00",
+    age_policy: "adults_18_plus",
+    l: "Koronadal",
+  };
+  const postNight = validateGigPostingInput({
+    title: nightGig.t,
+    description: "Late evening inventory count, packing boxes, and booth pack-up.",
+    requirements: "18+ verified adults, neat attire",
+    mode: "physical",
+    location_address: "Koronadal Public Market Entrance",
+    slots: 2,
+    rate: 100,
+    work_date: nightGig.d,
+    start_time: "22:00",
+    end_time: "04:00",
+    age_policy: "adults_18_plus",
+    affordability_confirmed: true,
+  });
+  assert.equal(postNight.ok, true, (postNight.errors || []).join("; "));
+  const postNightMinorPolicy = validateGigPostingInput({
+    title: nightGig.t,
+    description: "Late evening inventory count, packing boxes, and booth pack-up.",
+    requirements: "Neat attire",
+    mode: "physical",
+    location_address: "Koronadal Public Market Entrance",
+    slots: 2,
+    rate: 100,
+    work_date: nightGig.d,
+    start_time: "22:00",
+    end_time: "04:00",
+    age_policy: "daytime_15_plus",
+    affordability_confirmed: true,
+  });
+  assert.equal(postNightMinorPolicy.ok, false);
+  assert.equal(computeEffectiveHours(nightGig), 6);
+  assert.equal(isNightOrAdultShift(nightGig), true);
+  assert.equal(checkMinorGigSafety(nightGig, minor16).allowed, false);
+  assert.equal(checkMinorGigSafety(nightGig, adult22).allowed, true);
+
+  // Split 8 PM curfew shift: 14:00 -> 23:00
+  const splitGig = {
+    id: 802,
+    t: "Evening Bazaar Helper",
+    r: 80,
+    d: "2027-04-21",
+    stt: "14:00",
+    ett: "23:00",
+    scheduling_mode: "flexible",
+    age_policy: "split_8pm_adults",
+  };
+  assert.equal(getGigAgePolicy(splitGig), "split_8pm_adults");
+  const minorBefore8 = validateStudentShiftSelection(splitGig, { startTime: "14:00", endTime: "19:30" }, { studentProfile: minor16 });
+  assert.equal(minorBefore8.ok, true);
+  const minorPast8 = validateStudentShiftSelection(splitGig, { startTime: "17:00", endTime: "21:30" }, { studentProfile: minor16 });
+  assert.equal(minorPast8.ok, false);
+  const adultPast8 = validateStudentShiftSelection(splitGig, { startTime: "18:00", endTime: "22:00" }, { studentProfile: adult22 });
+  assert.equal(adultPast8.ok, true);
+
+  const daytimeGig = { id: 803, t: "Morning Flyer Booth", r: 75, d: "2027-04-22", stt: "08:00", ett: "12:00", age_policy: "daytime_15_plus" };
+  const allGigs = [nightGig, splitGig, daytimeGig];
+  assert.deepEqual(filterEmployerGigsByShiftCategory(allGigs, "all").map((g) => g.id), [801, 802, 803]);
+  assert.deepEqual(filterEmployerGigsByShiftCategory(allGigs, "adults_night").map((g) => g.id), [801, 802]);
+  assert.deepEqual(filterEmployerGigsByShiftCategory(allGigs, "minor_daytime").map((g) => g.id), [802, 803]);
+});
+
+test("Digital Escrow quote/eligibility, PayMongo session verification, PIN throttle & fee sample contract fields work accurately", () => {
+  const quote = calculateEscrowQuote(320, true, 20);
+  assert.equal(quote.wagePhp, 320);
+  assert.equal(quote.feePhp, 20);
+  assert.equal(quote.totalPhp, 340);
+
+  const gig = { id: 910, eid: "emp-9", r: 80, stt: "08:00", ett: "12:00", hr: 4, ct: "hourly" };
+  const appAccepted = { id: 70, gig_id: 910, status: "Accepted", escrow_status: "none", fee_paid: false };
+  const elig = canFundEscrow(appAccepted, gig);
+  assert.equal(elig.allowed, true);
+  assert.equal(elig.quote.totalPhp, 340);
+
+  const appHeld = { id: 71, gig_id: 910, status: "Accepted", escrow_status: "held", escrow_amount_php: 320, escrow_fee_php: 20 };
+  assert.equal(canFundEscrow(appHeld, gig).allowed, false);
+
+  const escSum = summarizeEmployerEscrow([appHeld, { id: 72, gig_id: 910, status: "Completed", escrow_status: "released", escrow_amount_php: 320, escrow_fee_php: 20 }], [gig], "emp-9");
+  assert.equal(escSum.heldCount, 1);
+  assert.equal(escSum.heldTotalPhp, 340);
+  assert.equal(escSum.releasedCount, 1);
+
+  const pmVerdict = verifyPayMongoCheckoutSessionResult(
+    {
+      payment_intent: { attributes: { status: "succeeded" } },
+      metadata: { uid: "emp-9", kind: "escrow_fund", appId: "70", includeFee: "true", expectedAmountPhp: "340" },
+      line_items: [{ amount: 34000 }],
+      reference_number: "ESC-70-1234",
+    },
+    "emp-9",
+    "escrow_fund"
+  );
+  assert.equal(pmVerdict.ok, true);
+  assert.equal(pmVerdict.paid, true);
+  assert.equal(pmVerdict.appId, 70);
+  assert.equal(pmVerdict.includeFee, true);
+
+  const now = Date.now();
+  const throttleOk = computePinAttemptThrottle([now - 1000, now - 2000], now);
+  assert.equal(throttleOk.locked, false);
+  assert.equal(throttleOk.attemptsRemaining, 3);
+  const throttleLocked = computePinAttemptThrottle([now - 1000, now - 2000, now - 3000, now - 4000, now - 5000], now);
+  assert.equal(throttleLocked.locked, true);
+  assert.equal(throttleLocked.attemptsRemaining, 0);
+  assert.ok(throttleLocked.remainingMinutes >= 14);
+
+  const samples = computeEmployerFeeSamples([1, 2], 20);
+  assert.equal(samples[0].totalFeePhp, 20);
+  assert.equal(samples[1].totalFeePhp, 40);
+});
+
 
 
 

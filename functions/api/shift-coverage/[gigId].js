@@ -11,7 +11,7 @@ const SB_PK = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
 async function fetchSupabaseGigById(gigId, token = "") {
   const headers = { apikey: SB_PK, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   let r = await fetch(
-    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,status,description,requirements`,
+    `${SB_URL}/rest/v1/gigs?id=eq.${gigId}&select=id,employer_id,title,work_date,hours,hours_text,start_time,end_time,slots,simultaneous_staff,total_worker_limit,partial_coverage_accepted,rate,comp_type,scheduling_mode,age_policy,status,description,requirements`,
     { headers }
   );
   if (!r.ok) {

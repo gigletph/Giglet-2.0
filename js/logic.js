@@ -36,29 +36,41 @@ export function parseTimeToken(tok) {
   return h * 60 + mins;
 }
 
-export function parseHoursFromText(hoursText) {
+export function parseHoursFromText(hoursText, allowCrossMidnight = false) {
   if (!hoursText || typeof hoursText !== "string") return null;
   const parts = hoursText.split(/\s*(?:-|–|—|to)\s*/i);
   if (parts.length !== 2) return null;
   const start = parseTimeToken(parts[0]);
-  const end = parseTimeToken(parts[1]);
-  if (start == null || end == null || end <= start) return null;
+  let end = parseTimeToken(parts[1]);
+  if (start == null || end == null) return null;
+  if (end <= start) {
+    if (allowCrossMidnight && end + 1440 > start) {
+      end += 1440;
+    } else {
+      return null;
+    }
+  }
   const hrs = Math.round(((end - start) / 60) * 100) / 100;
   return hrs > 0 && hrs <= 16 ? hrs : null;
 }
 
 export function computeEffectiveHours(gig) {
   if (!gig) return 0;
+  const ap = getGigAgePolicy(gig);
+  const allowCrossMidnight = ap === "adults_18_plus";
   const stt = gig.stt || gig.start_time;
   const ett = gig.ett || gig.end_time;
   if (stt && ett) {
     const s = parseTimeToken(stt);
-    const e = parseTimeToken(ett);
-    if (s != null && e != null && e > s) {
-      return Math.round(((e - s) / 60) * 100) / 100;
+    let e = parseTimeToken(ett);
+    if (s != null && e != null) {
+      if (e <= s && allowCrossMidnight && e + 1440 > s) e += 1440;
+      if (e > s) {
+        return Math.round(((e - s) / 60) * 100) / 100;
+      }
     }
   }
-  const parsed = parseHoursFromText(gig.h || gig.hours_text);
+  const parsed = parseHoursFromText(gig.h || gig.hours_text, allowCrossMidnight);
   if (parsed != null) return parsed;
   return Number(gig.hr ?? gig.hours ?? 0) || 0;
 }
@@ -370,29 +382,18 @@ export const PAYOUT_METHODS = [
     needsAccount: true,
     placeholder: "09XXXXXXXXX",
     hint: "11-digit Maya / PayMaya mobile number",
-    steps: "Open Maya → Send Money (to Maya) or Bank Transfer / InstaPay (to GCash/MariBank).",
+    steps: "Open Maya → Send Money (to Maya) or Wallet Transfer / QR Ph (to GCash/MariBank).",
   },
   {
     id: "MariBank",
     label: "MariBank",
     short: "MariBank",
     icon: "🧡",
-    kind: "bank",
+    kind: "ewallet",
     needsAccount: true,
     placeholder: "11-digit account or 09XXXXXXXXX",
-    hint: "MariBank (SeaBank PH) account or registered mobile number — free InstaPay transfers",
-    steps: "Open MariBank → Transfer → Select GCash, Maya, or Bank via InstaPay (₱0 fee) and enter the exact amount.",
-  },
-  {
-    id: "Bank transfer",
-    label: "Bank transfer",
-    short: "Bank",
-    icon: "🏦",
-    kind: "bank",
-    needsAccount: true,
-    placeholder: "Account number (digits only)",
-    hint: "Any PH bank (BPI, BDO, LandBank, UnionBank, etc.) via InstaPay or PESONet",
-    steps: "Open your banking app → Transfer via InstaPay/PESONet → Enter the account details and exact amount.",
+    hint: "MariBank (SeaBank PH) mobile number or wallet ID — free InstaPay transfers",
+    steps: "Open MariBank → Transfer → Select GCash or Maya via InstaPay (₱0 fee) and enter the exact amount.",
   },
   {
     id: "Cash",
@@ -414,8 +415,8 @@ export function normalizePayoutMethod(method) {
   if (low === "gcash") return "GCash";
   if (low === "maya" || low === "paymaya" || low === "maya (paymaya)") return "Maya (PayMaya)";
   if (low === "maribank" || low === "seabank" || low === "mari bank") return "MariBank";
-  if (low.includes("bank")) return "Bank transfer";
   if (low === "cash") return "Cash";
+  if (low.includes("bank")) return "";
   return s;
 }
 
@@ -739,6 +740,88 @@ export function classifyAccountAge(profile) {
   };
 }
 
+export const AGE_POLICIES = {
+  daytime_15_plus: {
+    id: "daytime_15_plus",
+    label: "15+ Daytime Minor-Friendly (6 AM – 8 PM)",
+    shortLabel: "☀️ 15+ Daytime",
+    badge: "☀️ 15+ Daytime (6 AM–8 PM)",
+    description: "Safe daytime shift between 6:00 AM and 8:00 PM open to verified 15–17 minors and 18+ adults.",
+  },
+  split_8pm_adults: {
+    id: "split_8pm_adults",
+    label: "Split Curfew: 15–17 Before 8 PM · 18+ After 8 PM",
+    shortLabel: "🌓 15–17 <8 PM · 18+ ≥8 PM",
+    badge: "🌓 Split Curfew (8 PM Cutoff)",
+    description: "15–17 minors may apply/cover daytime hours before 8:00 PM; hours past 8:00 PM are strictly 18+ adults only.",
+  },
+  adults_18_plus: {
+    id: "adults_18_plus",
+    label: "18+ Adults Only (Night / Evening Shifts)",
+    shortLabel: "🔞 18+ Adults Only",
+    badge: "🔞 18+ Night / Adult Shift",
+    description: "Strictly 18+ verified adults only. Minors (15–17) cannot apply; supports night & cross-midnight shifts up to 8 hrs.",
+  },
+};
+
+export function normalizeGigAgePolicy(val) {
+  const s = String(val || "").trim().toLowerCase();
+  if (s === "adults_18_plus" || s === "18+" || s === "adults" || s === "night_18_plus") return "adults_18_plus";
+  if (s === "split_8pm_adults" || s === "split_8pm" || s === "split_curfew") return "split_8pm_adults";
+  return "daytime_15_plus";
+}
+
+export function getGigAgePolicy(gig) {
+  if (!gig || typeof gig !== "object") return "daytime_15_plus";
+  const explicit = gig.age_policy ?? gig.ap ?? gig.agePolicy;
+  if (explicit) return normalizeGigAgePolicy(explicit);
+  const req = String(gig.requirements ?? gig.q ?? "");
+  if (/\[AGE:18\+\]/i.test(req)) return "adults_18_plus";
+  if (/\[AGE:SPLIT_8PM\]/i.test(req)) return "split_8pm_adults";
+  return "daytime_15_plus";
+}
+
+export function isNightOrAdultShift(gig) {
+  if (!gig) return false;
+  const ap = getGigAgePolicy(gig);
+  if (ap === "adults_18_plus" || ap === "split_8pm_adults") return true;
+  const stMin = toClockMinutes(String(gig.stt || gig.start_time || ""));
+  const etMin = toClockMinutes(String(gig.ett || gig.end_time || ""));
+  if (stMin != null && (stMin < 6 * 60 || stMin >= 20 * 60)) return true;
+  if (etMin != null && etMin > 20 * 60) return true;
+  if (stMin != null && etMin != null && etMin <= stMin) return true;
+  return false;
+}
+
+export function filterEmployerGigsByShiftCategory(gigs = [], category = "all") {
+  const list = Array.isArray(gigs) ? gigs : [];
+  const cat = String(category || "all").trim().toLowerCase();
+  if (cat === "adults_night") {
+    return list.filter((g) => {
+      if (!g) return false;
+      const ap = getGigAgePolicy(g);
+      const stMin = toClockMinutes(String(g.stt || g.start_time || ""));
+      const etMin = toClockMinutes(String(g.ett || g.end_time || ""));
+      const crosses8pm = (etMin != null && etMin > 20 * 60) || (stMin != null && (stMin < 6 * 60 || stMin >= 20 * 60)) || (stMin != null && etMin != null && etMin <= stMin);
+      return ap === "adults_18_plus" || ap === "split_8pm_adults" || crosses8pm;
+    });
+  }
+  if (cat === "minor_daytime") {
+    return list.filter((g) => {
+      if (!g) return false;
+      const ap = getGigAgePolicy(g);
+      if (ap === "adults_18_plus") return false;
+      if (ap === "split_8pm_adults") return true;
+      const stMin = toClockMinutes(String(g.stt || g.start_time || ""));
+      const etMin = toClockMinutes(String(g.ett || g.end_time || ""));
+      if (stMin != null && stMin < 6 * 60) return false;
+      if (etMin != null && (etMin > 20 * 60 || (stMin != null && etMin <= stMin))) return false;
+      return true;
+    });
+  }
+  return list;
+}
+
 const MINOR_HAZARD_RE =
   /\b(alcohol|liquor|beer|nightclub|clubbing|bar\s+tender|bartender|casino|gambling|betting|welding|chainsaw|scaffolding|rooftop|excavation|chemical|pesticide|overnight|graveyard|night\s*shift|escort|bikini|lingerie|registration\s*fee|placement\s*fee)\b/i;
 
@@ -754,19 +837,30 @@ export function checkMinorGigSafety(gig, profile, sameDayBookedHours = 0) {
 
   const reasons = [];
   if (!gig) return { allowed: false, isMinor: true, reasons: ["Gig not found."] };
+  const ap = getGigAgePolicy(gig);
+  if (ap === "adults_18_plus") {
+    return {
+      allowed: false,
+      isMinor: true,
+      reasons: ["This listing is restricted to 18+ verified adults only (night/adult shift policy)."],
+    };
+  }
   const stMin = toClockMinutes(gig.stt || gig.start_time || "");
   const etMin = toClockMinutes(gig.ett || gig.end_time || "");
   if (stMin != null && stMin < 6 * 60) {
     reasons.push("Minor shifts cannot start before 6:00 AM.");
   }
-  if (etMin != null && etMin > 20 * 60) {
+  if (ap !== "split_8pm_adults" && etMin != null && etMin > 20 * 60) {
     reasons.push("Minor shifts must end by 8:00 PM (daytime curfew).");
   }
+  if (ap === "split_8pm_adults" && getGigSchedulingMode(gig) === "full" && etMin != null && etMin > 20 * 60) {
+    reasons.push("After-8:00 PM hours require 18+ adults; switch to Split-Shift or choose hours ending by 8:00 PM.");
+  }
   const shiftHrs = computeEffectiveHours(gig);
-  if (shiftHrs > 8) {
+  if (ap !== "split_8pm_adults" && shiftHrs > 8) {
     reasons.push("Minors cannot take shifts longer than 8 hours.");
   }
-  if ((Number(sameDayBookedHours) || 0) + shiftHrs > 8) {
+  if ((Number(sameDayBookedHours) || 0) + (ap === "split_8pm_adults" ? 0 : shiftHrs) > 8) {
     reasons.push("Combined gigs on the same day cannot exceed 8 hours for minors.");
   }
   const blob = `${gig.t || gig.title || ""} ${gig.x || gig.description || ""} ${gig.q || gig.requirements || ""}`;
@@ -1678,9 +1772,15 @@ export const PROHIBITED_JOB_CATEGORIES = [
 const BARE_VAGUE_DESC_RE =
   /^(helper\s*needed|need\s*helper|need\s*worker|need\s*staff|looking\s*for\s*helper|urgent\s*hiring|assistant\s*needed|tulong\s*po|dm\s*for\s*details|pm\s*for\s*details|see\s*details|tba|n\/a)\.?$/i;
 
-export function checkProhibitedCategory(text = "") {
+const ISOLATED_LODGING_RE = /\b(hotel\s*room|motel|private\s*bedroom|stay-?in\s*night)\b/i;
+
+export function checkProhibitedCategory(text = "", opts = {}) {
   const s = String(text || "");
+  const agePolicy = normalizeGigAgePolicy(opts?.agePolicy ?? opts?.age_policy);
   for (const cat of PROHIBITED_JOB_CATEGORIES) {
+    if (cat.id === "overnight_isolated" && agePolicy === "adults_18_plus" && !ISOLATED_LODGING_RE.test(s)) {
+      continue;
+    }
     if (cat.re.test(s)) return { prohibited: true, id: cat.id, label: cat.label };
   }
   return { prohibited: false, id: "", label: "" };
@@ -1723,6 +1823,7 @@ export function validateGigPostingInput(input = {}, employerProfile = null, exis
   const simultaneousStaff = Number.isFinite(rawSim) && rawSim > 0 ? Math.round(rawSim) : 0;
   const totalWorkerLimit = Number.isFinite(rawTwl) && rawTwl > 0 ? Math.round(rawTwl) : 0;
   const schedulingMode = normalizeSchedulingMode(input.scheduling_mode ?? input.sm);
+  const agePolicy = normalizeGigAgePolicy(input.age_policy ?? input.ap);
 
   if (employerProfile && employerProfile.email_verified === false) {
     errors.push("Verify your email address first before publishing a gig.");
@@ -1761,13 +1862,37 @@ export function validateGigPostingInput(input = {}, employerProfile = null, exis
     errors.push(`Minimum hourly rate is ₱${MIN_RATE}/hr.`);
   }
   const sMin = toClockMinutes(startTime);
-  const eMin = toClockMinutes(endTime);
+  let eMin = toClockMinutes(endTime);
   let hrs = 0;
-  if (sMin == null || eMin == null || eMin <= sMin) {
+  if (sMin == null || eMin == null) {
     errors.push("Provide valid start and end times (end time must be after start time).");
   } else {
-    hrs = Math.round(((eMin - sMin) / 60) * 100) / 100;
-    if (hrs < 0.5 || hrs > 8) errors.push("Shift length must be between 0.5 and 8 hours.");
+    if (eMin <= sMin) {
+      if (agePolicy === "adults_18_plus" && eMin + 1440 > sMin) {
+        eMin += 1440;
+      } else {
+        errors.push(
+          agePolicy === "adults_18_plus"
+            ? "Provide valid start and end times (night shifts can wrap past midnight up to 8 hours)."
+            : "Provide valid start and end times (end time must be after start time — choose '18+ Adults Only' for cross-midnight night shifts)."
+        );
+      }
+    }
+    if (eMin > sMin) {
+      hrs = Math.round(((eMin - sMin) / 60) * 100) / 100;
+      if (hrs < 0.5 || hrs > 8) errors.push("Shift length must be between 0.5 and 8 hours.");
+      if (agePolicy === "daytime_15_plus" && (sMin < 6 * 60 || eMin > 20 * 60)) {
+        errors.push("Daytime 15+ Minor-Friendly shifts must stay within 6:00 AM – 8:00 PM. Switch to 'Split Curfew (15–17 <8 PM · 18+ ≥8 PM)' or '18+ Adults Only' for shifts after 8:00 PM.");
+      }
+      if (agePolicy === "split_8pm_adults") {
+        if (sMin < 6 * 60) {
+          errors.push("Split Curfew shifts cannot start before 6:00 AM (use 18+ Adults Only for early-morning/graveyard shifts).");
+        }
+        if (eMin > 20 * 60 && schedulingMode !== "flexible") {
+          errors.push("Split Curfew shifts running past 8:00 PM must use Flexible / Split-Shift scheduling so 15–17 workers can take daytime blocks before 8:00 PM and 18+ adults cover after 8:00 PM.");
+        }
+      }
+    }
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate) || workDate < todayIso) {
     errors.push("Pick today or a future shift date.");
@@ -1779,9 +1904,9 @@ export function validateGigPostingInput(input = {}, employerProfile = null, exis
     errors.push("Provide the exact venue/work location (barangay, street, stall, or store name).");
   }
   if (input.affordability_confirmed !== true) {
-    errors.push("Confirm you have funds ready to pay workers directly in full plus ₱20 per completed worker-gig.");
+    errors.push("Confirm you have funds ready to pay workers directly in full or fund Digital Escrow plus ₱20 per completed worker-gig.");
   }
-  const prob = checkProhibitedCategory(`${title} ${desc} ${reqs}`);
+  const prob = checkProhibitedCategory(`${title} ${desc} ${reqs}`, { agePolicy });
   if (prob.prohibited) {
     errors.push(`Prohibited job category blocked: ${prob.label}.`);
   }
@@ -1796,6 +1921,7 @@ export function validateGigPostingInput(input = {}, employerProfile = null, exis
     ok: errors.length === 0,
     errors: [...new Set(errors)],
     flagReasons: safety.risk === "flag" ? safety.reasons : [],
+    agePolicy,
     schedulingMode,
     simultaneousStaff: safeSim,
     totalWorkerLimit: safeTwl,
@@ -2118,11 +2244,14 @@ export function computePinAttemptThrottle(attempts = [], nowMs = Date.now(), max
     .filter((ts) => Number.isFinite(ts) && nowMs - ts < windowMs && ts <= nowMs)
     .sort((a, b) => a - b);
   if (recent.length < maxAttempts) {
+    const remaining = maxAttempts - recent.length;
     return {
       locked: false,
       attemptsUsed: recent.length,
-      remainingAttempts: maxAttempts - recent.length,
+      remainingAttempts: remaining,
+      attemptsRemaining: remaining,
       remainingSeconds: 0,
+      remainingMinutes: 0,
       message: "",
     };
   }
@@ -2130,11 +2259,14 @@ export function computePinAttemptThrottle(attempts = [], nowMs = Date.now(), max
   const remainingMs = Math.max(0, windowMs - (nowMs - oldestBlocking));
   const remainingSeconds = Math.ceil(remainingMs / 1000);
   const mins = Math.max(1, Math.ceil(remainingSeconds / 60));
+  const locked = remainingMs > 0;
   return {
-    locked: remainingMs > 0,
+    locked,
     attemptsUsed: recent.length,
     remainingAttempts: 0,
+    attemptsRemaining: 0,
     remainingSeconds,
+    remainingMinutes: locked ? mins : 0,
     message: `Too many incorrect check-in PIN attempts. Locked for ${mins} minute${mins === 1 ? "" : "s"} — ask your employer to verify your PIN directly.`,
   };
 }
@@ -3211,23 +3343,28 @@ export function getGigSchedulingMode(gig) {
 }
 
 export function minutesToHHMM(mins) {
-  const m = Math.max(0, Math.min(24 * 60, Math.round(Number(mins) || 0)));
-  const h = Math.floor(m / 60);
-  const r = m % 60;
+  const raw = Math.max(0, Math.round(Number(mins) || 0));
+  const wrapped = ((raw % 1440) + 1440) % 1440;
+  const h = Math.floor(wrapped / 60);
+  const r = wrapped % 60;
   return `${String(h).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
 export function getGigBoundsMinutes(gig) {
-  if (!gig) return { startMin: 9 * 60, endMin: 12 * 60, startTime: "09:00", endTime: "12:00", hours: 3 };
+  if (!gig) return { startMin: 9 * 60, endMin: 12 * 60, startTime: "09:00", endTime: "12:00", hours: 3, crossesMidnight: false };
+  const allowCrossMidnight = getGigAgePolicy(gig) === "adults_18_plus";
   let startMin = parseTimeToken(gig.stt || gig.start_time);
   let endMin = parseTimeToken(gig.ett || gig.end_time);
-  if (startMin == null || endMin == null || endMin <= startMin) {
+  if (startMin == null || endMin == null || (endMin <= startMin && !allowCrossMidnight)) {
     const ht = String(gig.h || gig.hours_text || "");
     const parts = ht.split(/\s*(?:-|–|—|to)\s*/i);
     if (parts.length === 2) {
       startMin = parseTimeToken(parts[0]);
       endMin = parseTimeToken(parts[1]);
     }
+  }
+  if (startMin != null && endMin != null && endMin <= startMin && allowCrossMidnight && endMin + 1440 - startMin >= 30 && endMin + 1440 - startMin <= 480) {
+    endMin += 1440;
   }
   if (startMin == null || endMin == null || endMin <= startMin) {
     startMin = 9 * 60;
@@ -3240,6 +3377,7 @@ export function getGigBoundsMinutes(gig) {
     startTime: minutesToHHMM(startMin),
     endTime: minutesToHHMM(endMin),
     hours: Math.round(((endMin - startMin) / 60) * 100) / 100,
+    crossesMidnight: endMin > 1440,
   };
 }
 
@@ -3260,13 +3398,18 @@ export function parseAppTimeWindow(app, gig = null) {
   let eMin = parseTimeToken(app.assigned_end || app.avail_end || app.end_time);
   let source = app.assigned_start ? "assigned" : app.avail_start ? "selected" : "availability";
 
-  if ((sMin == null || eMin == null || eMin <= sMin) && app.availability) {
+  if ((sMin == null || eMin == null || (eMin <= sMin && !bounds.crossesMidnight)) && app.availability) {
     const raw = String(app.availability);
     const rangeMatch = raw.match(/(\d{1,2}(?::\d{2})?\s*(?:AM|PM|NN|MN)?)\s*(?:-|–|—|to)\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM|NN|MN)?)/i);
     if (rangeMatch) {
       sMin = parseTimeToken(rangeMatch[1]);
       eMin = parseTimeToken(rangeMatch[2]);
     }
+  }
+
+  if (bounds.crossesMidnight && sMin != null && eMin != null) {
+    if (sMin < bounds.startMin && sMin + 1440 <= bounds.endMin) sMin += 1440;
+    if (eMin <= sMin && eMin + 1440 <= bounds.endMin) eMin += 1440;
   }
 
   if (sMin == null || eMin == null || eMin <= sMin) {
@@ -3736,11 +3879,35 @@ export function findStudentOverlaps(workDate, startTime, endTime, studentApps = 
 export function validateStudentShiftSelection(gig, selection = {}, opts = {}) {
   const bounds = getGigBoundsMinutes(gig);
   const sm = getGigSchedulingMode(gig);
+  const ap = getGigAgePolicy(gig);
   const startRaw = selection.startTime || selection.avail_start || bounds.startTime;
   const endRaw = selection.endTime || selection.avail_end || bounds.endTime;
-  const sMin = parseTimeToken(startRaw);
-  const eMin = parseTimeToken(endRaw);
+  let sMin = parseTimeToken(startRaw);
+  let eMin = parseTimeToken(endRaw);
+  if (bounds.crossesMidnight && sMin != null && eMin != null) {
+    if (sMin < bounds.startMin && sMin + 1440 <= bounds.endMin) sMin += 1440;
+    if (eMin <= sMin && eMin + 1440 <= bounds.endMin) eMin += 1440;
+  }
   const errors = [];
+
+  if (opts?.studentProfile) {
+    const ageInfo = classifyAccountAge(opts.studentProfile);
+    if (ap === "adults_18_plus") {
+      if (ageInfo.kind === "unverified") {
+        errors.push("Add your birthdate in Profile before applying to 18+ Adult / Night shifts.");
+      } else if (!ageInfo.isAdult) {
+        errors.push("This listing is strictly 18+ Adults Only. Minors (15–17) cannot apply.");
+      }
+    } else if (ageInfo.isMinor && ap === "split_8pm_adults" && sMin != null && eMin != null) {
+      if (sMin < 6 * 60 || eMin > 20 * 60) {
+        errors.push("Minors (15–17) may only apply for hours before 8:00 PM; hours from 8:00 PM onward are strictly 18+ adults only.");
+      }
+    } else if (ageInfo.isMinor && ap === "daytime_15_plus" && sMin != null && eMin != null) {
+      if (sMin < 6 * 60 || eMin > 20 * 60) {
+        errors.push("Minor shifts must stay within 6:00 AM – 8:00 PM.");
+      }
+    }
+  }
 
   if (sMin == null || eMin == null || eMin <= sMin) {
     errors.push("Select a valid start and end time (end must be after start).");
@@ -3968,8 +4135,12 @@ export function validateScheduleModificationRequest(app, gig, newStart, newEnd, 
   }
   const bounds = getGigBoundsMinutes(gig);
   const sm = getGigSchedulingMode(gig);
-  const sMin = parseTimeToken(newStart);
-  const eMin = parseTimeToken(newEnd);
+  let sMin = parseTimeToken(newStart);
+  let eMin = parseTimeToken(newEnd);
+  if (bounds.crossesMidnight && sMin != null && eMin != null) {
+    if (sMin < bounds.startMin && sMin + 1440 <= bounds.endMin) sMin += 1440;
+    if (eMin <= sMin && eMin + 1440 <= bounds.endMin) eMin += 1440;
+  }
   if (sMin == null || eMin == null || eMin <= sMin) {
     return { ok: false, reason: "New end time must be after start time." };
   }
@@ -4035,11 +4206,14 @@ export function hydrateGigStaffingForCalc(gig) {
   const twlRaw = gig.total_worker_limit ?? gig.twl ?? (tagMatch ? Number(tagMatch[1]) : gig.slots ?? gig.n);
   const twl = Math.max(1, Number(twlRaw ?? sim) || sim);
   const pca = Boolean(gig.partial_coverage_accepted || gig.pca || (tagMatch && tagMatch[3]));
+  const agePolicy = getGigAgePolicy(gig);
   return {
     ...gig,
     simultaneous_staff: sim,
     total_worker_limit: twl,
     partial_coverage_accepted: pca,
+    age_policy: agePolicy,
+    ap: agePolicy,
     d: gig.work_date ?? gig.d,
     n: sim,
     sim,
@@ -4090,6 +4264,8 @@ export function verifyPayMongoCheckoutSessionResult(attrs, expectedUserId, expec
     amountPhp,
     gigsCount: Number(meta.gigsCount || 0) || 0,
     appId: Number(meta.appId || 0) || 0,
+    gigId: Number(meta.gigId || 0) || 0,
+    includeFee: meta.includeFee === false || meta.includeFee === "false" ? false : true,
     referenceNumber: String(attrs.reference_number || meta.ref || ""),
     metadata: meta,
   };
@@ -4278,11 +4454,74 @@ export function hasOverdueUnconfirmedShifts(apps = [], gigs = [], employerId = "
   };
 }
 
+export function calculateEscrowQuote(wagePhp = 0, includeFee = true, feePerGig = FEE) {
+  const wage = Math.max(0, Math.round((Number(wagePhp) || 0) * 100) / 100);
+  const fee = includeFee ? Math.max(0, Math.round((Number(feePerGig) || FEE) * 100) / 100) : 0;
+  return {
+    wagePhp: wage,
+    feePhp: fee,
+    totalPhp: Math.round((wage + fee) * 100) / 100,
+    includeFee: Boolean(includeFee),
+  };
+}
+
+export function canFundEscrow(app, gig = null) {
+  if (!app) return { allowed: false, reason: "Application not found." };
+  if (app.no_show) return { allowed: false, reason: "Absent / no-show workers cannot use escrow." };
+  if (app.status !== "Accepted") {
+    return { allowed: false, reason: "Accept the worker first before locking Digital Escrow." };
+  }
+  const st = String(app.escrow_status || "none").toLowerCase();
+  if (st === "held") return { allowed: false, reason: "Digital Escrow is already held for this shift." };
+  if (st === "released") return { allowed: false, reason: "Digital Escrow was already released upon completion." };
+  const wagePhp = gig ? calculateApplicationPay(app, gig) : 0;
+  return {
+    allowed: true,
+    reason: "",
+    quote: calculateEscrowQuote(wagePhp, !app.fee_paid && !app.fee_waived, FEE),
+  };
+}
+
+export function summarizeEmployerEscrow(apps = [], gigs = [], employerId = "") {
+  const gigMap = new Map((Array.isArray(gigs) ? gigs : []).filter(Boolean).map((g) => [Number(g.id), g]));
+  let heldCount = 0;
+  let heldWagesPhp = 0;
+  let heldFeesPhp = 0;
+  let releasedCount = 0;
+  let releasedTotalPhp = 0;
+  for (const a of Array.isArray(apps) ? apps : []) {
+    if (!a) continue;
+    const g = gigMap.get(Number(a.gig_id));
+    if (!g) continue;
+    const eid = g.eid ?? g.employer_id;
+    if (employerId && eid !== employerId) continue;
+    const st = String(a.escrow_status || "none").toLowerCase();
+    const wAmt = Number(a.escrow_amount_php ?? 0) || calculateApplicationPay(a, g);
+    const fAmt = Number(a.escrow_fee_php ?? (a.escrow_fee_included ? FEE : 0)) || 0;
+    if (st === "held") {
+      heldCount += 1;
+      heldWagesPhp += wAmt;
+      heldFeesPhp += fAmt;
+    } else if (st === "released") {
+      releasedCount += 1;
+      releasedTotalPhp += wAmt + fAmt;
+    }
+  }
+  return {
+    heldCount,
+    heldWagesPhp: Math.round(heldWagesPhp * 100) / 100,
+    heldFeesPhp: Math.round(heldFeesPhp * 100) / 100,
+    heldTotalPhp: Math.round((heldWagesPhp + heldFeesPhp) * 100) / 100,
+    releasedCount,
+    releasedTotalPhp: Math.round(releasedTotalPhp * 100) / 100,
+  };
+}
+
 export function evaluateGigRemovalAction(gig, gigApps = [], roleName = "employer") {
   if (!gig) return { canDelete: false, shouldArchive: false, blockedReason: "Gig not found." };
   const list = Array.isArray(gigApps) ? gigApps : [];
   if (roleName === "admin") {
-    return { canDelete: true, shouldArchive: false, blockedReason: "" };
+    return { canDelete: true, shouldArchive: false, blockedReason: "", hasCompletedRecords: false, hasUnsettledObligations: false, hasHeldEscrow: false, confirmWarning: "" };
   }
   const hasActiveCheckedIn = list.some((a) => a.status === "Accepted" && a.checked_in && !a.no_show);
   if (hasActiveCheckedIn) {
@@ -4290,31 +4529,42 @@ export function evaluateGigRemovalAction(gig, gigApps = [], roleName = "employer
       canDelete: false,
       shouldArchive: false,
       blockedReason: "A worker has already checked in for this shift — confirm completion or log an attendance/no-show outcome first.",
+      hasCompletedRecords: false,
+      hasUnsettledObligations: false,
+      hasHeldEscrow: false,
+      confirmWarning: "",
     };
   }
-  const hasSealedRecords = list.some(
+  const hasCompletedRecords = list.some(
     (a) =>
       a.status === "Completed" ||
       a.checked_in ||
       ["paid", "confirmed"].includes(String(a.pay_status || "unpaid").toLowerCase()) ||
       Boolean(a.fee_paid)
   );
-  if (hasSealedRecords) {
-    const hasUnsettledObligations = list.some(
-      (a) =>
-        a.status === "Completed" &&
-        (String(a.pay_status || "unpaid").toLowerCase() !== "confirmed" || (!a.fee_paid && !a.fee_waived))
-    );
-    return {
-      canDelete: false,
-      shouldArchive: true,
-      hasUnsettledObligations,
-      blockedReason: hasUnsettledObligations
-        ? "This gig has completed worker payouts or ₱20 platform fees not yet settled — settle them first, or archive it to keep records intact."
-        : "This completed previous gig has verified Passport/payment records that remain sealed for the worker — archive it to remove it from your active listings.",
-    };
+  const hasUnsettledObligations = list.some(
+    (a) =>
+      a.status === "Completed" &&
+      (String(a.pay_status || "unpaid").toLowerCase() !== "confirmed" || (!a.fee_paid && !a.fee_waived))
+  );
+  const hasHeldEscrow = list.some((a) => String(a.escrow_status || "").toLowerCase() === "held");
+  let confirmWarning = "";
+  if (hasHeldEscrow) {
+    confirmWarning = "This listing currently holds active Digital Escrow funds — deleting it will refund held escrow back to the employer and remove all shift records.";
+  } else if (hasUnsettledObligations) {
+    confirmWarning = "Note: This completed gig still has an unconfirmed worker payout or ₱20 platform fee. Deleting removes the listing and clears active records cleanly.";
+  } else if (hasCompletedRecords) {
+    confirmWarning = "Deleting this completed gig removes the listing from your dashboard and Gig Board cleanly.";
   }
-  return { canDelete: true, shouldArchive: false, blockedReason: "" };
+  return {
+    canDelete: true,
+    shouldArchive: false,
+    blockedReason: "",
+    hasCompletedRecords,
+    hasUnsettledObligations,
+    hasHeldEscrow,
+    confirmWarning,
+  };
 }
 
 function manilaHHMM(ms) {
@@ -4366,7 +4616,7 @@ export function evaluateCheckOutTiming(app, gig, nowDate = new Date()) {
   }
 
   const schedStartMs = Date.parse(`${dStr}T${win.startTime}:00+08:00`);
-  const schedEndMs = Date.parse(`${dStr}T${win.endTime}:00+08:00`);
+  const schedEndMs = schedStartMs + Math.max(0, win.endMin - win.startMin) * 60000;
   const checkedInMs = app.checked_in ? Date.parse(String(app.checked_in)) : NaN;
   const startRefMs = Number.isFinite(checkedInMs) ? Math.max(checkedInMs, schedStartMs - 30 * 60000) : schedStartMs;
   const earlyMinutes = Number.isFinite(schedEndMs) ? Math.max(0, Math.round((schedEndMs - outMs) / 60000)) : 0;

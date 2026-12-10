@@ -392,7 +392,7 @@ export function buildSsrMainHtml(pathname = "/", dynamicData = {}) {
         <ul>
           <li><b>100% wages kept:</b> If a gig offers ₱90/hr for 4 hours (₱360), you earn the full ₱360.</li>
           <li><b>Wage floor:</b> Giglet enforces a ₱65/hr platform minimum aligned with current Region XII general floor guidelines (₱0 commission taken).</li>
-          <li><b>Direct payout channels:</b> Paid directly via GCash, Maya, MariBank, Bank, or Cash. Wallet/InstaPay transfer charges depend on your chosen e-wallet, never a Giglet cut.</li>
+          <li><b>Direct payout channels:</b> Paid directly via GCash, Maya, MariBank, or Cash. Wallet/InstaPay transfer charges depend on your chosen e-wallet, never a Giglet cut.</li>
         </ul>
       </div>
       <div class="card">
