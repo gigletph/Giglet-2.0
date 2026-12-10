@@ -61,7 +61,15 @@ import {
   hasCrossRoleConflict,
   validatePassportStamps,
   formatTrustDisplay,
+  DEFAULT_EMAIL_BRANDING,
+  normalizeEmailBranding,
   buildAuthEmailTemplates,
+  buildBrandedNotificationEmailHtml,
+  computeVerificationProgress,
+  DEFAULT_ALERT_PREFS,
+  normalizeAlertPrefs,
+  doesGigMatchAlertPrefs,
+  buildGigBroadcastMessage,
   buildGatewayPaymentSummary,
   buildSouthCotabatoPayInsights,
   PRIVATE_VENUE_TAG,
@@ -149,6 +157,7 @@ const S = {
   recent: JSON.parse(ls("recent", "[]") || "[]"),
   band: ls("band", ""),
   verifyDismissed: false,
+  emailBranding: normalizeEmailBranding(readStore("email_branding", DEFAULT_EMAIL_BRANDING)),
 };
 
 const ADMIN_EMAILS = new Set(["usegiglet.ph+admin@gmail.com", "admin@giglet.site"]);
@@ -214,6 +223,11 @@ let POST_MAP = null;
 let POST_MARKER = null;
 let FOCUS_GIG_ID = null;
 let PIN_SPOT_MODE = false;
+let RT_CHANNEL = null;
+let RT_UID = null;
+let ACTIVE_ALERT_BANNERS = [];
+let EMAIL_STUDIO_TAB = "confirmSignup";
+let EMAIL_BRANDING_DRAFT = null;
 let sb = null;
 
 const ukey = (k) => `${k}_${S.user?.id || "guest"}`;
@@ -325,6 +339,564 @@ function saveClassSchedule(e) {
   render();
 }
 
+/* ---------- Email Branding, Instant Gig Alerts, Verification Tracker & Two-Way Broadcast ---------- */
+const getEmailBranding = () => normalizeEmailBranding(S.emailBranding || readStore("email_branding", DEFAULT_EMAIL_BRANDING));
+
+function saveEmailBrandingLocal(val) {
+  const clean = normalizeEmailBranding(val);
+  S.emailBranding = clean;
+  writeStore("email_branding", clean);
+  return clean;
+}
+
+const getAlertPrefs = () => {
+  const saved = S.p?.app_state?.alertPrefs || readStore(ukey("alert_prefs"), null) || {};
+  return normalizeAlertPrefs(saved, S.p);
+};
+
+async function saveAlertPrefs(partial = {}, opts = {}) {
+  const current = getAlertPrefs();
+  const next = normalizeAlertPrefs({ ...current, ...partial }, { ...S.p, gig_alerts: typeof partial.email === "boolean" ? partial.email : S.p?.gig_alerts });
+  writeStore(ukey("alert_prefs"), next);
+  if (S.p) {
+    S.p.app_state = { ...(S.p.app_state || {}), alertPrefs: next };
+  }
+  if (sb && S.user && typeof partial.email === "boolean" && S.p && partial.email !== S.p.gig_alerts) {
+    const res = await sb.from("profiles").update({ gig_alerts: partial.email }).eq("id", S.user.id);
+    if (!res.error) S.p.gig_alerts = partial.email;
+  }
+  syncCloudBackup(true);
+  if (!opts.silent) toast("⚡ Instant Gig Alert preferences saved!");
+  return next;
+}
+
+function playAlertChime() {
+  try {
+    if (!getAlertPrefs().sound) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    const now = ctx.currentTime;
+    [587.33, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.26);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 700);
+  } catch {}
+}
+
+function triggerBrowserPush(title, body, targetUrl = "/notifications") {
+  try {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    if (!getAlertPrefs().push) return;
+    const n = new Notification(title, {
+      body: String(body || "").slice(0, 180),
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+    });
+    n.onclick = () => {
+      try {
+        window.focus();
+        if (targetUrl && targetUrl.startsWith("/")) go(targetUrl.slice(1) || "notifications");
+      } catch {}
+      n.close();
+    };
+  } catch {}
+}
+
+async function requestBrowserPushPermission() {
+  if (!("Notification" in window)) {
+    return toast("Browser push notifications are not supported on this device — in-app Instant Alerts remain active!");
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm === "granted") {
+      await saveAlertPrefs({ push: true }, { silent: true });
+      toast("🔔 Browser Push Alerts enabled! You'll get instant pings even on background tabs.");
+      showInstantAlertBanner({
+        id: "push-ready-" + Date.now(),
+        title: "🔔 Instant Push Alerts Active!",
+        body: "You'll be alerted immediately when matching South Cotabato gigs or employer updates arrive.",
+        actionLabel: "View Alerts",
+        onAction: () => notes(),
+      });
+    } else if (perm === "denied") {
+      await saveAlertPrefs({ push: false }, { silent: true });
+      toast("Browser permission was blocked. Enable Notifications in site settings to turn Push back on.");
+    } else {
+      toast("Notification permission dismissed.");
+    }
+    render();
+  } catch {
+    toast("Could not request browser permission.");
+  }
+}
+
+function renderInstantBannerHost() {
+  let host = $("#instant-alert-host");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "instant-alert-host";
+    host.className = "instant-alert-stack";
+    host.setAttribute("aria-live", "polite");
+    document.body.appendChild(host);
+  }
+  if (!ACTIVE_ALERT_BANNERS.length) {
+    host.innerHTML = "";
+    return;
+  }
+  host.innerHTML = ACTIVE_ALERT_BANNERS.map(
+    (b) => `<div class="instant-alert-toast" role="status">
+      <div class="instant-alert-icon">${esc(b.icon || "⚡")}</div>
+      <div class="instant-alert-body">
+        <div class="instant-alert-title">${esc(b.title || "Instant Gig Alert")}</div>
+        <div class="instant-alert-msg">${esc(b.body || "")}</div>
+        <div class="instant-alert-actions">
+          ${b.gigId ? `<button type="button" class="btn sm sun" onclick="openInstantBannerTarget('${escJsAttr(b.id)}',${Number(b.gigId)})">${esc(b.actionLabel || "View Gig →")}</button>` : b.noteId ? `<button type="button" class="btn sm sun" onclick="openInstantBannerTarget('${escJsAttr(b.id)}',0,${Number(b.noteId)})">${esc(b.actionLabel || "Open →")}</button>` : ""}
+          <button type="button" class="btn sm alt" onclick="dismissInstantBanner('${escJsAttr(b.id)}')">Dismiss</button>
+        </div>
+      </div>
+    </div>`
+  ).join("");
+}
+
+function dismissInstantBanner(id) {
+  ACTIVE_ALERT_BANNERS = ACTIVE_ALERT_BANNERS.filter((x) => x.id !== id);
+  renderInstantBannerHost();
+}
+
+function openInstantBannerTarget(bannerId, gigId = 0, noteId = 0) {
+  dismissInstantBanner(bannerId);
+  if (gigId && gg(gigId)) return detail(gigId);
+  if (noteId) return openN(noteId);
+  notes();
+}
+
+function showInstantAlertBanner(item) {
+  const id = String(item?.id || "al-" + Date.now());
+  if (ACTIVE_ALERT_BANNERS.some((x) => x.id === id)) return;
+  ACTIVE_ALERT_BANNERS = [{ ...item, id }, ...ACTIVE_ALERT_BANNERS].slice(0, 3);
+  renderInstantBannerHost();
+  setTimeout(() => dismissInstantBanner(id), 9500);
+}
+
+function handleRealtimeNotification(row) {
+  if (!row || !row.id) return;
+  if (S.notes.some((x) => x.id === row.id)) return;
+  S.notes = [row, ...S.notes].slice(0, 50);
+  chrome();
+  if (route() === "notifications" && !$("#mod")) render();
+  const prefs = getAlertPrefs();
+  const tgt = inferNotificationTarget(row, { gigs: S.gigs, apps: S.apps, msgs: S.msgs, role: role() });
+  const icon = tgt.type === "gig" || tgt.type === "gigs" ? "📢" : tgt.type === "chat" ? "💬" : tgt.type === "pay" ? "💸" : tgt.type === "verify" ? "✅" : "🔔";
+  const title = tgt.type === "gig" ? "Instant Gig Alert!" : tgt.type === "app" ? "Application Dispatch" : tgt.type === "alerts" ? "Nearby Gigler Alert" : "Giglet Live Alert";
+  if (prefs.inApp) {
+    showInstantAlertBanner({
+      id: `note-${row.id}`,
+      icon,
+      title,
+      body: row.body,
+      noteId: row.id,
+      gigId: tgt.type === "gig" ? tgt.id : 0,
+      actionLabel: tgt.type === "gig" ? "View Gig →" : "Open →",
+    });
+  }
+  playAlertChime();
+  triggerBrowserPush(title, row.body, "/notifications");
+}
+
+function handleRealtimeGig(row) {
+  if (!row || !row.id) return;
+  const mapped = {
+    id: row.id,
+    eid: row.employer_id,
+    t: row.title,
+    c: row.category,
+    m: row.municipality,
+    loc: row.location_address || "",
+    lat: row.lat != null ? Number(row.lat) : null,
+    lng: row.lng != null ? Number(row.lng) : null,
+    d: row.work_date,
+    h: row.hours_text,
+    hr: +row.hours,
+    r: +row.rate,
+    n: row.slots,
+    p: row.perks || "—",
+    q: row.requirements || "—",
+    x: row.description || "",
+    st: row.status,
+    f: !!row.featured,
+    mode: row.mode || "physical",
+    rs: row.review_status || "approved",
+    rn: row.review_note || "",
+    stt: row.start_time,
+    ett: row.end_time,
+    dl: row.application_deadline || "",
+    ac: !!row.affordability_confirmed,
+  };
+  const idx = S.gigs.findIndex((g) => g.id === mapped.id);
+  if (idx >= 0) S.gigs[idx] = mapped;
+  else S.gigs = [mapped, ...S.gigs];
+
+  if (route() === "gigs" && !$("#mod")) render();
+
+  if (idx < 0 && role() === "student") {
+    const prefs = getAlertPrefs();
+    if (doesGigMatchAlertPrefs(mapped, prefs, S.p, { todayIso: tdy() })) {
+      const empName = en(mapped);
+      const msg = `${mapped.t} · ${mapped.mode === "online" ? "Online" : mapped.m} · ₱${mapped.r}/hr (${empName})`;
+      if (prefs.inApp) {
+        showInstantAlertBanner({
+          id: `gig-${mapped.id}`,
+          icon: "⚡",
+          title: "Instant Match: New Gig Posted!",
+          body: msg,
+          gigId: mapped.id,
+          actionLabel: "Apply Now →",
+        });
+      }
+      playAlertChime();
+      triggerBrowserPush("New Gig on Giglet!", msg, "/gigs");
+    }
+  }
+}
+
+function stopRealtimeAlerts() {
+  if (RT_CHANNEL && sb) {
+    try { sb.removeChannel(RT_CHANNEL); } catch {}
+  }
+  RT_CHANNEL = null;
+  RT_UID = null;
+}
+
+function initRealtimeAlerts() {
+  if (!sb || !S.user?.id) {
+    stopRealtimeAlerts();
+    return;
+  }
+  if (RT_UID === S.user.id && RT_CHANNEL) return;
+  stopRealtimeAlerts();
+  RT_UID = S.user.id;
+  try {
+    RT_CHANNEL = sb
+      .channel(`giglet-live-${S.user.id}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${S.user.id}` },
+        (payload) => handleRealtimeNotification(payload?.new)
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "gigs" },
+        (payload) => handleRealtimeGig(payload?.new)
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "applications" },
+        async () => {
+          const watchApps = route() === "student" || route() === "employer";
+          const changed = await refreshLive(true);
+          chrome();
+          if (changed && watchApps && !$("#mod") && !dirty()) render();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "messages" },
+        async () => {
+          await refreshLive(false);
+          chrome();
+          if (route() === "inbox" && !$("#mod")) pollInbox();
+        }
+      )
+      .subscribe();
+  } catch {}
+}
+
+async function toggleAlertPref(key, checked) {
+  if (key === "push" && checked) {
+    if ("Notification" in window && Notification.permission !== "granted") {
+      return requestBrowserPushPermission();
+    }
+  }
+  await saveAlertPrefs({ [key]: !!checked }, { silent: true });
+  toast(checked ? `✔ Alert channel enabled` : `Alert channel turned off`);
+  render();
+}
+
+async function saveAlertFilters(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const towns = f.town ? [String(f.town).trim()] : [];
+  const categories = f.category ? [String(f.category).trim()] : [];
+  const minRate = Math.max(MIN_RATE, Number(f.minRate || MIN_RATE));
+  await saveAlertPrefs({
+    towns,
+    categories,
+    minRate,
+    inApp: e.target.elements.inApp ? !!e.target.elements.inApp.checked : true,
+    sound: e.target.elements.sound ? !!e.target.elements.sound.checked : true,
+    email: e.target.elements.email ? !!e.target.elements.email.checked : false,
+  });
+  savePrefs({ ...getPrefs(), town: f.town || "", category: f.category || "", minRate: f.minRate || "" });
+  render();
+}
+
+function testInstantAlert() {
+  showInstantAlertBanner({
+    id: `test-${Date.now()}`,
+    icon: "⚡",
+    title: "Giglet Instant Gig Alert Preview",
+    body: "Sample alert: KCC Booth Assistant · Koronadal City · ₱100/hr — Live alerts trigger immediately when matching gigs are posted!",
+    actionLabel: "Browse Gigs →",
+    gigId: live()[0]?.id || 0,
+  });
+  playAlertChime();
+  triggerBrowserPush("Giglet Instant Alert Test", "Live desktop/mobile alerts are working!");
+}
+
+async function refreshEmailVerificationStatus() {
+  if (!sb) return;
+  try {
+    await sb.auth.refreshSession();
+    const { data, error } = await sb.auth.getUser();
+    if (error) return toast(error.message);
+    if (data?.user) S.user = data.user;
+    if (S.user?.email_confirmed_at) {
+      closeM();
+      confetti(35);
+      toast("✔ Official email verified! Full Giglet features unlocked.");
+      chrome();
+      render();
+    } else {
+      toast("Still awaiting confirmation — open the Giglet Official link in your email inbox (or check Spam), then tap again.");
+    }
+  } catch {
+    toast("Could not check email status right now.");
+  }
+}
+
+async function handleVerifyAction(actionKey) {
+  if (!actionKey) return;
+  if (actionKey === "verify_email") {
+    return verifyModal(S.user?.email || "", !S.user?.email_confirmed_at);
+  }
+  if (actionKey === "setup_dob") return setupModal();
+  if (actionKey === "open_profile") return profile();
+  if (actionKey === "verify_phone") return verifyPhoneModal();
+  if (actionKey === "open_consent") return openConsentNow();
+  if (actionKey === "view_doc" && S.p?.verification_path) return viewC(S.p.verification_path);
+  if (actionKey === "upload_biz_doc") {
+    TB.e = "verify";
+    render();
+    setTimeout(() => document.querySelector(".vfile")?.focus(), 80);
+    return;
+  }
+  if (actionKey === "upload_stu_id") {
+    TB.s = "verify";
+    render();
+    setTimeout(() => document.querySelector(".stu-id-file")?.focus(), 80);
+    return;
+  }
+}
+
+function renderVerificationTracker(compact = false) {
+  if (!S.user || !S.p) return "";
+  const vp = computeVerificationProgress(S.p, S.user, S.cr, { role: role() });
+  const rName = vp.role === "employer" ? "Employer" : "Student";
+  const badgeCls = vp.isFullyVerified ? "v" : vp.canTransact ? "sun" : "warn";
+  const emailConfirmed = !!S.user?.email_confirmed_at;
+
+  if (compact) {
+    return `<div class="card verify-tracker compact" style="margin-top:14px">
+      <div class="verify-tracker-head">
+        <div>
+          <span class="chip ${badgeCls}" style="margin:0 0 4px">✅ ${vp.percent}% Verified (${vp.completedCount}/${vp.totalCount})</span>
+          <h3 style="margin:0">${esc(rName)} Verification Tracker</h3>
+          <p class="note" style="margin:2px 0 0">${esc(vp.statusLabel)}</p>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          ${!emailConfirmed ? `<button type="button" class="btn sm alt" onclick="refreshEmailVerificationStatus()">🔄 Check Email</button>` : ""}
+          <button type="button" class="btn sm sun" onclick="TB.${vp.role === "employer" ? "e" : "s"}='verify';render()">Open Full Tracker →</button>
+        </div>
+      </div>
+      <div class="bar" style="margin:10px 0 8px"><i style="width:${vp.percent}%"></i></div>
+      <div class="verify-compact-pills">
+        ${vp.steps
+          .map((st) => `<button type="button" class="verify-step-badge is-${st.state}" ${st.actionKey ? `onclick="handleVerifyAction('${escJsAttr(st.actionKey)}')"` : ""}>${st.state === "verified" ? "✔" : st.state === "pending" ? "⏳" : st.state === "optional" ? "○" : "!"} ${esc(st.title)}</button>`)
+          .join("")}
+      </div>
+    </div>`;
+  }
+
+  return `<div class="card verify-tracker">
+    <div class="verify-tracker-head">
+      <div>
+        <span class="chip ${badgeCls}" style="margin:0 0 6px">${vp.isFullyVerified ? "✔ 100% Fully Verified" : vp.canTransact ? "✔ Ready to Transact" : "⏳ Verification Steps Needed"}</span>
+        <h2 style="margin:0">✅ ${esc(rName)} Verification Tracker</h2>
+        <p class="note" style="margin:4px 0 0">${esc(vp.statusLabel)}</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <div class="verify-pct-ring"><b>${vp.percent}%</b><span>${vp.completedCount}/${vp.totalCount} steps</span></div>
+        ${!emailConfirmed ? `<button type="button" class="btn sm alt" onclick="refreshEmailVerificationStatus()">🔄 I Verified Email — Refresh</button>` : ""}
+      </div>
+    </div>
+    <div class="bar" style="margin:12px 0 16px"><i style="width:${vp.percent}%"></i></div>
+    <div class="verify-step-list">
+      ${vp.steps
+        .map(
+          (st, idx) => `<div class="verify-step is-${st.state}">
+            <div class="verify-step-num">${st.state === "verified" ? "✔" : st.state === "pending" ? "⏳" : idx + 1}</div>
+            <div class="verify-step-info">
+              <div class="verify-step-title"><b>${esc(st.title)}</b> <span class="verify-step-badge is-${st.state}">${esc(st.statusText)}</span></div>
+              <div class="note">${esc(st.detail)}</div>
+            </div>
+            ${st.actionLabel && st.actionKey ? `<button type="button" class="btn sm ${st.state === "action" ? "sun" : "alt"}" onclick="handleVerifyAction('${escJsAttr(st.actionKey)}')">${esc(st.actionLabel)}</button>` : ""}
+          </div>`
+        )
+        .join("")}
+    </div>
+  </div>`;
+}
+
+function renderInstantAlertsCard() {
+  if (!S.user || role() !== "student") return "";
+  const ap = getAlertPrefs();
+  const pushSupported = typeof window !== "undefined" && "Notification" in window;
+  const pushPerm = pushSupported ? Notification.permission : "unsupported";
+  return `<div class="card alert-prefs-card" style="margin-bottom:16px">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+      <div>
+        <span class="chip v" style="margin:0 0 6px">⚡ Real-Time Instant Gig Alerts</span>
+        <h3 style="margin:0 0 4px">Get Notified the Second a Matching Gig Opens</h3>
+        <p class="note" style="margin:0">Configure live alerts AND broadcast your availability to nearby verified employers.</p>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn sm sun" onclick="openAvailabilityPingModal()">📣 I'm Available — Inform Employers</button>
+        <button type="button" class="btn sm alt" onclick="testInstantAlert()">🔔 Test Alert</button>
+      </div>
+    </div>
+    <form class="filter-grid" style="margin:12px 0 8px" onsubmit="saveAlertFilters(event)">
+      <select name="town" aria-label="Alert town"><option value="">All South Cotabato Towns</option>${Object.keys(MU).map((m) => `<option ${ap.towns[0] === m ? "selected" : ""}>${m}</option>`).join("")}</select>
+      <select name="category" aria-label="Alert category"><option value="">All Categories</option>${CATS.map((c) => `<option ${ap.categories[0] === c ? "selected" : ""}>${c}</option>`).join("")}</select>
+      <select name="minRate" aria-label="Minimum rate">${[65, 80, 100, 120].map((r) => `<option value="${r}" ${Number(ap.minRate) === r ? "selected" : ""}>₱${r}+/hr</option>`).join("")}</select>
+      <button type="submit" class="btn sm sun">Save Alert Filters</button>
+    </form>
+    <div class="alert-toggles-row">
+      <label class="alert-tgl"><input type="checkbox" ${ap.inApp ? "checked" : ""} onchange="toggleAlertPref('inApp',this.checked)"> ⚡ Live In-App Popups</label>
+      <label class="alert-tgl"><input type="checkbox" ${ap.sound ? "checked" : ""} onchange="toggleAlertPref('sound',this.checked)"> 🔊 Alert Chime</label>
+      <label class="alert-tgl"><input type="checkbox" ${ap.email ? "checked" : ""} onchange="toggleAlertPref('email',this.checked)"> 📧 Email Gig Alerts</label>
+      ${
+        pushSupported
+          ? pushPerm === "granted"
+            ? `<label class="alert-tgl"><input type="checkbox" ${ap.push ? "checked" : ""} onchange="toggleAlertPref('push',this.checked)"> 📲 Browser Push Alerts</label>`
+            : `<button type="button" class="btn sm alt" onclick="requestBrowserPushPermission()">📲 Enable Browser Push (${esc(pushPerm)})</button>`
+          : ""
+      }
+    </div>
+  </div>`;
+}
+
+function openAvailabilityPingModal() {
+  if (needStu()) return;
+  if (!can()) return toast("Complete your age verification and guardian consent first before alerting employers.");
+  const town = S.p?.municipality || "Koronadal City";
+  modal(`<h2>📣 Inform Local Employers You're Available</h2>
+    <p class="note">Verified employers in your selected town will immediately receive an in-app notification that you are ready for gigs — and you'll receive a confirmation notice right back!</p>
+    <form onsubmit="sendAvailabilityPing(event)">
+      <label>Target City / Municipality</label>
+      <select name="town">${muOpts(town)}</select>
+      <label>Short note to employers (optional, e.g. available skills / free hours)</label>
+      <input name="note" maxlength="140" placeholder="e.g. Free Sat–Sun 9AM–5PM · Experienced in Booth Assisting & Encoding">
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+        <button type="submit" class="btn sun">📣 Notify Local Employers Now</button>
+        <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
+      </p>
+    </form>`);
+}
+
+async function sendAvailabilityPing(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const b = e.target.querySelector("button.sun");
+  if (b) b.disabled = true;
+  try {
+    const r = await sb.rpc("notify_employers_availability", {
+      p_town: String(f.town || S.p?.municipality || "Koronadal City").trim(),
+      p_note: String(f.note || "").trim() || null,
+    });
+    if (r.error) {
+      return toast(
+        /notify_employers_availability|does not exist/i.test(r.error.message)
+          ? "Run the updated giglet-supabase-complete.sql in Supabase SQL Editor to enable live employer pings."
+          : r.error.message
+      );
+    }
+    closeM();
+    await load();
+    confetti(30);
+    toast(`📣 ${Number(r.data || 0)} verified employer(s) in ${f.town} informed! Confirmation saved in Notifications.`);
+    render();
+  } finally {
+    if (b) b.disabled = false;
+  }
+}
+
+function openAnnounceGigModal(gigId) {
+  const g = gg(gigId);
+  if (!g) return;
+  if (!S.p?.verified) return toast("Admin verification is required before alerting students.");
+  if (g.st !== "open" || g.rs !== "approved") return toast("Only open, approved gigs can be announced to students.");
+  const preview = buildGigBroadcastMessage(g, myName(), "");
+  modal(`<h2>📢 Inform Students About This Gig</h2>
+    <p class="note">Send an instant notification to matching Giglers in <b>${esc(g.mode === "online" ? "Online / All Towns" : g.m)}</b> (plus students with Instant Alerts enabled) and receive a confirmation receipt back.</p>
+    <div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:12px"><b>Preview Alert:</b><br><span class="note">${esc(preview.studentAlert)}</span></div>
+    <form onsubmit="sendGigStudentAlert(event,${g.id})">
+      <label>Add a custom message to students (optional)</label>
+      <input name="note" maxlength="140" placeholder="e.g. Free merienda included · Urgently hiring for Saturday!">
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+        <button type="submit" class="btn sun">📢 Inform Matching Students Now</button>
+        <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
+      </p>
+    </form>`);
+}
+
+async function sendGigStudentAlert(e, gigId) {
+  e.preventDefault();
+  const note = String(new FormData(e.target).get("note") || "").trim();
+  const b = e.target.querySelector("button.sun");
+  if (b) b.disabled = true;
+  try {
+    const r = await sb.rpc("notify_students_for_gig", {
+      p_gig_id: gigId,
+      p_note: note || null,
+    });
+    if (r.error) {
+      return toast(
+        /notify_students_for_gig|does not exist/i.test(r.error.message)
+          ? "Run the updated giglet-supabase-complete.sql in Supabase SQL Editor first."
+          : r.error.message
+      );
+    }
+    closeM();
+    await load();
+    confetti(35);
+    toast(`📢 ${Number(r.data || 0)} matching student(s) notified! Confirmation receipt saved in Notifications.`);
+    render();
+  } finally {
+    if (b) b.disabled = false;
+  }
+}
+
 /* ---------- Pond Shield CAPTCHA ---------- */
 let CAPTCHA_ST = { status: "idle", ok: false };
 
@@ -389,6 +961,7 @@ function collectBackupState() {
     themeCustom: getSiteTheme(),
     goalPhp: getEarningsGoal(),
     classSchedule: getClassSchedule(),
+    alertPrefs: getAlertPrefs(),
     lang: S.lang,
     updatedAt: new Date().toISOString(),
   };
@@ -463,6 +1036,7 @@ function hydrateCloudBackup() {
     });
   }
   if (cloud.priv) writeStore(ukey("priv"), { ...cloud.priv, ...getPrivacy() });
+  if (cloud.alertPrefs) writeStore(ukey("alert_prefs"), normalizeAlertPrefs(cloud.alertPrefs, S.p));
   if (Array.isArray(cloud.short)) {
     writeStore(ukey("short"), [...new Set([...getShortlist(), ...cloud.short])]);
   }
@@ -1056,12 +1630,19 @@ function renderCalPicker() {
 /* ---------- Data Loading ---------- */
 async function loadAnn() {
   try {
-    const [r, m] = await Promise.all([
+    const [r, m, eb] = await Promise.all([
       sb.from("announcements").select("*").eq("active", true).order("id", { ascending: false }).limit(1),
       sb.rpc("admin_get_config", { k: "maintenance_banner" }).catch(() => ({ data: null })),
+      sb.rpc("get_email_branding").catch(() => ({ data: null })),
     ]);
     S.ann = r.data?.[0] || null;
     S.maintBanner = m?.data && String(m.data).trim() && String(m.data).trim().toLowerCase() !== "off" ? String(m.data).trim() : null;
+    if (eb?.data) {
+      try {
+        const parsed = typeof eb.data === "string" ? JSON.parse(eb.data) : eb.data;
+        if (parsed && typeof parsed === "object") saveEmailBrandingLocal(parsed);
+      } catch {}
+    }
   } catch {
     S.ann = null;
     S.maintBanner = null;
@@ -2222,20 +2803,39 @@ const views = {
   notifications() {
     if (!S.user) return nl("Gigler or employer");
     const L = S.notes.filter((n) => NF === "all" || !n.read);
-    const IC = { app: "check", chat: "chat", gig: "booth", pay: "wallet", consent: "shield", admin: "info" };
+    const IC = { app: "check", chat: "chat", gig: "booth", alert: "bell", pay: "wallet", consent: "shield", admin: "info" };
     const actionLabel = (n) => {
       const tgt = inferNotificationTarget(n, { gigs: S.gigs, apps: S.apps, msgs: S.msgs, role: role() });
       if (tgt.type === "chat") return "Open chat →";
       if (tgt.type === "gig") return "View gig →";
+      if (tgt.type === "gigs") return "Find gigs →";
+      if (tgt.type === "verify") return "Open Verification Tracker →";
+      if (tgt.type === "alerts") return "Manage Instant Alerts →";
       if (tgt.type === "app") return "View applications →";
       if (tgt.type === "pay") return "View payment →";
       if (tgt.type === "queue") return "Open review queue →";
       return "Open dashboard →";
     };
+    const topPanel =
+      role() === "student"
+        ? renderInstantAlertsCard()
+        : role() === "employer"
+          ? `<div class="card alert-prefs-card" style="margin-bottom:16px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                <div>
+                  <span class="chip v" style="margin:0 0 6px">📢 Two-Way Gig Dispatch</span>
+                  <h3 style="margin:0 0 4px">Inform Students When You Post a Gig</h3>
+                  <p class="note" style="margin:0">When you publish a gig (or click <b>Inform Students</b> under My listings), nearby verified students get instant alerts and you receive a confirmation receipt here.</p>
+                </div>
+                <button type="button" class="btn sm sun" onclick="TB.e='l';go('employer');render()">📢 Alert From My Listings →</button>
+              </div>
+            </div>`
+          : "";
     return `<section>
-      <h2>🔔 Notifications</h2>
+      <h2>🔔 Instant Alerts &amp; Notifications</h2>
+      ${topPanel}
       <div class="tabs">
-        <button type="button" class="btn sm ${NF === "all" ? "sun" : "alt"}" onclick="setNotifFilter('all')">All</button>
+        <button type="button" class="btn sm ${NF === "all" ? "sun" : "alt"}" onclick="setNotifFilter('all')">All (${S.notes.length})</button>
         <button type="button" class="btn sm ${NF === "unread" ? "sun" : "alt"}" onclick="setNotifFilter('unread')">Unread (${unn()})</button>
         <button type="button" class="btn sm alt" onclick="markRead2()">Mark all read</button>
       </div>
@@ -2294,15 +2894,41 @@ const views = {
     const { xp, rank: lvl, nextXp, nextRank, xpPct, rewards: pondRw } = rankInfo;
     const heroHat = pondRw.equippedHat || "cap";
 
-    const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["a", "Applications"], ["e", "Earnings"], ["c", "Calendar"], ["p", "Passport"], ["safety", "🛡️ Minor Safety"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button><button class="btn sm alt" onclick="go('play')">🐸 Play</button></div>`;
+    const tabs = `${setupBanner()}<div class="tabs">${[["o", "Overview"], ["verify", "✅ Verification"], ["a", "Applications"], ["e", "Earnings"], ["c", "Calendar"], ["p", "Passport"], ["safety", "🛡️ Minor Safety"], ["r", "Reviews"], ["s", "Saved"]].map(([k, n]) => `<button class="btn sm ${t === k ? "sun" : "alt"}" onclick="TB.s='${k}';render()">${n}</button>`).join("")}<button class="btn sm alt" onclick="go('learn')">🎓 Learn</button><button class="btn sm alt" onclick="go('play')">🐸 Play</button></div>`;
     let b = "";
+
+    if (t === "verify") {
+      b = `${renderVerificationTracker(false)}
+      <div class="grid" style="margin-top:16px">
+        <div class="card">
+          <h3>🪪 School ID / Age Proof Upload</h3>
+          <p class="note">Upload your School ID, PhilSys National ID, or Birth Certificate for your verified badge.</p>
+          <p class="note">Status: <b>${S.p?.verified ? "✔ Verified by Admin" : S.p?.verification_path ? "⏳ Document submitted — awaiting Admin check" : "Not uploaded yet"}</b></p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
+            <input type="file" class="stu-id-file" accept="image/*,.pdf" style="max-width:280px">
+            <button type="button" class="btn sm sun" onclick="upStuId()">Upload ID Proof</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>📧 Official Email &amp; Mobile Verification</h3>
+          <p class="note">Account Email: <b>${esc(S.user?.email || "—")}</b> · ${S.user?.email_confirmed_at ? '<span class="chip v">✔ Verified</span>' : '<span class="chip sun">⏳ Unverified</span>'}</p>
+          <p class="note">Mobile Number: <b>${esc(S.p?.phone || "Not set")}</b> · ${S.p?.app_state?.phone_verified_at ? '<span class="chip v">✔ Confirmed</span>' : '<span class="chip">Recommended</span>'}</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+            ${!S.user?.email_confirmed_at ? `<button type="button" class="btn sm sun" onclick="verifyModal('${escJsAttr(S.user?.email || "")}',true)">Resend Email</button><button type="button" class="btn sm alt" onclick="refreshEmailVerificationStatus()">🔄 Refresh Status</button>` : ""}
+            <button type="button" class="btn sm alt" onclick="verifyPhoneModal()">📱 Verify Mobile</button>
+          </div>
+        </div>
+      </div>
+      ${ageVerificationCard(false)}
+      ${stuAgeSt.isMinor ? `<div style="margin-top:14px">${consentCard()}</div>` : ""}`;
+    }
 
     if (t === "o") {
       const wk = d.length;
       const ageSt = stuAgeSt;
       const chk = [
         ["Verify age / birthdate (Minor vs 18+ Adult)", !!S.p?.birthdate, "setupModal()", "Add DOB"],
-        ["Upload School ID / Age Proof (Anti-Spoofing)", !!S.p?.verified || !!S.p?.verification_path, "TB.s='safety';render()", "Upload ID"],
+        ["Upload School ID / Age Proof (Anti-Spoofing)", !!S.p?.verified || !!S.p?.verification_path, "TB.s='verify';render()", "Upload ID"],
         ["Add 3 or more skills", (S.p?.skills || []).length >= 3, "profile()", "Add skills"],
         ["Add an emergency contact", !!S.p?.emergency_contact, "profile()", "Add"],
         ["Save a payout method (GCash/Maya/MariBank/Cash)", isPayoutConfigured(S.p), "TB.s='e';render()", "Set up"],
@@ -2316,6 +2942,7 @@ const views = {
       const minorNeedsConsent = ageSt.isMinor && !isMinorConsentVerified(S.p, approvedConsentReq(), true);
       b = `
         ${ageVerificationCard(true)}
+        ${renderVerificationTracker(true)}
         ${minorNeedsConsent ? `<div style="margin-top:14px">${consentCard()}</div>` : ""}
         <details class="card" style="margin-top:14px">
           <summary><b>📖 Step-by-Step Guide: How to Apply, Check In &amp; Cash Out</b></summary>
@@ -2387,8 +3014,9 @@ const views = {
           </div>
         </div>
 
+        ${renderInstantAlertsCard()}
         <div class="card" style="margin-top:16px">
-          <h3>🎯 Smart Gig Match & Alerts</h3>
+          <h3>🎯 Smart Gig Match Schedule Filter</h3>
           <p class="note">Save your preferred town, category, and free window to rank the best gigs for your schedule.</p>
           <form class="filter-grid" style="margin-bottom:0" onsubmit="svPrefs(event)">
             <select name="town" aria-label="Preferred town"><option value="">Any town</option>${Object.keys(MU).map((m) => `<option ${prefs.town === m ? "selected" : ""}>${m}</option>`).join("")}</select>
@@ -2399,7 +3027,7 @@ const views = {
               <option value="after_class" ${prefs.window === "after_class" ? "selected" : ""}>After-class (3PM+)</option>
             </select>
             <select name="minRate" aria-label="Minimum target rate"><option value="">Any rate</option>${[65, 80, 100, 120].map((r) => `<option value="${r}" ${String(prefs.minRate) === String(r) ? "selected" : ""}>₱${r}+/hr</option>`).join("")}</select>
-            <button class="btn sm sun">Save smart alerts</button>
+            <button class="btn sm sun">Save smart schedule</button>
           </form>
         </div>
 
@@ -2407,7 +3035,7 @@ const views = {
           <h3>📣 Pond Updates & New Gigs</h3>
           ${S.ann ? `<div class="warnbox" style="margin-bottom:10px"><b>Announcement:</b> ${esc(S.ann.body)}</div>` : ""}
           ${freshPosts.map((g) => `<div class="row"><span><b>${esc(g.t)}</b> · ${esc(g.m)} · ₱${g.r}/hr</span><button class="btn sm alt" onclick="detail(${g.id})">View</button></div>`).join("") || '<p class="note">No new gigs posted right now.</p>'}
-          <p class="note" style="margin-top:8px">Gig email alerts: <b>${S.p?.gig_alerts ? "On" : "Off"}</b> · <a href="#" onclick="profile();return false">Manage alerts</a></p>
+          <p class="note" style="margin-top:8px">Gig email alerts: <b>${S.p?.gig_alerts ? "On" : "Off"}</b> · <a href="#" onclick="notes();return false">Manage Instant Alerts</a></p>
         </div>
 
         <h3 style="margin-top:18px">Smart picks for you</h3>
@@ -2796,6 +3424,7 @@ const views = {
 
     const tabItems = [
       ["o", "Overview", 0],
+      ["verify", "✅ Verification", vf ? 0 : 1],
       ["a", "Applicants", penApps.length],
       ["l", "My listings", openGigs.length],
       ["p", "➕ Post a gig", 0],
@@ -2810,6 +3439,19 @@ const views = {
     let b = "";
 
     if (t === "o") b = empOv();
+    if (t === "verify") {
+      b = `${renderVerificationTracker(false)}
+      <div class="card" style="margin-top:16px">
+        <h3>📄 Business Permit / DTI / Gov ID Upload</h3>
+        <p class="note">Upload clear proof of business operation (<b>DTI Certificate, Business/Mayor's Permit, Barangay Clearance, or Valid Government ID</b>). Publishing gigs &amp; sending instant student alerts unlock once approved.</p>
+        <p class="note">Status: <b>${vf ? "✔ Verified Employer" : S.p?.verification_path ? "⏳ Submitted — awaiting manual Admin review" : "Upload required"}</b></p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
+          <input type="file" class="vfile" accept="image/*,.pdf" style="max-width:300px">
+          <button type="button" class="btn sm sun" onclick="upV()">Upload Business Document</button>
+          ${S.p?.verification_path ? `<button type="button" class="btn sm alt" onclick="viewC('${escJsAttr(S.p.verification_path)}')">👁️ View Submitted Doc</button>` : ""}
+        </div>
+      </div>`;
+    }
     if (t === "a") {
       const gs = mg.filter((g) => S.apps.some((a) => a.gig_id === g.id));
       const appFilterBar = `<div class="card" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -2840,6 +3482,7 @@ const views = {
         mg
           .map(
             (g) => `<div>${card(g)}<p style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 4px">
+              ${g.st === "open" && g.rs === "approved" && !isGigExpired(g, tdy()) ? `<button class="btn sm sun" onclick="openAnnounceGigModal(${g.id})">📢 Inform Students</button>` : ""}
               <button class="btn sm alt" onclick="g2(${g.id},'${g.st === "closed" ? "open" : "closed"}')">${g.st === "closed" ? "Reopen" : "Close"}</button>
               <button class="btn sm alt" onclick="ed(${g.id})">Edit pay</button>
               ${g.mode !== "online" ? `<button class="btn sm alt" onclick="editGigLoc(${g.id})">📍 Pin / Address</button>` : ""}
@@ -2920,6 +3563,10 @@ const views = {
           <label>Contact number</label><input name="cn" ${PHA}>
           <label>Instructions (dress code, what to bring)</label><textarea name="ins"></textarea>
           <div id="est" class="card" style="box-shadow:none;background:var(--pale);margin:12px 0">Pick start and end time, rate, and slots to see your estimated cost.</div>
+          <div class="broadcast-box">
+            <label style="font-weight:700;display:flex;gap:8px;align-items:flex-start;margin:0"><input type="checkbox" name="notify_students" checked style="margin-top:4px"> <span>📢 <b>Instant Student Alert &amp; Two-Way Receipt:</b> Automatically inform matching South Cotabato students as soon as this gig is published (and send you a confirmation notification).</span></label>
+            <input name="notify_note" maxlength="140" placeholder="Optional announcement note for students (e.g. Free merienda included, beginners welcome!)" style="margin-top:8px">
+          </div>
           <label style="font-weight:600;display:flex;gap:8px;align-items:flex-start;margin:10px 0"><input type="checkbox" name="affordability_confirmed" required style="margin-top:4px"> <span>I confirm I have funds ready to pay workers directly in full plus ₱${FEE} per completed worker-gig.</span></label>
           <p class="note">Minimum ₱${MIN_RATE}/hr aligns with Region XII minimum wage. Light, non-hazardous shifts comply with ${lawLink("9231", "RA 9231")} &amp; ${lawLink("11930", "RA 11930")}.</p>
           <button class="btn sun">Publish gig</button>
@@ -3841,10 +4488,25 @@ async function doAuth(e, su) {
 }
 
 function verifyModal(em, again) {
-  modal(`<h2>📧 ${again ? "Please verify your email" : "Check your email"}</h2>
-    <p>${again ? "Your email isn't verified yet. " : ""}We sent a confirmation link to <b>${esc(em)}</b>. Click the link to verify your account, then log in.</p>
-    <p class="note">Tip: Check your Spam or Promotions folder if you don't see it within a minute.</p>
-    <p><button class="btn sun" onclick="resend('${escJsAttr(em)}')">Resend email</button> <button class="btn alt" onclick="closeM();go('login')">OK</button></p>`);
+  const b = getEmailBranding();
+  modal(`<div class="formal-verify-head">
+      <img src="${esc(b.logoUrl)}" alt="${esc(b.senderName)}" width="44" height="44" style="border-radius:12px;border:2px solid var(--sun)">
+      <div>
+        <div class="note" style="font-weight:800;text-transform:uppercase;letter-spacing:.6px">${esc(b.senderName)} · Account Security</div>
+        <h2 style="margin:0">${again ? "Verify Your Official Email" : "Confirmation Email Sent"}</h2>
+      </div>
+    </div>
+    <p>${again ? "Your email address isn't confirmed yet. " : ""}We sent an official verification email to <b>${esc(em)}</b>.</p>
+    <div class="card" style="box-shadow:none;background:var(--pale);margin:10px 0">
+      <b>What to look for in your inbox:</b>
+      <div class="note" style="margin-top:4px">Sender: <b>${esc(b.senderName)}</b> · Subject: <i>${esc(b.templates.confirmSignup.subject)}</i></div>
+      <div class="note" style="margin-top:4px">Check Spam or Promotions if it hasn't arrived after 60 seconds, then tap the confirmation button inside the email.</div>
+    </div>
+    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button type="button" class="btn sun" onclick="resend('${escJsAttr(em)}')">📧 Resend Verification Email</button>
+      ${S.user ? `<button type="button" class="btn alt" onclick="refreshEmailVerificationStatus()">🔄 I Verified — Check Now</button>` : `<button type="button" class="btn alt" onclick="closeM();go('login')">Go to Login</button>`}
+      <button type="button" class="btn alt" onclick="closeM()">Close</button>
+    </p>`);
 }
 
 async function resend(em) {
@@ -4279,7 +4941,7 @@ async function submitApp(id, av, msg, btn, status = "Pending") {
     confetti(45);
     TB.s = "a";
     await load();
-    toast(status === "Waitlisted" ? "Added to Waitlist! We'll ping you if a slot opens. 📋" : "Application submitted! Hop to your gig! 🐸");
+    toast(status === "Waitlisted" ? "Added to Waitlist & employer notified! 📋" : "Application sent & employer informed! Confirmation saved in Notifications. 🐸");
     go("student");
   } finally {
     if (btn) btn.disabled = false;
@@ -4735,13 +5397,28 @@ async function postGig(e) {
     }
     DUP = null;
     destroyPinPicker();
+    let notifiedStudents = null;
+    if (r.data?.id && r.data.review_status !== "flagged" && f.notify_students) {
+      try {
+        const nr = await sb.rpc("notify_students_for_gig", {
+          p_gig_id: r.data.id,
+          p_note: String(f.notify_note || "").trim() || null,
+        });
+        if (!nr.error && nr.data != null) notifiedStudents = Number(nr.data);
+      } catch {}
+    }
     TB.e = "l";
     await load();
     render();
     if (r.data.review_status === "flagged") {
       modal(`<h2>⚠ Your gig is under review</h2><p>It was held back automatically: <b>${esc(r.data.review_note || "needs a quick check")}</b>.</p><button class="btn sun" onclick="closeM()">OK</button>`);
     } else {
-      toast(S.p?.verified ? "Gig published with exact location pin! 📍🐸" : "Saved. It shows as Unverified until you're verified.");
+      const broadcastMsg = notifiedStudents != null
+        ? `Gig published & ${notifiedStudents} matching student(s) notified! Confirmation saved in Notifications. 📍🐸`
+        : S.p?.verified
+          ? "Gig published with exact location pin! 📍🐸"
+          : "Saved. It shows as Unverified until you're verified.";
+      toast(broadcastMsg);
       confetti(30);
     }
   } finally {
@@ -4834,13 +5511,13 @@ function empOv() {
     ["Complete your first gig", cd.length > 0, "TB.e='a';render()", "Applicants"],
   ];
 
-  return `${
+  return `${renderVerificationTracker(true)}${
     inv.isPostingLocked
-      ? `<div class="payout-banner" style="margin-bottom:14px"><div><b>⛔ ₱${inv.dueFeesPhp} Unpaid / Overdue Platform Fees</b><div class="note">New gig postings are paused (${inv.unpaidCount} unpaid / ${inv.overdueCount} overdue worker-gig fees). Settle under Fees to resume posting.</div></div><button class="btn sm sun" onclick="TB.e='f';render()">Settle Fees →</button></div>`
+      ? `<div class="payout-banner" style="margin:14px 0"><div><b>⛔ ₱${inv.dueFeesPhp} Unpaid / Overdue Platform Fees</b><div class="note">New gig postings are paused (${inv.unpaidCount} unpaid / ${inv.overdueCount} overdue worker-gig fees). Settle under Fees to resume posting.</div></div><button class="btn sm sun" onclick="TB.e='f';render()">Settle Fees →</button></div>`
       : !S.p?.verified
-        ? `<div class="card" style="margin-bottom:14px;border-left:4px solid var(--sun)"><b>🔒 Business Verification Required Before Publishing</b><p class="note" style="margin:4px 0 0">${S.p?.verification_path ? "Your business document is submitted and pending manual Admin review. Publishing unlocks as soon as approved." : "Upload your Business Permit, DTI Certificate, Barangay Clearance, or Gov ID above to unlock gig publishing."}</p></div>`
+        ? `<div class="card" style="margin:14px 0;border-left:4px solid var(--sun)"><b>🔒 Business Verification Required Before Publishing</b><p class="note" style="margin:4px 0 0">${S.p?.verification_path ? "Your business document is submitted and pending manual Admin review. Publishing unlocks as soon as approved." : "Upload your Business Permit, DTI Certificate, Barangay Clearance, or Gov ID above to unlock gig publishing."}</p></div>`
         : ""
-  }<div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+  }<div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:14px">
     ${gigi("happy", "hat", 84)}
     <div style="flex:1;min-width:220px">
       <h3>${greet()}, ${esc(myName().split(" ")[0])}! 🐸</h3>
@@ -5541,6 +6218,14 @@ async function openN(id) {
   const tgt = inferNotificationTarget(n, { gigs: S.gigs, apps: S.apps, msgs: S.msgs, role: role() });
   if (tgt.type === "gig" && gg(tgt.id)) {
     detail(tgt.id);
+  } else if (tgt.type === "gigs") {
+    go("gigs");
+  } else if (tgt.type === "verify") {
+    if (role() === "employer") { TB.e = "verify"; go("employer"); }
+    else if (role() === "student") { TB.s = "verify"; go("student"); }
+    else go(dash());
+  } else if (tgt.type === "alerts") {
+    go("notifications");
   } else if (tgt.type === "chat") {
     openThread(tgt.thread);
   } else if (tgt.type === "inbox") {
@@ -9626,9 +10311,9 @@ function admExport() {
   const f = (x) => `=IMPORTDATA("${apiBase}/api/export?kind=${x}&key=${k || "YOUR_KEY"}")`;
   return `<div class="card"><h3>📊 Google Sheets (live link)</h3><label>Export key</label><input value="${esc(k)}" placeholder="Export key from Supabase" onchange="ss('expkey',this.value.trim());render()"><p style="margin-top:10px"><a class="btn sm sun" target="_blank" rel="noopener" href="https://sheets.new">Open Google Sheet</a></p>${["gigs", "applications", "fees", "users"].map((x) => `<div class="row"><span><b>${x}</b><br><code style="font-size:.75rem;word-break:break-all">${esc(f(x))}</code></span><button class="btn sm" data-f="${esc(f(x))}" onclick="navigator.clipboard?.writeText(this.dataset.f);toast('Copied')">Copy</button></div>`).join("")}</div>
     <div class="card" style="margin-top:16px">
-      <h3>📧 Branded Giglet Auth Emails &amp; Custom SMTP Setup</h3>
-      <p class="note">Replace generic Supabase Auth emails so Gmail shows <b>Giglet Official</b> with our 3D Gigi logo, South Cotabato security notice, and structured button layout. Set custom SMTP in Supabase (Resend / Gmail App Password / Brevo) and paste the templates below.</p>
-      <p style="margin:10px 0 0"><button type="button" class="btn sm sun" onclick="openEmailTemplatesModal()">📧 View &amp; Copy Formal Auth Email Templates</button></p>
+      <h3>📧 Formal Giglet Email Branding &amp; Customizer Studio</h3>
+      <p class="note">Fix generic Supabase Auth emails so users receive formal emails from <b>${esc(getEmailBranding().senderName)}</b> with your Gigi logo, custom colors, signature, and copy-ready HTML templates + live Brevo SMTP test.</p>
+      <p style="margin:10px 0 0"><button type="button" class="btn sm sun" onclick="openEmailTemplatesModal()">🎨 Open Email Branding &amp; Customizer Studio</button></p>
     </div>
     <div class="card" style="margin-top:16px"><h3>☁️ Cloudflare Workers AI &amp; API Host</h3><p class="note">When Giglet is opened on Firebase Hosting (<code>gigletph.web.app</code>), AI &amp; Payment API calls route to your Cloudflare Pages worker. Make sure <code>giglet-2.pages.dev</code> is deployed with the latest <code>functions/</code> folder so CORS + Workers AI respond live.</p><label>API Backend Origin</label><input value="${esc(apiOrigin() || location.origin)}" placeholder="${esc(DEFAULT_CF_API_ORIGIN)}" onchange="ss('api_base',this.value.trim().replace(/\\/+\$/,''));AIST=null;AIST_AT=0;HAS_PAYMONGO=null;toast('API host updated!');render()"><p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button type="button" class="btn sm sun" onclick="testCloudflareConnection()">🔍 Test AI &amp; Gateway Connection</button><button type="button" class="btn sm alt" onclick="ss('api_base','');AIST=null;AIST_AT=0;HAS_PAYMONGO=null;toast('Reset to default Cloudflare worker');render()">Reset Default</button></p><div id="cf-test-out"></div></div>
     <div class="card" style="margin-top:16px"><h3>⬇ Downloads</h3><button class="btn sm sun" onclick="docReport()">⬇ Word Report (.doc)</button> <button class="btn sm alt" onclick="expApps()">Applications CSV</button></div>`;
@@ -10155,46 +10840,216 @@ function admStudentsList() {
   );
 }
 
-/* ---------- 14-Category Governance, Email Templates & Safety Modals ---------- */
+/* ---------- 14-Category Governance, Email Branding Customizer Studio & Safety Modals ---------- */
+function getStudioDraft() {
+  if (!EMAIL_BRANDING_DRAFT) EMAIL_BRANDING_DRAFT = getEmailBranding();
+  return EMAIL_BRANDING_DRAFT;
+}
+
+function getEmailSiteOrigin() {
+  return /^https:\/\/giglet\.site$/i.test(location.origin) ? "https://giglet.site" : location.origin;
+}
+
 function copyAuthTemplate(key, part) {
-  const all = buildAuthEmailTemplates(location.origin);
+  const all = buildAuthEmailTemplates(getEmailSiteOrigin(), getStudioDraft());
   const tpl = all[key];
   if (!tpl) return;
   const text = part === "subject" ? tpl.subject : tpl.html;
   copyTxt(text, `${part === "subject" ? "Email Subject" : "HTML Body"} copied for ${key}!`);
 }
 
-function openEmailTemplatesModal() {
-  const originUrl = /^https:\/\/giglet\.site$/i.test(location.origin) ? "https://giglet.site" : location.origin;
-  const all = buildAuthEmailTemplates(originUrl);
+function selectEmailStudioTab(key) {
+  EMAIL_STUDIO_TAB = key;
+  openEmailTemplatesModal(false);
+}
+
+function refreshEmailStudioPreview() {
+  const draft = getStudioDraft();
+  const originUrl = getEmailSiteOrigin();
+  const all = buildAuthEmailTemplates(originUrl, draft);
+  const active = all[EMAIL_STUDIO_TAB] || all.confirmSignup;
+  const frame = $("#email-studio-iframe");
+  if (frame) frame.srcdoc = active.html;
+  const subjOut = $("#email-studio-subj-code");
+  if (subjOut) subjOut.textContent = active.subject;
+}
+
+function updateEmailBrandingField(field, value) {
+  const d = getStudioDraft();
+  EMAIL_BRANDING_DRAFT = normalizeEmailBranding({ ...d, [field]: value });
+  refreshEmailStudioPreview();
+}
+
+function updateEmailTemplateField(tplKey, field, value) {
+  const d = getStudioDraft();
+  const nextTemplates = {
+    ...(d.templates || {}),
+    [tplKey]: { ...(d.templates?.[tplKey] || {}), [field]: value },
+  };
+  EMAIL_BRANDING_DRAFT = normalizeEmailBranding({ ...d, templates: nextTemplates });
+  refreshEmailStudioPreview();
+}
+
+async function saveEmailBrandingCustom() {
+  const clean = saveEmailBrandingLocal(getStudioDraft());
+  EMAIL_BRANDING_DRAFT = clean;
+  if (sb && S.user && role() === "admin") {
+    try {
+      const r = await sb.rpc("admin_set_config", { k: "email_branding", v: JSON.stringify(clean) });
+      if (r.error) return toast("Saved locally; Supabase sync notice: " + r.error.message);
+    } catch {}
+  }
+  toast("✔ Formal Giglet email branding saved! Copy the updated HTML into Supabase Auth Templates.");
+}
+
+function resetEmailBrandingCustom() {
+  EMAIL_BRANDING_DRAFT = normalizeEmailBranding(DEFAULT_EMAIL_BRANDING);
+  saveEmailBrandingLocal(EMAIL_BRANDING_DRAFT);
+  openEmailTemplatesModal(false);
+  toast("↺ Email branding reset to Giglet Official defaults.");
+}
+
+async function sendTestBrandedEmail() {
+  const toEl = $("#email-test-to");
+  const outEl = $("#email-test-out");
+  const to = String(toEl?.value || S.user?.email || "").trim();
+  if (!to || !to.includes("@")) return toast("Enter a valid test recipient email address.");
+  const draft = getStudioDraft();
+  const all = buildAuthEmailTemplates(getEmailSiteOrigin(), draft);
+  const active = all[EMAIL_STUDIO_TAB] || all.confirmSignup;
+  if (outEl) outEl.innerHTML = '<span class="note">Sending live branded test email…</span>';
+  try {
+    const ses = await sb.auth.getSession();
+    const token = ses?.data?.session?.access_token;
+    if (!token) return toast("Admin session required to send test email.");
+    const res = await fetch(apiUrl("/api/notify"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        to,
+        subject: `[TEST] ${active.subject}`,
+        heading: draft.templates[EMAIL_STUDIO_TAB]?.title || "Giglet Official Test Dispatch",
+        badge: draft.templates[EMAIL_STUDIO_TAB]?.badge || "Email Branding Test",
+        body: `This live test verifies your customized Giglet Official email branding (${draft.senderName} <${draft.senderEmail}>). Signature: ${draft.signatureLine} ${draft.signatureTeam}.`,
+        ctaText: draft.templates[EMAIL_STUDIO_TAB]?.ctaLabel || "Open Giglet",
+        ctaUrl: "/",
+        branding: draft,
+      }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (res.ok && j.ok) {
+      if (outEl) outEl.innerHTML = `<span class="chip v">✔ Sent via Brevo to ${esc(to)}!</span>`;
+      toast("📨 Test branded email sent to " + to + "!");
+    } else if (j.skipped || res.status === 503) {
+      if (outEl) outEl.innerHTML = `<span class="chip sun">ℹ️ Preview verified! Add BREVO_API_KEY in server/Cloudflare env to deliver live emails.</span>`;
+      toast("BREVO_API_KEY is not set on this server yet — template preview & HTML export are ready.");
+    } else {
+      if (outEl) outEl.innerHTML = `<span class="chip warn">⚠ ${esc(j.error || "Send failed")}</span>`;
+      toast(j.error || "Failed to send test email.");
+    }
+  } catch (er) {
+    if (outEl) outEl.innerHTML = `<span class="chip warn">⚠ Network error</span>`;
+    toast(er?.message || "Could not reach /api/notify.");
+  }
+}
+
+function openEmailTemplatesModal(resetDraft = true) {
+  if (resetDraft) EMAIL_BRANDING_DRAFT = getEmailBranding();
+  const draft = getStudioDraft();
+  const originUrl = getEmailSiteOrigin();
+  const all = buildAuthEmailTemplates(originUrl, draft);
   const items = [
-    ["confirmSignup", "1. Confirm Signup", "Sent immediately when a student or employer registers"],
-    ["resetPassword", "2. Reset Password", "Sent on Forgot Password requests"],
-    ["magicLink", "3. Magic Link", "One-time passwordless login link"],
-    ["emailChange", "4. Change Email Address", "Sent when updating an account email"],
+    ["confirmSignup", "1. Confirm Signup"],
+    ["resetPassword", "2. Reset Password"],
+    ["magicLink", "3. Magic Link"],
+    ["emailChange", "4. Email Change"],
+    ["gigPostedAlert", "5. Instant Gig Alert"],
+    ["employerAppAlert", "6. Two-Way Dispatch"],
   ];
-  modal(`<h2>📧 Formal Giglet Auth Email Templates</h2>
-    <p class="note">To replace <i>“Supabase Auth &lt;noreply@mail.app.supabase.io&gt;”</i> in Gmail, open <b>Supabase Dashboard → Authentication → Emails → SMTP Settings</b> and enable <b>Custom SMTP</b> (Sender Name: <b>Giglet Official</b>, Email: <code>noreply@giglet.site</code> via Resend / Brevo / Gmail App Password). Then paste these HTML templates into <b>Email Templates</b>:</p>
-    ${items
-      .map(([k, title, sub]) => {
-        const tpl = all[k];
-        return `<div class="card" style="box-shadow:none;background:var(--pale);margin-top:10px">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <div><b>${esc(title)}</b><div class="note">${esc(sub)}</div></div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button type="button" class="btn sm alt" onclick="copyAuthTemplate('${k}','subject')">📋 Copy Subject</button>
-              <button type="button" class="btn sm sun" onclick="copyAuthTemplate('${k}','html')">📋 Copy Branded HTML</button>
-            </div>
+  const curKey = all[EMAIL_STUDIO_TAB] ? EMAIL_STUDIO_TAB : "confirmSignup";
+  const curTpl = draft.templates[curKey] || DEFAULT_EMAIL_BRANDING.templates.confirmSignup;
+  const compiled = all[curKey];
+
+  modal(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+      <div>
+        <span class="chip sun" style="margin:0 0 6px">✉️ Formal Email Customizer Studio</span>
+        <h2 style="margin:0">Customize Giglet Official Emails &amp; Logo</h2>
+        <p class="note" style="margin:4px 0 0">Personalize the letterhead, logo, colors, greeting, and formal wording below — then copy straight into <b>Supabase Auth → Email Templates</b> or send a live test.</p>
+      </div>
+    </div>
+
+    <div class="email-studio-grid">
+      <div class="card" style="box-shadow:none;background:var(--pale);margin:0">
+        <h3 style="margin-top:0">1. Brand Letterhead &amp; Logo</h3>
+        <label>Sender Display Name</label>
+        <input value="${esc(draft.senderName)}" maxlength="60" oninput="updateEmailBrandingField('senderName',this.value)">
+        <label>Official Sender / Reply-To Email</label>
+        <input value="${esc(draft.senderEmail)}" maxlength="90" oninput="updateEmailBrandingField('senderEmail',this.value)">
+        <label>Header Tagline / Location Subtitle</label>
+        <input value="${esc(draft.headerSubtitle)}" maxlength="120" oninput="updateEmailBrandingField('headerSubtitle',this.value)">
+        <label>Official Logo URL (PNG / JPG)</label>
+        <input value="${esc(draft.logoUrl)}" placeholder="https://giglet.site/assets/gigi-logo.png" oninput="updateEmailBrandingField('logoUrl',this.value)">
+        <div class="g2" style="margin-top:8px">
+          <div><label>Header Color</label><input type="color" value="${esc(draft.primaryColor)}" oninput="updateEmailBrandingField('primaryColor',this.value)"></div>
+          <div><label>Button Accent</label><input type="color" value="${esc(draft.accentColor)}" oninput="updateEmailBrandingField('accentColor',this.value)"></div>
+        </div>
+        <label>Formal Greeting</label>
+        <input value="${esc(draft.greeting)}" maxlength="80" oninput="updateEmailBrandingField('greeting',this.value)">
+        <div class="g2">
+          <div><label>Closing Salutation</label><input value="${esc(draft.signatureLine)}" maxlength="60" oninput="updateEmailBrandingField('signatureLine',this.value)"></div>
+          <div><label>Team Signature</label><input value="${esc(draft.signatureTeam)}" maxlength="80" oninput="updateEmailBrandingField('signatureTeam',this.value)"></div>
+        </div>
+        <label>Legal Footer Notice</label>
+        <textarea rows="2" maxlength="220" oninput="updateEmailBrandingField('footerNotice',this.value)">${esc(draft.footerNotice)}</textarea>
+      </div>
+
+      <div>
+        <div class="tabs" style="margin-bottom:10px">
+          ${items.map(([k, lbl]) => `<button type="button" class="btn sm ${curKey === k ? "sun" : "alt"}" onclick="selectEmailStudioTab('${k}')">${esc(lbl)}</button>`).join("")}
+        </div>
+        <div class="card" style="box-shadow:none;background:var(--pale);margin-bottom:10px">
+          <label>Email Subject</label>
+          <input value="${esc(curTpl.subject)}" maxlength="140" oninput="updateEmailTemplateField('${curKey}','subject',this.value)">
+          <div class="g2">
+            <div><label>Formal Badge</label><input value="${esc(curTpl.badge)}" maxlength="60" oninput="updateEmailTemplateField('${curKey}','badge',this.value)"></div>
+            <div><label>Button Text</label><input value="${esc(curTpl.ctaLabel)}" maxlength="48" oninput="updateEmailTemplateField('${curKey}','ctaLabel',this.value)"></div>
           </div>
-          <div class="note" style="margin-top:6px">Subject: <code>${esc(tpl.subject)}</code></div>
-        </div>`;
-      })
-      .join("")}
-    <details style="margin-top:12px">
-      <summary style="cursor:pointer;font-weight:800">👁️ Preview Confirm Signup Email Layout</summary>
-      <iframe srcdoc="${esc(all.confirmSignup.html)}" title="Giglet Email Preview" style="width:100%;height:340px;border:1px solid var(--bd);border-radius:12px;margin-top:8px;background:#EEF3EB"></iframe>
-    </details>
-    <p style="margin-top:14px"><button type="button" class="btn alt" onclick="closeM()">Close</button></p>`);
+          <label>Headline</label>
+          <input value="${esc(curTpl.title)}" maxlength="120" oninput="updateEmailTemplateField('${curKey}','title',this.value)">
+          <label>Formal Message Body <span class="note">(keep <code>{{ .Email }}</code> / <code>{{ .NewEmail }}</code> if needed)</span></label>
+          <textarea rows="3" maxlength="520" oninput="updateEmailTemplateField('${curKey}','intro',this.value)">${esc(curTpl.intro)}</textarea>
+          <label>Security / Safety Note</label>
+          <input value="${esc(curTpl.safetyNote)}" maxlength="280" oninput="updateEmailTemplateField('${curKey}','safetyNote',this.value)">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+            <button type="button" class="btn sm alt" onclick="copyAuthTemplate('${curKey}','subject')">📋 Copy Subject</button>
+            <button type="button" class="btn sm sun" onclick="copyAuthTemplate('${curKey}','html')">📋 Copy Branded HTML</button>
+          </div>
+          <div class="note" style="margin-top:6px">Active Subject: <code id="email-studio-subj-code">${esc(compiled.subject)}</code></div>
+        </div>
+        <iframe id="email-studio-iframe" class="email-studio-preview" srcdoc="${esc(compiled.html)}" title="Live Giglet Official Email Preview"></iframe>
+      </div>
+    </div>
+
+    <div class="card" style="box-shadow:none;background:var(--pale);margin-top:12px">
+      <b>🔧 Fix “Supabase Auth &lt;noreply@mail.app.supabase.io&gt;” Forever (Custom SMTP Setup):</b>
+      <ol class="note" style="margin:6px 0 0;padding-left:18px;line-height:1.55">
+        <li>In <b>Supabase Dashboard → Authentication → Emails → SMTP Settings</b>, enable <b>Custom SMTP</b>.</li>
+        <li>Set <b>Sender Name</b> = <code>${esc(draft.senderName)}</code>, <b>Sender Email</b> = <code>${esc(draft.senderEmail)}</code>, Host = <code>smtp-relay.brevo.com</code>, Port = <code>587</code> (with your Brevo SMTP key).</li>
+        <li>Open <b>Authentication → Email Templates</b>, select Confirm Signup / Reset Password / Magic Link / Change Email, and paste your copied Subject &amp; Branded HTML above.</li>
+      </ol>
+    </div>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">
+      <button type="button" class="btn sun" onclick="saveEmailBrandingCustom()">💾 Save Branding</button>
+      <button type="button" class="btn alt" onclick="resetEmailBrandingCustom()">↺ Reset Defaults</button>
+      <input id="email-test-to" type="email" value="${esc(S.user?.email || "")}" placeholder="test@email.com" style="max-width:220px;margin:0">
+      <button type="button" class="btn alt" onclick="sendTestBrandedEmail()">📨 Send Test Email</button>
+      <button type="button" class="btn alt" onclick="closeM()">Close</button>
+      <span id="email-test-out"></span>
+    </div>`);
 }
 
 async function adminSaveMaintBanner(e) {
@@ -10689,7 +11544,8 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   go, render, menu, openShareQrModal, setQrTarget, downloadWebsiteQrPng, printWebsiteQrPoster, setLang, setTheme, closeM, confirmBox, confirmYes, logout, logoutAllDevices,
   toggleCaptcha, resetCaptcha, refreshCaptcha, pickCaptcha, saveClassSchedule, openSchoolCompliancePacket, printCompliancePacket,
   openThemeCustomizer, previewThemePreset, updateThemeColorInput, saveSiteThemeNow, resetSiteThemeNow,
-  openEmailTemplatesModal, copyAuthTemplate, adminSaveMaintBanner,
+  openEmailTemplatesModal, copyAuthTemplate, selectEmailStudioTab, updateEmailBrandingField, updateEmailTemplateField, saveEmailBrandingCustom, resetEmailBrandingCustom, sendTestBrandedEmail, adminSaveMaintBanner,
+  refreshEmailVerificationStatus, handleVerifyAction, toggleAlertPref, saveAlertFilters, requestBrowserPushPermission, testInstantAlert, dismissInstantBanner, openInstantBannerTarget, openAvailabilityPingModal, sendAvailabilityPing, openAnnounceGigModal, sendGigStudentAlert,
   openFeeInvoiceModal, openWageDisputeModal, submitWageDispute, openReviewDisputeModal, submitReviewDispute,
   reportPassportRecord, submitPassportReport, reportAiAnswer, submitAiAnswerReport,
   verifyPhoneModal, submitPhoneVerify, openAppealModal, submitSuspensionAppeal,
@@ -10813,6 +11669,7 @@ async function boot() {
   };
 
   await load();
+  initRealtimeAlerts();
   if (S.user && role() === "admin" && ["student", "employer", "login", "signup"].includes(route())) {
     history.replaceState(null, "", "/admin");
   }
@@ -10902,8 +11759,10 @@ async function boot() {
       if (!nu) {
         S.p = null;
         S.adminDbSyncNeeded = false;
+        stopRealtimeAlerts();
       }
       await load();
+      if (nu) initRealtimeAlerts();
       const r = route();
       if (ev === "SIGNED_IN" && changed && (r === "login" || r === "signup" || (role() === "admin" && ["student", "employer"].includes(r)))) {
         go(dash());

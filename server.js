@@ -8,7 +8,7 @@ import { buildGigiSystemPrompt } from "./functions/api/gigi.js";
 import { parseSafetyAiVerdict } from "./functions/api/safety-monitor.js";
 import { isTrustedGigletOrigin } from "./functions/_cors.js";
 import { applySeoToHtml, getSeoMetaForPath } from "./functions/_seo.js";
-import { FEE, analyzeMinorSafetyText, buildGatewayPaymentSummary, calculatePay } from "./js/logic.js";
+import { FEE, analyzeMinorSafetyText, buildGatewayPaymentSummary, calculatePay, normalizeEmailBranding } from "./js/logic.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -225,29 +225,44 @@ Rules:
   return res.json({ ...ruleCheck, monitoredBy: "rules" });
 });
 
-// Email notification webhook via Brevo (shared styled HTML template with functions/api/notify.js)
+// Email notification webhook & Admin test sender via Brevo (shared customizable HTML template with functions/api/notify.js)
+app.get("/api/notify", (req, res) => {
+  const configured = !!(process.env.BREVO_API_KEY && process.env.MAIL_FROM);
+  res.json({ ok: true, configured });
+});
+
 app.post("/api/notify", async (req, res) => {
   const { NOTIFY_SECRET, BREVO_API_KEY, MAIL_FROM, SITE_URL } = process.env;
-  if (!sameSecret(String(req.headers["x-secret"] || ""), String(NOTIFY_SECRET || ""))) {
-    return res.status(401).send("Unauthorized");
+  const hasSecret = sameSecret(String(req.headers["x-secret"] || ""), String(NOTIFY_SECRET || ""));
+  const authCheck = hasSecret ? { ok: true } : await verifyAdminSession(req.headers.authorization).catch(() => ({ ok: false, status: 401 }));
+  if (!hasSecret && !authCheck.ok) {
+    return res.status(401).json({ ok: false, error: "Unauthorized" });
   }
   if (!BREVO_API_KEY || !MAIL_FROM) {
-    return res.status(503).send("Email is not configured");
+    return res.status(503).json({ ok: false, configured: false, error: "Email is not configured on this host (set BREVO_API_KEY and MAIL_FROM)." });
   }
   const b = req.body;
   if (!b || !b.to || !b.body || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.to)) {
-    return res.status(400).send("Bad request");
+    return res.status(400).json({ ok: false, error: "Valid recipient email and body are required." });
   }
   const rawHost = String(req.get("host") || "");
   const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : "localhost:3000";
   const site = SITE_URL || `${req.protocol}://${safeHost}`;
-  const html = buildNotifyEmailHtml(b.body, site, {
-    badge: b.badge,
-    heading: b.heading,
-    ctaText: b.ctaText,
-    ctaUrl: b.ctaUrl,
-    ref: b.ref,
-  });
+  const branding = b.branding && typeof b.branding === "object" ? normalizeEmailBranding({ ...b.branding, siteUrl: site }) : null;
+  const senderName = branding?.senderName || "Giglet Official";
+  const html = buildNotifyEmailHtml(
+    b.body,
+    site,
+    {
+      badge: b.badge,
+      heading: b.heading,
+      ctaText: b.ctaText,
+      ctaUrl: b.ctaUrl,
+      ref: b.ref,
+      logoUrl: b.logoUrl,
+    },
+    branding
+  );
 
   try {
     const r = await fetch("https://api.brevo.com/v3/smtp/email", {
@@ -258,16 +273,16 @@ app.post("/api/notify", async (req, res) => {
         accept: "application/json",
       },
       body: JSON.stringify({
-        sender: { name: "Giglet Official", email: MAIL_FROM },
+        sender: { name: senderName, email: MAIL_FROM },
         to: [{ email: b.to }],
-        subject: String(b.subject || ("Giglet Official: " + String(b.body).slice(0, 68))),
+        subject: String(b.subject || `${senderName}: ${String(b.body).slice(0, 68)}`),
         htmlContent: html,
       }),
     });
-    return res.status(r.ok ? 200 : 502).send(r.ok ? "sent" : "failed");
+    return res.status(r.ok ? 200 : 502).json({ ok: r.ok, status: r.ok ? "sent" : "failed" });
   } catch (err) {
     console.error("Notify error:", err);
-    return res.status(502).send("failed");
+    return res.status(502).json({ ok: false, status: "failed" });
   }
 });
 

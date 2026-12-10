@@ -116,6 +116,8 @@ create table if not exists notifications (
   id bigint generated always as identity primary key,
   user_id uuid not null references profiles(id) on delete cascade,
   body text not null,
+  kind text,
+  link text,
   read boolean default false,
   created_at timestamptz default now()
 );
@@ -208,6 +210,8 @@ alter table profiles add column if not exists skills text[] default '{}';
 alter table profiles add column if not exists verified boolean default false;
 alter table profiles add column if not exists suspended boolean default false;
 alter table profiles add column if not exists app_state jsonb default '{}'::jsonb;
+alter table notifications add column if not exists kind text;
+alter table notifications add column if not exists link text;
 
 alter table gigs add column if not exists featured boolean default false;
 alter table gigs add column if not exists mode text default 'physical';
@@ -936,32 +940,35 @@ create trigger app_guard_t before update on applications for each row execute fu
 
 create or replace function notify_app() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare g gigs; sn text;
+declare g gigs; sn text; en text;
 begin
   select * into g from gigs where id = new.gig_id;
   select full_name into sn from profiles where id = new.student_id;
+  select coalesce(nullif(trim(business_name), ''), full_name, 'Employer') into en from profiles where id = g.employer_id;
   if tg_op = 'INSERT' then
-    insert into notifications (user_id, body)
-    values (g.employer_id, coalesce(sn, 'A Gigler') || ' applied to ' || g.title || '.');
+    insert into notifications (user_id, body, kind, link)
+    values (g.employer_id, coalesce(sn, 'A Gigler') || ' applied to ' || g.title || '.', 'app', 'gig:' || g.id::text);
+    insert into notifications (user_id, body, kind, link)
+    values (new.student_id, '✔ Application Sent: ' || coalesce(en, 'Employer') || ' has been informed of your application for "' || g.title || '".', 'app', 'app:' || new.id::text);
   elsif new.status is distinct from old.status then
     if auth.uid() = new.student_id then
-      insert into notifications (user_id, body)
-      values (g.employer_id, coalesce(sn, 'A Gigler') || ' set ' || g.title || ' to ' || new.status || '.');
+      insert into notifications (user_id, body, kind, link)
+      values (g.employer_id, coalesce(sn, 'A Gigler') || ' set ' || g.title || ' to ' || new.status || '.', 'app', 'app:' || new.id::text);
     else
-      insert into notifications (user_id, body)
-      values (new.student_id, 'Your application for ' || g.title || ' is now ' || new.status || '.');
+      insert into notifications (user_id, body, kind, link)
+      values (new.student_id, 'Your application for ' || g.title || ' is now ' || new.status || '.', 'app', 'app:' || new.id::text);
     end if;
   elsif new.pay_status is distinct from old.pay_status then
     if new.pay_status = 'paid' then
-      insert into notifications (user_id, body)
-      values (new.student_id, 'Payment recorded for ' || g.title || '. Please confirm you received it.');
+      insert into notifications (user_id, body, kind, link)
+      values (new.student_id, 'Payment recorded for ' || g.title || '. Please confirm you received it.', 'pay', 'app:' || new.id::text);
     else
-      insert into notifications (user_id, body)
-      values (g.employer_id, coalesce(sn, 'A Gigler') || ' confirmed receiving payment for ' || g.title || '.');
+      insert into notifications (user_id, body, kind, link)
+      values (g.employer_id, coalesce(sn, 'A Gigler') || ' confirmed receiving payment for ' || g.title || '.', 'pay', 'app:' || new.id::text);
     end if;
   elsif new.checked_in is distinct from old.checked_in or new.checked_out is distinct from old.checked_out then
-    insert into notifications (user_id, body)
-    values (g.employer_id, coalesce(sn, 'A Gigler') || ' checked in/out for ' || g.title || '.');
+    insert into notifications (user_id, body, kind, link)
+    values (g.employer_id, coalesce(sn, 'A Gigler') || ' checked in/out for ' || g.title || '.', 'app', 'app:' || new.id::text);
   end if;
   return new;
 end $$;
@@ -1629,6 +1636,175 @@ begin
   update safety_alerts set status = next_status where id = p_id;
 end $$;
 grant execute on function admin_resolve_safety_alert(bigint, text) to authenticated;
+
+create or replace function get_email_branding() returns text
+language sql security definer set search_path = public as $$
+  select v from app_config where k = 'email_branding' limit 1;
+$$;
+grant execute on function get_email_branding() to anon, authenticated;
+
+create or replace function notify_students_for_gig(p_gig_id bigint, p_note text default null) returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  g gigs;
+  emp profiles;
+  ename text;
+  clean_note text := left(coalesce(nullif(trim(p_note), ''), ''), 140);
+  stu record;
+  notified_cnt integer := 0;
+  loc_label text;
+  msg_body text;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into g from gigs where id = p_gig_id;
+  if g.id is null then raise exception 'Gig not found'; end if;
+  if g.employer_id <> uid and not is_admin() then raise exception 'Not authorized for this gig'; end if;
+  if g.status <> 'open' then raise exception 'Gig must be open to notify students'; end if;
+  if coalesce(g.review_status, 'approved') <> 'approved' then raise exception 'Gig is awaiting review before alerting students'; end if;
+
+  select * into emp from profiles where id = g.employer_id;
+  if not is_admin() and (coalesce(emp.suspended, false) or not coalesce(emp.verified, false)) then
+    raise exception 'Verify your employer account before sending student gig alerts';
+  end if;
+
+  if exists (
+    select 1 from notifications n
+    where n.user_id = g.employer_id
+      and n.link = 'gig:' || g.id::text
+      and n.created_at > now() - interval '10 minutes'
+  ) then
+    raise exception 'Students were just notified for this gig. Please wait a few minutes before alerting again.';
+  end if;
+
+  ename := coalesce(nullif(trim(emp.business_name), ''), nullif(trim(emp.full_name), ''), 'Verified Employer');
+  loc_label := case when g.mode = 'online' then 'Online (Remote)' else coalesce(nullif(trim(g.municipality), ''), 'South Cotabato') end;
+  msg_body := '📢 New Gig Posted: "' || g.title || '" by ' || ename || ' in ' || loc_label || ' · ₱' || round(g.rate)::text || '/hr'
+    || case when clean_note <> '' then ' — "' || clean_note || '"' else '' end;
+
+  for stu in
+    select p.id, p.birthdate, p.consent_status
+    from profiles p
+    where p.role = 'student'
+      and p.id <> g.employer_id
+      and not coalesce(p.suspended, false)
+      and p.birthdate is not null
+      and date_part('year', age(p.birthdate)) >= 15
+      and (
+        coalesce(p.gig_alerts, false) = true
+        or lower(coalesce(p.municipality, '')) = lower(coalesce(g.municipality, ''))
+        or g.mode = 'online'
+      )
+    order by coalesce(p.gig_alerts, false) desc, p.created_at desc
+    limit 200
+  loop
+    if date_part('year', age(stu.birthdate)) < 18 then
+      if coalesce(stu.consent_status, 'none') <> 'verified' then continue; end if;
+      if g.mode <> 'online' and (coalesce(g.start_time, '09:00') < '06:00' or coalesce(g.end_time, '17:00') > '20:00') then
+        continue;
+      end if;
+    end if;
+    insert into notifications (user_id, body, kind, link)
+    values (stu.id, msg_body, 'gig', 'gig:' || g.id::text);
+    notified_cnt := notified_cnt + 1;
+  end loop;
+
+  insert into notifications (user_id, body, kind, link)
+  values (
+    g.employer_id,
+    '✔ Students Informed (' || notified_cnt || '): Matching Giglers were notified about "' || g.title || '".',
+    'gig',
+    'gig:' || g.id::text
+  );
+
+  return notified_cnt;
+end $$;
+grant execute on function notify_students_for_gig(bigint, text) to authenticated;
+
+create or replace function notify_employers_availability(p_town text default null, p_note text default null) returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  stu profiles;
+  target_town text;
+  clean_note text := left(coalesce(nullif(trim(p_note), ''), ''), 140);
+  emp record;
+  notified_cnt integer := 0;
+  msg_body text;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into stu from profiles where id = uid;
+  if stu.id is null or stu.role <> 'student' then raise exception 'Only student Giglers can broadcast availability'; end if;
+  if coalesce(stu.suspended, false) then raise exception 'Account is suspended'; end if;
+  if stu.birthdate is null or date_part('year', age(stu.birthdate)) < 15 then
+    raise exception 'Verify your 15+ birthdate before notifying employers';
+  end if;
+  if date_part('year', age(stu.birthdate)) < 18 and coalesce(stu.consent_status, 'none') <> 'verified' then
+    raise exception 'Approved 3-document guardian consent is required for minors before notifying employers';
+  end if;
+
+  if exists (
+    select 1 from notifications n
+    where n.link like ('student:' || uid::text || '|%')
+      and n.created_at > now() - interval '6 hours'
+  ) then
+    raise exception 'Availability ping already sent recently. You can notify local employers again after 6 hours.';
+  end if;
+
+  target_town := coalesce(nullif(trim(p_town), ''), nullif(trim(stu.municipality), ''), 'Koronadal City');
+  msg_body := '📣 Available Gigler Nearby: ' || coalesce(nullif(trim(stu.full_name), ''), 'A verified Gigler')
+    || ' in ' || target_town || ' is available for gigs!'
+    || case when clean_note <> '' then ' Note: "' || clean_note || '"' else '' end;
+
+  for emp in
+    select p.id
+    from profiles p
+    where p.role = 'employer'
+      and p.id <> uid
+      and coalesce(p.verified, false) = true
+      and not coalesce(p.suspended, false)
+      and (
+        lower(coalesce(p.municipality, '')) = lower(target_town)
+        or exists (
+          select 1 from gigs g
+          where g.employer_id = p.id
+            and g.status = 'open'
+            and lower(coalesce(g.municipality, '')) = lower(target_town)
+        )
+      )
+    order by p.created_at desc
+    limit 100
+  loop
+    insert into notifications (user_id, body, kind, link)
+    values (emp.id, msg_body, 'alert', 'student:' || uid::text || '|' || to_char(now(), 'YYYYMMDDHH24MI'));
+    notified_cnt := notified_cnt + 1;
+  end loop;
+
+  insert into notifications (user_id, body, kind, link)
+  values (
+    uid,
+    '✔ Employers Informed (' || notified_cnt || '): Verified employers in ' || target_town || ' received your availability notice.',
+    'alert',
+    'alerts'
+  );
+
+  return notified_cnt;
+end $$;
+grant execute on function notify_employers_availability(text, text) to authenticated;
+
+-- Enable Supabase Realtime publications safely for live Instant Alerts & Updates
+do $$ begin
+  alter publication supabase_realtime add table notifications;
+exception when duplicate_object then null; when undefined_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table gigs;
+exception when duplicate_object then null; when undefined_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table applications;
+exception when duplicate_object then null; when undefined_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table messages;
+exception when duplicate_object then null; when undefined_object then null; end $$;
 
 -- 10. Auto-Promote Platform Admin Accounts (idempotent, safe to re-run)
 insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)

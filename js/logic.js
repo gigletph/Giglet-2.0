@@ -302,6 +302,9 @@ export function inferNotificationTarget(note, context = {}) {
     if (k === "app") return { type: "app" };
     if (k === "pay") return { type: "pay" };
     if (k === "queue") return { type: "queue" };
+    if (k === "verify") return { type: "verify" };
+    if (k === "gigs") return { type: "gigs" };
+    if (k === "alerts") return { type: "alerts" };
   }
 
   const body = String(note.body || "").toLowerCase();
@@ -324,6 +327,10 @@ export function inferNotificationTarget(note, context = {}) {
     return { type: "pay", gigId: matchedGig?.id };
   }
 
+  if (/re-upload|verification requires|document.*verif|identity.*verif/.test(body) && role !== "admin") {
+    return { type: "verify" };
+  }
+
   if (/applied|application|accepted|rejected|withdrawn|checked in|checked out/.test(body)) {
     return { type: "app", gigId: matchedGig?.id };
   }
@@ -333,6 +340,9 @@ export function inferNotificationTarget(note, context = {}) {
   }
 
   if (matchedGig) return { type: "gig", id: matchedGig.id };
+  if (/available for gigs|new gig posted|gigs open/.test(body)) {
+    return role === "employer" ? { type: "dash" } : { type: "gigs" };
+  }
   return { type: "dash" };
 }
 
@@ -2040,49 +2050,334 @@ function cleanMailSiteUrl(site) {
   return /^https?:\/\//i.test(raw) ? raw : "https://giglet.site";
 }
 
-function buildSupabaseAuthTemplate({ siteUrl, badge, title, intro, ctaLabel, safetyNote, actionVar = "{{ .ConfirmationURL }}" }) {
+function cleanHexColor(val, fallback) {
+  const s = String(val || "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : fallback;
+}
+
+function cleanLogoUrl(val, baseUrl) {
+  const raw = String(val || "").trim();
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (raw.startsWith("/")) return `${baseUrl}${raw}`;
+  return `${baseUrl}/assets/gigi-logo.png`;
+}
+
+export const DEFAULT_EMAIL_BRANDING = {
+  senderName: "Giglet Official",
+  senderEmail: "hello@giglet.site",
+  headerSubtitle: "Small Gigs. Big Opportunities. · South Cotabato, Philippines",
+  logoUrl: "https://giglet.site/assets/gigi-logo.png",
+  primaryColor: "#1B462B",
+  accentColor: "#F6C453",
+  greeting: "Dear Valued Giglet Member,",
+  signatureLine: "Respectfully yours,",
+  signatureTeam: "The Giglet Verification & Safety Team",
+  footerNotice: "Sent officially by Giglet · Koronadal City, South Cotabato, Philippines · Protected under RA 10173 (Data Privacy Act of 2012).",
+  templates: {
+    confirmSignup: {
+      subject: "Giglet Official — Verify Your Email Address to Activate Your Account",
+      badge: "Official Account Verification",
+      title: "Welcome to Giglet — Confirm Your Email Address",
+      intro: "Thank you for registering with Giglet. To protect students and local businesses across South Cotabato, please confirm your email address using the official button below to activate your account.",
+      ctaLabel: "Verify My Giglet Account",
+      safetyNote: "If you did not create a Giglet account, you may safely disregard this message—no profile is activated until verified.",
+    },
+    resetPassword: {
+      subject: "Giglet Official — Password Reset Authorization",
+      badge: "Account Security Notice",
+      title: "Reset Your Giglet Account Password",
+      intro: "We received a formal password reset request for {{ .Email }}. Select the secure button below to choose a new password and restore access to your Giglet dashboard.",
+      ctaLabel: "Reset My Password",
+      safetyNote: "If you did not initiate this request, no changes have been made to your account and your existing password remains secure.",
+    },
+    magicLink: {
+      subject: "Giglet Official — Your One-Time Secure Sign-In Link",
+      badge: "One-Time Sign-In Link",
+      title: "Sign In Securely to Giglet",
+      intro: "Use the authorized one-time sign-in button below to access your Giglet account without entering your password.",
+      ctaLabel: "Sign In to Giglet",
+      safetyNote: "Never forward or share this verification link. Giglet moderators will never ask for your sign-in link or OTP.",
+    },
+    emailChange: {
+      subject: "Giglet Official — Confirm Your Updated Email Address",
+      badge: "Email Update Verification",
+      title: "Confirm Your New Giglet Email Address",
+      intro: "Please verify changing your registered Giglet email address to {{ .NewEmail }}. Only verified email addresses may apply for or publish gigs.",
+      ctaLabel: "Confirm Email Update",
+      safetyNote: "If you did not authorize this email update, sign in immediately and contact Giglet Support at giglet.site/contact.",
+    },
+    gigPostedAlert: {
+      subject: "Giglet Instant Alert — New Verified Gig Posted Near You",
+      badge: "Instant Gig Alert",
+      title: "A New Verified Gig Just Opened in Your Area",
+      intro: "A verified South Cotabato employer just published a new shift matching your Giglet alert preferences. Review the schedule and apply early before slots fill.",
+      ctaLabel: "View Gig & Apply",
+      safetyNote: "Giglet students keep 100% of advertised wages (₱0 deduction). Never pay any registration or placement fee.",
+    },
+    employerAppAlert: {
+      subject: "Giglet Dispatch — Student Application & Shift Update",
+      badge: "Employer & Gigler Dispatch",
+      title: "New Activity on Your Giglet Listing",
+      intro: "A student Gigler has responded to your published gig or updated their shift availability. Open your Giglet dashboard to review their Trust Score and reply.",
+      ctaLabel: "Open Giglet Dashboard",
+      safetyNote: "Keep all scheduling, check-in PIN verification, and communications inside Giglet for RA 9231 & RA 10173 protection.",
+    },
+  },
+};
+
+export function normalizeEmailBranding(raw = {}) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const baseUrl = cleanMailSiteUrl(src.siteUrl || "https://giglet.site");
+  const out = {
+    senderName: String(src.senderName || DEFAULT_EMAIL_BRANDING.senderName).trim().slice(0, 60) || DEFAULT_EMAIL_BRANDING.senderName,
+    senderEmail: String(src.senderEmail || DEFAULT_EMAIL_BRANDING.senderEmail).trim().slice(0, 90) || DEFAULT_EMAIL_BRANDING.senderEmail,
+    headerSubtitle: String(src.headerSubtitle || DEFAULT_EMAIL_BRANDING.headerSubtitle).trim().slice(0, 120) || DEFAULT_EMAIL_BRANDING.headerSubtitle,
+    logoUrl: cleanLogoUrl(src.logoUrl || DEFAULT_EMAIL_BRANDING.logoUrl, baseUrl),
+    primaryColor: cleanHexColor(src.primaryColor, DEFAULT_EMAIL_BRANDING.primaryColor),
+    accentColor: cleanHexColor(src.accentColor, DEFAULT_EMAIL_BRANDING.accentColor),
+    greeting: String(src.greeting || DEFAULT_EMAIL_BRANDING.greeting).trim().slice(0, 80) || DEFAULT_EMAIL_BRANDING.greeting,
+    signatureLine: String(src.signatureLine || DEFAULT_EMAIL_BRANDING.signatureLine).trim().slice(0, 60) || DEFAULT_EMAIL_BRANDING.signatureLine,
+    signatureTeam: String(src.signatureTeam || DEFAULT_EMAIL_BRANDING.signatureTeam).trim().slice(0, 80) || DEFAULT_EMAIL_BRANDING.signatureTeam,
+    footerNotice: String(src.footerNotice || DEFAULT_EMAIL_BRANDING.footerNotice).trim().slice(0, 220) || DEFAULT_EMAIL_BRANDING.footerNotice,
+    templates: {},
+  };
+  const srcTpls = src.templates && typeof src.templates === "object" ? src.templates : {};
+  for (const [key, def] of Object.entries(DEFAULT_EMAIL_BRANDING.templates)) {
+    const ov = srcTpls[key] && typeof srcTpls[key] === "object" ? srcTpls[key] : {};
+    out.templates[key] = {
+      subject: String(ov.subject || def.subject).trim().slice(0, 140) || def.subject,
+      badge: String(ov.badge || def.badge).trim().slice(0, 60) || def.badge,
+      title: String(ov.title || def.title).trim().slice(0, 120) || def.title,
+      intro: String(ov.intro || def.intro).trim().slice(0, 520) || def.intro,
+      ctaLabel: String(ov.ctaLabel || def.ctaLabel).trim().slice(0, 48) || def.ctaLabel,
+      safetyNote: String(ov.safetyNote || def.safetyNote).trim().slice(0, 280) || def.safetyNote,
+    };
+  }
+  return out;
+}
+
+function buildSupabaseAuthTemplate({ siteUrl, badge, title, intro, ctaLabel, safetyNote, actionVar = "{{ .ConfirmationURL }}", branding = null, refLabel = "" }) {
   const baseUrl = cleanMailSiteUrl(siteUrl);
-  const logoUrl = `${baseUrl}/assets/gigi-logo.png`;
+  const b = normalizeEmailBranding({ ...(branding || {}), siteUrl: baseUrl });
+  const logoUrl = cleanLogoUrl(b.logoUrl, baseUrl);
+  const refText = refLabel || "GIGLET-AUTH-VERIFIED";
   return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:28px 14px;background:#EEF3EB;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:2px solid #C8D7C4;border-radius:22px;overflow:hidden;box-shadow:0 10px 28px rgba(20,40,29,0.08);">
+<body style="margin:0;padding:30px 14px;background:#EEF3EB;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#FFFFFF;border:2px solid #C8D7C4;border-radius:20px;overflow:hidden;box-shadow:0 12px 32px rgba(20,40,29,0.09);">
     <tr>
-      <td style="background:#1B462B;padding:22px 26px;color:#FFFFFF;border-bottom:4px solid #F6C453;">
+      <td style="background:${escMail(b.primaryColor)};padding:24px 28px;color:#FFFFFF;border-bottom:4px solid ${escMail(b.accentColor)};">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
           <tr>
-            <td style="width:52px;vertical-align:middle;">
-              <img src="${escMail(logoUrl)}" alt="Giglet" width="46" height="46" style="display:block;width:46px;height:46px;border-radius:14px;background:#FFFFFF;border:2px solid #F6C453;object-fit:cover;">
+            <td style="width:56px;vertical-align:middle;">
+              <img src="${escMail(logoUrl)}" alt="${escMail(b.senderName)}" width="50" height="50" style="display:block;width:50px;height:50px;border-radius:14px;background:#FFFFFF;border:2px solid ${escMail(b.accentColor)};object-fit:cover;">
             </td>
             <td style="padding-left:14px;vertical-align:middle;">
-              <div style="font-size:21px;font-weight:800;letter-spacing:-0.3px;line-height:1.15;color:#FFFFFF;">Giglet Official</div>
-              <div style="font-size:12px;color:#D6E6D4;margin-top:2px;">Account Security &amp; Identity Verification · South Cotabato</div>
+              <div style="font-size:22px;font-weight:800;letter-spacing:-0.3px;line-height:1.15;color:#FFFFFF;">${escMail(b.senderName)}</div>
+              <div style="font-size:12px;color:#D6E6D4;margin-top:3px;">${escMail(b.headerSubtitle)}</div>
+            </td>
+            <td align="right" style="vertical-align:middle;">
+              <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:${escMail(b.accentColor)};border:1px solid rgba(255,255,255,0.28);padding:4px 9px;border-radius:6px;white-space:nowrap;">Verified Domain</div>
             </td>
           </tr>
         </table>
       </td>
     </tr>
     <tr>
-      <td style="padding:26px;">
-        <div style="display:inline-block;background:#E5F0E1;color:#1B462B;border:1px solid #BCD2B6;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;padding:5px 12px;border-radius:99px;margin-bottom:14px;">${escMail(badge)}</div>
-        <h1 style="margin:0 0 10px;font-size:21px;line-height:1.3;color:#14281D;">${escMail(title)}</h1>
-        <p style="margin:0 0 20px;font-size:15px;line-height:1.65;color:#1F3327;">${escMail(intro)}</p>
-        <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px;">
+      <td style="padding:28px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;color:${escMail(b.primaryColor)};margin-bottom:10px;">${escMail(badge)} · Official Dispatch</div>
+        <h1 style="margin:0 0 14px;font-size:21px;line-height:1.3;color:#14281D;">${escMail(title)}</h1>
+        <p style="margin:0 0 10px;font-size:14.5px;font-weight:700;color:#14281D;">${escMail(b.greeting)}</p>
+        <p style="margin:0 0 22px;font-size:15px;line-height:1.68;color:#1F3327;">${escMail(intro)}</p>
+        <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 22px;">
           <tr>
             <td>
-              <a href="${actionVar}" style="display:inline-block;background:#F6C453;color:#14281D;border:2px solid #14281D;padding:13px 28px;border-radius:99px;text-decoration:none;font-weight:800;font-size:15px;">${escMail(ctaLabel)} →</a>
+              <a href="${actionVar}" style="display:inline-block;background:${escMail(b.accentColor)};color:#14281D;border:2px solid #14281D;padding:13px 28px;border-radius:14px;text-decoration:none;font-weight:800;font-size:15px;">${escMail(ctaLabel)} →</a>
             </td>
           </tr>
         </table>
-        <div style="background:#F7FAF5;border:1px solid #D5E2D1;border-radius:12px;padding:12px 14px;margin:0 0 18px;font-size:12px;line-height:1.55;color:#4C6152;word-break:break-all;">
-          <strong>Button not opening?</strong> Copy and paste this secure verification link into your browser:<br>
-          <span style="color:#1B462B;">${actionVar}</span>
+        <div style="background:#F7FAF5;border:1px solid #D5E2D1;border-radius:12px;padding:12px 14px;margin:0 0 20px;font-size:12px;line-height:1.55;color:#4C6152;word-break:break-all;">
+          <strong>Trouble with the button?</strong> Copy and paste this verified Giglet link into your browser:<br>
+          <span style="color:${escMail(b.primaryColor)};font-weight:600;">${actionVar}</span>
+        </div>
+        <div style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#1F3327;">
+          <div>${escMail(b.signatureLine)}</div>
+          <div style="font-weight:800;color:${escMail(b.primaryColor)};margin-top:2px;">${escMail(b.signatureTeam)}</div>
+          <div style="font-size:12px;color:#55695A;">${escMail(b.senderEmail)} · ${escMail(baseUrl)}</div>
         </div>
         <hr style="border:0;border-top:1px dashed #C8D7C4;margin:18px 0;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom:8px;font-size:11.5px;color:#4C6152;">
+          <tr>
+            <td><strong>Reference:</strong> ${escMail(refText)}</td>
+            <td align="right"><strong>Official Host:</strong> giglet.site</td>
+          </tr>
+        </table>
         <p style="margin:0 0 6px;font-size:12px;line-height:1.55;color:#55695A;">${escMail(safetyNote)}</p>
+        <p style="margin:0;font-size:12px;line-height:1.55;color:#55695A;">${escMail(b.footerNotice)}</p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+export function buildAuthEmailTemplates(siteUrl = "https://giglet.site", customBranding = null) {
+  const clean = cleanMailSiteUrl(siteUrl);
+  const b = normalizeEmailBranding({ ...(customBranding || {}), siteUrl: clean });
+  const t = b.templates;
+  return {
+    confirmSignup: {
+      subject: t.confirmSignup.subject,
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: t.confirmSignup.badge,
+        title: t.confirmSignup.title,
+        intro: t.confirmSignup.intro,
+        ctaLabel: t.confirmSignup.ctaLabel,
+        safetyNote: t.confirmSignup.safetyNote,
+        branding: b,
+        refLabel: "GIGLET-VERIFY-SIGNUP",
+      }),
+    },
+    resetPassword: {
+      subject: t.resetPassword.subject,
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: t.resetPassword.badge,
+        title: t.resetPassword.title,
+        intro: t.resetPassword.intro,
+        ctaLabel: t.resetPassword.ctaLabel,
+        safetyNote: t.resetPassword.safetyNote,
+        branding: b,
+        refLabel: "GIGLET-RESET-AUTH",
+      }),
+    },
+    magicLink: {
+      subject: t.magicLink.subject,
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: t.magicLink.badge,
+        title: t.magicLink.title,
+        intro: t.magicLink.intro,
+        ctaLabel: t.magicLink.ctaLabel,
+        safetyNote: t.magicLink.safetyNote,
+        branding: b,
+        refLabel: "GIGLET-MAGIC-LOGIN",
+      }),
+    },
+    emailChange: {
+      subject: t.emailChange.subject,
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: t.emailChange.badge,
+        title: t.emailChange.title,
+        intro: t.emailChange.intro,
+        ctaLabel: t.emailChange.ctaLabel,
+        safetyNote: t.emailChange.safetyNote,
+        branding: b,
+        refLabel: "GIGLET-EMAIL-CHANGE",
+      }),
+    },
+    gigPostedAlert: {
+      subject: t.gigPostedAlert.subject,
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: t.gigPostedAlert.badge,
+        title: t.gigPostedAlert.title,
+        intro: t.gigPostedAlert.intro,
+        ctaLabel: t.gigPostedAlert.ctaLabel,
+        safetyNote: t.gigPostedAlert.safetyNote,
+        actionVar: `${clean}/gigs`,
+        branding: b,
+        refLabel: "GIGLET-INSTANT-ALERT",
+      }),
+    },
+    employerAppAlert: {
+      subject: t.employerAppAlert.subject,
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: t.employerAppAlert.badge,
+        title: t.employerAppAlert.title,
+        intro: t.employerAppAlert.intro,
+        ctaLabel: t.employerAppAlert.ctaLabel,
+        safetyNote: t.employerAppAlert.safetyNote,
+        actionVar: `${clean}/notifications`,
+        branding: b,
+        refLabel: "GIGLET-DISPATCH",
+      }),
+    },
+  };
+}
+
+export function buildBrandedNotificationEmailHtml(body, site = "https://giglet.site", opts = {}, customBranding = null) {
+  const baseUrl = cleanMailSiteUrl(site);
+  const b = normalizeEmailBranding({ ...(customBranding || {}), siteUrl: baseUrl });
+  const logoUrl = cleanLogoUrl(opts.logoUrl || b.logoUrl, baseUrl);
+  const badge = String(opts.badge || "Official Giglet Dispatch");
+  const heading = String(opts.heading || "Account & Gig Update");
+  const ctaText = String(opts.ctaText || "Open Giglet Dashboard");
+  const rawCta = String(opts.ctaUrl || "");
+  const ctaUrl = /^https?:\/\/|^\//i.test(rawCta)
+    ? (rawCta.startsWith("http") ? rawCta : `${baseUrl}${rawCta}`)
+    : `${baseUrl}/notifications`;
+  const refCode = String(opts.ref || `GIG-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:28px 14px;background:#EEF3EB;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#FFFFFF;border:2px solid #C8D7C4;border-radius:20px;overflow:hidden;box-shadow:0 12px 32px rgba(20,40,29,0.09);">
+    <tr>
+      <td style="background:${escMail(b.primaryColor)};padding:24px 28px;color:#FFFFFF;border-bottom:4px solid ${escMail(b.accentColor)};">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+          <tr>
+            <td style="width:56px;vertical-align:middle;">
+              <img src="${escMail(logoUrl)}" alt="${escMail(b.senderName)}" width="50" height="50" style="display:block;width:50px;height:50px;border-radius:14px;background:#FFFFFF;border:2px solid ${escMail(b.accentColor)};object-fit:cover;">
+            </td>
+            <td style="padding-left:14px;vertical-align:middle;">
+              <div style="font-size:22px;font-weight:800;letter-spacing:-0.3px;line-height:1.15;color:#FFFFFF;">${escMail(b.senderName)}</div>
+              <div style="font-size:12px;color:#D6E6D4;margin-top:3px;">${escMail(b.headerSubtitle)}</div>
+            </td>
+            <td align="right" style="vertical-align:middle;">
+              <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:${escMail(b.accentColor)};border:1px solid rgba(255,255,255,0.28);padding:4px 9px;border-radius:6px;white-space:nowrap;">Verified Domain</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:28px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;color:${escMail(b.primaryColor)};margin-bottom:10px;">${escMail(badge)}</div>
+        <h1 style="margin:0 0 12px;font-size:20px;line-height:1.3;color:#14281D;">${escMail(heading)}</h1>
+        <p style="margin:0 0 10px;font-size:14.5px;font-weight:700;color:#14281D;">${escMail(b.greeting)}</p>
+        <div style="background:#F7FAF5;border:1.5px solid #D5E2D1;border-radius:14px;padding:16px 18px;margin:0 0 22px;font-size:15px;line-height:1.65;color:#1F3327;">
+          ${escMail(body)}
+        </div>
+        <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 22px;">
+          <tr>
+            <td>
+              <a href="${escMail(ctaUrl)}" style="display:inline-block;background:${escMail(b.accentColor)};color:#14281D;border:2px solid #14281D;padding:13px 26px;border-radius:14px;text-decoration:none;font-weight:800;font-size:15px;">${escMail(ctaText)} →</a>
+            </td>
+          </tr>
+        </table>
+        <div style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#1F3327;">
+          <div>${escMail(b.signatureLine)}</div>
+          <div style="font-weight:800;color:${escMail(b.primaryColor)};margin-top:2px;">${escMail(b.signatureTeam)}</div>
+          <div style="font-size:12px;color:#55695A;">${escMail(b.senderEmail)} · ${escMail(baseUrl)}</div>
+        </div>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F8F9F6;border-radius:12px;padding:12px 14px;margin-bottom:18px;font-size:12px;color:#4C6152;">
+          <tr>
+            <td><strong>Verification Reference:</strong> ${escMail(refCode)}</td>
+            <td align="right"><strong>Official Domain:</strong> giglet.site</td>
+          </tr>
+        </table>
+        <hr style="border:0;border-top:1px dashed #C8D7C4;margin:18px 0;">
+        <p style="margin:0 0 6px;font-size:12px;line-height:1.55;color:#55695A;">
+          <strong>Security &amp; Privacy Notice (RA 10173):</strong> Giglet will never ask for your password, OTP, or cash deposits via email. Always verify links open <strong>https://giglet.site</strong>.
+        </p>
         <p style="margin:0;font-size:12px;line-height:1.55;color:#55695A;">
-          Sent by <strong>Giglet Official</strong> (<a href="${escMail(baseUrl)}" style="color:#1B462B;">giglet.site</a>) · Protected under RA 10173 (Data Privacy Act of 2012).
+          ${escMail(b.footerNotice)} Visit <a href="${escMail(baseUrl)}/contact" style="color:${escMail(b.primaryColor)};font-weight:700;">giglet.site/contact</a> for support.
         </p>
       </td>
     </tr>
@@ -2091,55 +2386,223 @@ function buildSupabaseAuthTemplate({ siteUrl, badge, title, intro, ctaLabel, saf
 </html>`;
 }
 
-export function buildAuthEmailTemplates(siteUrl = "https://giglet.site") {
-  const clean = cleanMailSiteUrl(siteUrl);
+export function computeVerificationProgress(profile, user, consentReq = null, opts = {}) {
+  const p = profile || {};
+  const roleVal = opts.role || p.role || "student";
+  const emailVerified = !!user?.email_confirmed_at;
+  const phoneVerified = !!(p.app_state?.phone_verified_at || user?.phone_confirmed_at);
+
+  if (roleVal === "employer") {
+    const bizComplete = !!(String(p.business_name || "").trim() && String(p.municipality || "").trim() && isValidPHPhone(p.phone || ""));
+    const docUploaded = !!p.verification_path;
+    const adminApproved = !!p.verified;
+    const steps = [
+      {
+        id: "email",
+        title: "Official Email Verified",
+        detail: emailVerified ? `Confirmed (${user?.email || "verified"})` : "Click the Giglet Official confirmation link sent to your email.",
+        state: emailVerified ? "verified" : "action",
+        statusText: emailVerified ? "Verified" : "Action Needed",
+        actionLabel: emailVerified ? "" : "Resend Email",
+        actionKey: "verify_email",
+      },
+      {
+        id: "biz_profile",
+        title: "Business Name, Town & Mobile",
+        detail: bizComplete ? `${p.business_name} · ${p.municipality} · ${p.phone}` : "Add your business name, municipality, and 11-digit mobile.",
+        state: bizComplete ? "verified" : "action",
+        statusText: bizComplete ? "Verified" : "Action Needed",
+        actionLabel: bizComplete ? "" : "Complete Profile",
+        actionKey: "open_profile",
+      },
+      {
+        id: "biz_doc",
+        title: "Permit / DTI / Gov ID Uploaded",
+        detail: docUploaded ? "Supporting business document is on file." : "Upload DTI, Mayor's Permit, Barangay Clearance, or Gov ID.",
+        state: docUploaded ? "verified" : "action",
+        statusText: docUploaded ? "Uploaded" : "Action Needed",
+        actionLabel: docUploaded ? "View Doc" : "Upload Doc",
+        actionKey: docUploaded ? "view_doc" : "upload_biz_doc",
+      },
+      {
+        id: "admin_approval",
+        title: "Admin Verification Approval",
+        detail: adminApproved
+          ? "Verified Employer badge active — you can publish gigs & alert students."
+          : docUploaded
+            ? "Document submitted — queued for manual Admin review."
+            : "Unlocks once your business document is uploaded and approved.",
+        state: adminApproved ? "verified" : docUploaded ? "pending" : "action",
+        statusText: adminApproved ? "Approved" : docUploaded ? "In Review" : "Locked",
+        actionLabel: adminApproved ? "" : "Verify Mobile",
+        actionKey: phoneVerified || adminApproved ? "" : "verify_phone",
+      },
+    ];
+    const completedCount = steps.filter((s) => s.state === "verified").length;
+    const totalCount = steps.length;
+    const percent = Math.round((completedCount / totalCount) * 100);
+    return {
+      role: "employer",
+      percent,
+      completedCount,
+      totalCount,
+      isFullyVerified: completedCount === totalCount,
+      canTransact: emailVerified && adminApproved && !p.suspended,
+      statusLabel: adminApproved && emailVerified ? "Verified Employer · Ready to Hire & Alert Students" : docUploaded ? "Verification In Progress · Awaiting Admin Review" : "Verification Incomplete",
+      steps,
+    };
+  }
+
+  const ageSt = classifyAccountAge(p);
+  const dobOk = ageSt.kind === "minor" || ageSt.kind === "adult";
+  const idVerified = !!p.verified;
+  const idUploaded = !!p.verification_path;
+  const consentOk = isMinorConsentVerified(p, consentReq, true);
+  const consentDocsSubmitted = !!(consentReq && hasAllConsentDocs(consentReq));
+
+  const steps = [
+    {
+      id: "email",
+      title: "Official Email Verified",
+      detail: emailVerified ? `Confirmed (${user?.email || "verified"})` : "Verify your email using the Giglet Official confirmation link before applying.",
+      state: emailVerified ? "verified" : "action",
+      statusText: emailVerified ? "Verified" : "Action Needed",
+      actionLabel: emailVerified ? "" : "Resend Email",
+      actionKey: "verify_email",
+    },
+    {
+      id: "age",
+      title: "Birthdate & 15+ Age Verification",
+      detail: ageSt.kind === "adult"
+        ? `Verified Adult (${ageSt.age} yrs · 18+)`
+        : ageSt.kind === "minor"
+          ? `Verified Minor (${ageSt.age} yrs · RA 9231 Protection Active)`
+          : ageSt.kind === "underage"
+            ? "Account restricted under RA 9231 (minimum age 15)."
+            : "Confirm your birthdate to verify 15+ eligibility.",
+      state: dobOk ? "verified" : "action",
+      statusText: dobOk ? "Verified" : "Action Needed",
+      actionLabel: dobOk ? "" : "Add Birthdate",
+      actionKey: "setup_dob",
+    },
+    {
+      id: "phone",
+      title: "Mobile Number Ownership",
+      detail: phoneVerified ? "11-digit mobile number confirmed for shift coordination." : "Verify your mobile number for faster employer check-in trust.",
+      state: phoneVerified ? "verified" : "optional",
+      statusText: phoneVerified ? "Verified" : "Recommended",
+      actionLabel: phoneVerified ? "Update" : "Verify Mobile",
+      actionKey: "verify_phone",
+    },
+    {
+      id: "school_id",
+      title: "School ID / National ID Proof",
+      detail: idVerified
+        ? "Admin verified your School ID / Proof of Age badge."
+        : idUploaded
+          ? "Submitted — pending Admin anti-spoofing check."
+          : "Upload School ID, PhilSys ID, or PSA Birth Certificate for your ✔ ID Verified badge.",
+      state: idVerified ? "verified" : idUploaded ? "pending" : "optional",
+      statusText: idVerified ? "Verified" : idUploaded ? "In Review" : "Recommended",
+      actionLabel: idVerified ? "View ID" : idUploaded ? "Replace ID" : "Upload ID",
+      actionKey: "upload_stu_id",
+    },
+    {
+      id: "consent",
+      title: ageSt.isAdult ? "Guardian Consent (18+ Exempt)" : "3-Doc Guardian Consent (Ages 15–17)",
+      detail: ageSt.isAdult
+        ? "Adults 18+ are automatically cleared — no parent documents required."
+        : consentOk
+          ? "Parent Valid ID, Picture & E-Signature approved."
+          : consentDocsSubmitted
+            ? "All 3 guardian documents submitted — awaiting Admin approval."
+            : "Upload Guardian Valid ID, Picture & Signature so minors can apply.",
+      state: consentOk ? "verified" : consentDocsSubmitted ? "pending" : "action",
+      statusText: consentOk ? "Verified" : consentDocsSubmitted ? "In Review" : "Action Needed",
+      actionLabel: ageSt.isAdult ? "" : consentDocsSubmitted ? "View Consent" : "Attach Docs",
+      actionKey: ageSt.isAdult ? "" : "open_consent",
+    },
+  ];
+
+  const requiredSteps = steps.filter((s) => s.state !== "optional" || s.id === "school_id" || s.id === "phone");
+  const completedCount = requiredSteps.filter((s) => s.state === "verified").length;
+  const totalCount = requiredSteps.length;
+  const percent = Math.round((completedCount / totalCount) * 100);
+  const canApply = emailVerified && dobOk && consentOk && !p.suspended;
+
   return {
-    confirmSignup: {
-      subject: "Verify your Giglet Official email address",
-      html: buildSupabaseAuthTemplate({
-        siteUrl: clean,
-        badge: "Email Verification Required",
-        title: "Welcome to Giglet — Confirm Your Email",
-        intro: "Thank you for registering with Giglet. Confirm your email address below to activate your account so you can apply for verified gigs or publish listings across South Cotabato.",
-        ctaLabel: "Confirm My Giglet Email",
-        safetyNote: "Did not create a Giglet account? You can ignore this message—no account is active until confirmed.",
-      }),
-    },
-    resetPassword: {
-      subject: "Giglet Official: Reset Your Account Password",
-      html: buildSupabaseAuthTemplate({
-        siteUrl: clean,
-        badge: "Password Security Notice",
-        title: "Reset Your Giglet Password",
-        intro: "We received a password reset request for {{ .Email }}. Use the secure button below to set a new password and regain access to your account.",
-        ctaLabel: "Set New Password",
-        safetyNote: "If you did not request a password reset, ignore this email and your current password stays unchanged.",
-      }),
-    },
-    magicLink: {
-      subject: "Your Giglet Official One-Time Sign-In Link",
-      html: buildSupabaseAuthTemplate({
-        siteUrl: clean,
-        badge: "One-Time Login Link",
-        title: "Sign In to Giglet Safely",
-        intro: "Use this one-time secure verification link to access your Giglet account without sharing your password.",
-        ctaLabel: "Sign In to Giglet",
-        safetyNote: "Never forward this link to anyone. Giglet staff will never ask you to share sign-in links.",
-      }),
-    },
-    emailChange: {
-      subject: "Confirm Your New Giglet Email Address",
-      html: buildSupabaseAuthTemplate({
-        siteUrl: clean,
-        badge: "Email Update Confirmation",
-        title: "Verify Your Updated Email Address",
-        intro: "Please confirm changing your Giglet account email to {{ .NewEmail }}. Only accounts with a verified email may apply for or publish gigs.",
-        ctaLabel: "Confirm Email Change",
-        safetyNote: "If you did not request this email update, log in immediately and reset your password via giglet.site/contact.",
-      }),
-    },
+    role: "student",
+    percent,
+    completedCount,
+    totalCount,
+    isFullyVerified: completedCount === totalCount,
+    canTransact: canApply,
+    statusLabel: canApply
+      ? (idVerified && phoneVerified ? "100% Fully Verified Gigler · Ready to Apply" : "Eligible to Apply · Complete Optional ID/Mobile for Higher Trust")
+      : "Complete Required Verification Steps to Apply",
+    steps,
   };
 }
+
+export const DEFAULT_ALERT_PREFS = {
+  inApp: true,
+  push: false,
+  email: false,
+  sound: true,
+  towns: [],
+  categories: [],
+  minRate: 65,
+};
+
+export function normalizeAlertPrefs(raw = {}, profile = null) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const towns = Array.isArray(src.towns)
+    ? [...new Set(src.towns.map((x) => String(x || "").trim()).filter(Boolean))]
+    : (profile?.municipality ? [String(profile.municipality).trim()] : []);
+  const categories = Array.isArray(src.categories)
+    ? [...new Set(src.categories.map((x) => String(x || "").trim()).filter(Boolean))]
+    : [];
+  const minRateNum = Number(src.minRate);
+  return {
+    inApp: src.inApp !== false,
+    push: !!src.push,
+    email: typeof profile?.gig_alerts === "boolean" ? profile.gig_alerts : !!src.email,
+    sound: src.sound !== false,
+    towns,
+    categories,
+    minRate: Number.isFinite(minRateNum) && minRateNum >= MIN_RATE ? minRateNum : MIN_RATE,
+  };
+}
+
+export function doesGigMatchAlertPrefs(gig, prefs = DEFAULT_ALERT_PREFS, profile = null, opts = {}) {
+  if (!gig || gig.st !== "open" || (gig.rs && gig.rs !== "approved")) return false;
+  if (opts.todayIso && isGigExpired(gig, opts.todayIso)) return false;
+  if (profile?.id && gig.eid === profile.id) return false;
+  const ageSt = profile ? classifyAccountAge(profile) : { kind: "unknown" };
+  if (ageSt.kind === "underage") return false;
+  if (ageSt.isMinor) {
+    const minorCheck = checkMinorGigSafety(gig, profile, 0);
+    if (!minorCheck.allowed) return false;
+  }
+  const p = normalizeAlertPrefs(prefs, profile);
+  if (Number(gig.r || 0) < p.minRate) return false;
+  if (p.towns.length > 0 && gig.mode !== "online" && !p.towns.includes(gig.m)) return false;
+  if (p.categories.length > 0 && !p.categories.includes(gig.c)) return false;
+  return true;
+}
+
+export function buildGigBroadcastMessage(gig, employerName = "Verified Employer", customNote = "") {
+  const title = String(gig?.t || gig?.title || "New Gig").trim();
+  const town = gig?.mode === "online" ? "Online (Remote)" : String(gig?.m || gig?.municipality || "South Cotabato").trim();
+  const rate = Number(gig?.r ?? gig?.rate ?? MIN_RATE) || MIN_RATE;
+  const dateStr = String(gig?.d || gig?.work_date || "").trim();
+  const note = String(customNote || "").trim().slice(0, 140);
+  return {
+    studentAlert: `📢 New Gig Posted: "${title}" by ${employerName} in ${town} · ₱${rate}/hr${dateStr ? ` (${dateStr})` : ""}${note ? ` — "${note}"` : ""}`,
+    employerReceipt: `✔ Gig Published & Students Informed: "${title}" in ${town} is live and matching students have been alerted.`,
+  };
+}
+
 
 
 

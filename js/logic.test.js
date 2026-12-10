@@ -61,7 +61,15 @@ import {
   hasCrossRoleConflict,
   validatePassportStamps,
   formatTrustDisplay,
+  DEFAULT_EMAIL_BRANDING,
+  normalizeEmailBranding,
   buildAuthEmailTemplates,
+  buildBrandedNotificationEmailHtml,
+  computeVerificationProgress,
+  DEFAULT_ALERT_PREFS,
+  normalizeAlertPrefs,
+  doesGigMatchAlertPrefs,
+  buildGigBroadcastMessage,
   buildGatewayPaymentSummary,
   buildSouthCotabatoPayInsights,
   parseVenuePrivacy,
@@ -812,6 +820,135 @@ test("encodeQrMatrix and renderQrSvg generate valid ISO/IEC 18004 QR matrices wi
   assert.match(svg, /role="img"/);
   assert.match(svg, /<path d="/);
   assert.match(svg, /<\/svg>$/);
+});
+
+test("normalizeEmailBranding, buildAuthEmailTemplates & buildBrandedNotificationEmailHtml support full customization & safe sanitization", () => {
+  const safeCustom = normalizeEmailBranding({
+    senderName: "Giglet Koronadal HQ",
+    senderEmail: "verify@giglet.site",
+    logoUrl: "javascript:alert(1)",
+    primaryColor: "not-a-color",
+    accentColor: "#FFD166",
+    greeting: "Mabuhay, Gigler!",
+    signatureTeam: "Giglet Verification Board",
+    templates: {
+      confirmSignup: {
+        subject: "Custom Verify Subject",
+        ctaLabel: "Activate Now",
+      },
+    },
+  });
+  assert.equal(safeCustom.senderName, "Giglet Koronadal HQ");
+  assert.equal(safeCustom.primaryColor, DEFAULT_EMAIL_BRANDING.primaryColor);
+  assert.equal(safeCustom.accentColor, "#FFD166");
+  assert.match(safeCustom.logoUrl, /^https:\/\/giglet\.site\/assets\/gigi-logo\.png$/);
+
+  const customized = buildAuthEmailTemplates("https://giglet.site", {
+    senderName: "Giglet Official Desk",
+    logoUrl: "https://giglet.site/icon-512.png",
+    primaryColor: "#143D23",
+    greeting: "Dear Student Partner,",
+    signatureTeam: "Giglet Compliance Desk",
+    templates: {
+      confirmSignup: {
+        subject: "Activate Your Giglet Official Profile",
+        ctaLabel: "Confirm Official Email",
+      },
+    },
+  });
+  assert.equal(customized.confirmSignup.subject, "Activate Your Giglet Official Profile");
+  assert.match(customized.confirmSignup.html, /Giglet Official Desk/);
+  assert.match(customized.confirmSignup.html, /https:\/\/giglet\.site\/icon-512\.png/);
+  assert.match(customized.confirmSignup.html, /Dear Student Partner,/);
+  assert.match(customized.confirmSignup.html, /Giglet Compliance Desk/);
+  assert.match(customized.confirmSignup.html, /Confirm Official Email/);
+  assert.ok(customized.gigPostedAlert && customized.employerAppAlert);
+
+  const notifHtml = buildBrandedNotificationEmailHtml(
+    "A new gig in Koronadal City is open!",
+    "https://giglet.site",
+    { heading: "Instant Alert", ctaUrl: "/gigs" },
+    { senderName: "Giglet Official Desk" }
+  );
+  assert.match(notifHtml, /Giglet Official Desk/);
+  assert.match(notifHtml, /A new gig in Koronadal City is open!/);
+  assert.match(notifHtml, /https:\/\/giglet\.site\/gigs/);
+});
+
+test("computeVerificationProgress computes step-by-step tracker states for Students and Employers", () => {
+  const minorPartial = computeVerificationProgress(
+    { role: "student", birthdate: "2010-05-01", consent_status: "pending" },
+    { email: "stu@gmail.com", email_confirmed_at: null }
+  );
+  assert.equal(minorPartial.role, "student");
+  assert.equal(minorPartial.canTransact, false);
+  assert.equal(minorPartial.completedCount, 1);
+  assert.equal(minorPartial.totalCount, 5);
+  assert.equal(minorPartial.steps.find((s) => s.id === "email").state, "action");
+  assert.equal(minorPartial.steps.find((s) => s.id === "age").state, "verified");
+
+  const adultReady = computeVerificationProgress(
+    {
+      role: "student",
+      birthdate: "2002-01-01",
+      verified: true,
+      app_state: { phone_verified_at: "2026-10-01T00:00:00Z" },
+    },
+    { email: "adult@gmail.com", email_confirmed_at: "2026-10-01T00:00:00Z" }
+  );
+  assert.equal(adultReady.canTransact, true);
+  assert.equal(adultReady.percent, 100);
+  assert.equal(adultReady.isFullyVerified, true);
+
+  const empPending = computeVerificationProgress(
+    {
+      role: "employer",
+      business_name: "KCC Booth Co.",
+      municipality: "Koronadal City",
+      phone: "09171234567",
+      verification_path: "uid/permit.pdf",
+      verified: false,
+    },
+    { email: "hr@biz.ph", email_confirmed_at: "2026-10-01T00:00:00Z" }
+  );
+  assert.equal(empPending.role, "employer");
+  assert.equal(empPending.canTransact, false);
+  assert.equal(empPending.percent, 75);
+  assert.equal(empPending.steps.find((s) => s.id === "admin_approval").state, "pending");
+});
+
+test("Instant Gig Alerts matching, Two-Way Broadcast messaging, and deep link routing", () => {
+  const prefs = normalizeAlertPrefs({ towns: ["Koronadal City"], categories: ["Events & Bazaars"], minRate: 90, push: true });
+  const goodGig = {
+    id: 42,
+    eid: "emp-1",
+    t: "Mall Booth Assistant",
+    c: "Events & Bazaars",
+    m: "Koronadal City",
+    mode: "physical",
+    d: "2027-05-10",
+    stt: "09:00",
+    ett: "12:00",
+    r: 100,
+    st: "open",
+    rs: "approved",
+  };
+  const lateMinorGig = { ...goodGig, id: 43, stt: "18:00", ett: "21:30" };
+  const wrongTownGig = { ...goodGig, id: 44, m: "Tupi" };
+  const minorStu = { id: "stu-1", role: "student", birthdate: "2010-01-01" };
+
+  assert.equal(doesGigMatchAlertPrefs(goodGig, prefs, minorStu, { todayIso: "2026-12-09" }), true);
+  assert.equal(doesGigMatchAlertPrefs(lateMinorGig, prefs, minorStu, { todayIso: "2026-12-09" }), false);
+  assert.equal(doesGigMatchAlertPrefs(wrongTownGig, prefs, minorStu, { todayIso: "2026-12-09" }), false);
+
+  const bcast = buildGigBroadcastMessage(goodGig, "Happy Tea Cafe", "Free lunch provided");
+  assert.match(bcast.studentAlert, /Mall Booth Assistant/);
+  assert.match(bcast.studentAlert, /Happy Tea Cafe/);
+  assert.match(bcast.employerReceipt, /matching students have been alerted/i);
+
+  assert.deepEqual(inferNotificationTarget({ link: "verify", body: "Verify your business doc" }), { type: "verify" });
+  assert.deepEqual(inferNotificationTarget({ link: "alerts", body: "Employers informed" }), { type: "alerts" });
+  assert.deepEqual(inferNotificationTarget({ link: "gig:99", body: "New gig" }, { gigs: [{ id: 99 }] }), { type: "gig", id: 99 });
 });
 
 
