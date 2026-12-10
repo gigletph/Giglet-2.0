@@ -81,6 +81,9 @@ import {
   SITE_THEME_PRESETS,
   normalizeSiteTheme,
   computeReadableThemeVars,
+  isEmailRateLimitError,
+  computeResendCooldown,
+  dedupeErrorMessage,
 } from "./logic.js";
 import { TX } from "./i18n.js";
 import { encodeQrMatrix, renderQrSvg } from "./qr.js";
@@ -956,6 +959,23 @@ test("Instant Gig Alerts matching, Two-Way Broadcast messaging, and deep link ro
   assert.deepEqual(inferNotificationTarget({ link: "verify", body: "Verify your business doc" }), { type: "verify" });
   assert.deepEqual(inferNotificationTarget({ link: "alerts", body: "Employers informed" }), { type: "alerts" });
   assert.deepEqual(inferNotificationTarget({ link: "gig:99", body: "New gig" }, { gigs: [{ id: 99 }] }), { type: "gig", id: 99 });
+});
+
+test("isEmailRateLimitError, computeResendCooldown, and dedupeErrorMessage handle Supabase 429 & duplicate messages", () => {
+  assert.equal(isEmailRateLimitError({ status: 429, message: "email rate limit exceeded" }), true);
+  assert.equal(isEmailRateLimitError({ code: "over_email_send_rate_limit" }), true);
+  assert.equal(isEmailRateLimitError({ message: "429: email rate limit exceeded" }), true);
+  assert.equal(isEmailRateLimitError({ message: "Invalid login credentials" }), false);
+
+  const blocked = computeResendCooldown(100000, 120000, 65000);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.remainingSec, 45);
+  const ready = computeResendCooldown(100000, 170000, 65000);
+  assert.equal(ready.allowed, true);
+  assert.equal(ready.remainingSec, 0);
+
+  assert.equal(dedupeErrorMessage("Email not confirmed, Email not confirmed"), "Email not confirmed");
+  assert.equal(dedupeErrorMessage("Invalid password, try again"), "Invalid password, try again");
 });
 
 

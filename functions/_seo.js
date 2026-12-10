@@ -6,11 +6,11 @@ export const ROUTE_SEO_META = {
     path: "/",
     title: "Giglet – Small Gigs. Big Opportunities.",
     description:
-      "Find safe, verified one-day physical & online gigs for students and anyone 15+ (including 24+) with free time across South Cotabato. Keep 100% of ₱65+/hr pay.",
-    kicker: "South Cotabato · 15+ Student & Free-Time Gigs 🌱",
+      "Safety-focused, verified one-day physical & online gigs built for students (15+) and open to adult Giglers across South Cotabato. Keep 100% of ₱65+/hr pay.",
+    kicker: "South Cotabato · Student-First Short-Term Gigs 🌱",
     h1: "Small gigs. Big opportunities.",
     intro:
-      "Safe, flexible, one-day physical & online gigs with verified local businesses across South Cotabato for students and anyone 15+ with free time.",
+      "Safety-focused, flexible, one-day physical & online gigs with verified local businesses across South Cotabato for students (15+) and adult Giglers.",
     robots: "index, follow",
   },
   gigs: {
@@ -241,12 +241,49 @@ export const ROUTE_SEO_META = {
     intro: "View updates across your gig applications and payments.",
     robots: "noindex, nofollow",
   },
+  dispatch: {
+    route: "dispatch",
+    path: "/dispatch",
+    title: "Giglet Dispatch – Applications & Shift Updates",
+    description: "Real-time application tracking, 4-digit PIN check-ins, check-outs, and shift dispatch status on Giglet.",
+    kicker: "Live Operations",
+    h1: "Giglet Dispatch — Student Application & Shift Update",
+    intro: "Track pending applications, confirmed shifts, check-ins, completions, and replacement actions in one screen.",
+    robots: "noindex, nofollow",
+  },
+  settings: {
+    route: "settings",
+    path: "/settings",
+    title: "Notification Preferences & Settings – Giglet",
+    description: "Configure Giglet Instant Alerts, delivery channels, class hours protection, and privacy settings.",
+    kicker: "Account Settings",
+    h1: "Notification Preferences & Settings",
+    intro: "Customize Giglet Instant Alert triggers, Employer Dispatch notifications, and account preferences.",
+    robots: "noindex, nofollow",
+  },
+  notFound: {
+    route: "notFound",
+    path: "/404",
+    title: "Page Not Found (404) – Giglet",
+    description: "The requested Giglet page does not exist or may have moved.",
+    kicker: "Error 404",
+    h1: "Page Not Found",
+    intro: "We couldn't find that Giglet page. Use the links below to find gigs, view the Pond Map, or contact Support.",
+    robots: "noindex, nofollow",
+  },
 };
 
 export function getSeoMetaForPath(pathname = "/") {
   const cleanPath = String(pathname || "/").split("?")[0].split("#")[0];
   const seg = cleanPath.replace(/^\/+|\/+$/g, "").split("/")[0].toLowerCase();
-  const key = !seg || seg === "index.html" ? "home" : ROUTE_SEO_META[seg] ? seg : "home";
+  const key =
+    !seg || seg === "index.html"
+      ? "home"
+      : seg.startsWith("consent-")
+        ? "parents"
+        : ROUTE_SEO_META[seg]
+          ? seg
+          : "notFound";
   const base = ROUTE_SEO_META[key];
   return {
     ...base,

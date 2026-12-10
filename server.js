@@ -553,6 +553,7 @@ app.get("*", (req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("X-Robots-Tag", seoMeta.robots);
+    if (seoMeta.route === "notFound") res.status(404);
     return res.send(outHtml);
   } catch {
     res.setHeader("Cache-Control", "no-cache");

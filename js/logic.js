@@ -732,7 +732,7 @@ export function classifyAccountAge(profile) {
     isAdult: true,
     label: `Adult (Age ${age} · Full Access)`,
     shortBadge: "✔ Adult (18+)",
-    rulesSummary: "Adult status confirmed (18+, including 24+ earners): No guardian consent needed; full physical & online gig access.",
+    rulesSummary: "Adult status confirmed (18+, including non-student adult Giglers): No guardian consent needed; full physical & online gig access.",
   };
 }
 
@@ -2606,6 +2606,18 @@ export const DEFAULT_ALERT_PREFS = {
   towns: [],
   categories: [],
   minRate: 65,
+  compType: "",
+  scheduleWindow: "",
+  mode: "",
+};
+
+export const DEFAULT_NOTIFICATION_SETTINGS = {
+  ...DEFAULT_ALERT_PREFS,
+  studentEnabled: true,
+  empNewApp: true,
+  empCheckInOut: true,
+  empNearbyGiglers: true,
+  empBilling: true,
 };
 
 export function normalizeAlertPrefs(raw = {}, profile = null) {
@@ -2617,6 +2629,9 @@ export function normalizeAlertPrefs(raw = {}, profile = null) {
     ? [...new Set(src.categories.map((x) => String(x || "").trim()).filter(Boolean))]
     : [];
   const minRateNum = Number(src.minRate);
+  const compType = ["hourly", "fixed"].includes(String(src.compType || "")) ? String(src.compType) : "";
+  const scheduleWindow = ["morning", "afternoon", "after_class", "weekend"].includes(String(src.scheduleWindow || "")) ? String(src.scheduleWindow) : "";
+  const mode = ["physical", "online"].includes(String(src.mode || "")) ? String(src.mode) : "";
   return {
     inApp: src.inApp !== false,
     push: !!src.push,
@@ -2625,7 +2640,38 @@ export function normalizeAlertPrefs(raw = {}, profile = null) {
     towns,
     categories,
     minRate: Number.isFinite(minRateNum) && minRateNum >= MIN_RATE ? minRateNum : MIN_RATE,
+    compType,
+    scheduleWindow,
+    mode,
   };
+}
+
+export function normalizeNotificationSettings(raw = {}, profile = null) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const base = normalizeAlertPrefs(src, profile);
+  return {
+    ...base,
+    studentEnabled: src.studentEnabled !== false,
+    empNewApp: src.empNewApp !== false,
+    empCheckInOut: src.empCheckInOut !== false,
+    empNearbyGiglers: src.empNearbyGiglers !== false,
+    empBilling: src.empBilling !== false,
+  };
+}
+
+export function getScheduleWindowMatch(gig, win = "") {
+  if (!win || !gig) return true;
+  if (win === "weekend") {
+    if (!gig.d) return false;
+    const day = new Date(String(gig.d) + "T00:00:00").getDay();
+    return day === 0 || day === 6;
+  }
+  const st = parseTimeToken(gig.stt || gig.start_time || "");
+  if (st == null) return true;
+  if (win === "morning") return st < 12 * 60;
+  if (win === "afternoon") return st >= 12 * 60 && st < 17 * 60;
+  if (win === "after_class") return st >= 15 * 60;
+  return true;
 }
 
 export function doesGigMatchAlertPrefs(gig, prefs = DEFAULT_ALERT_PREFS, profile = null, opts = {}) {
@@ -2639,9 +2685,13 @@ export function doesGigMatchAlertPrefs(gig, prefs = DEFAULT_ALERT_PREFS, profile
     if (!minorCheck.allowed) return false;
   }
   const p = normalizeAlertPrefs(prefs, profile);
+  if (prefs?.studentEnabled === false) return false;
   if (Number(gig.r || 0) < p.minRate) return false;
   if (p.towns.length > 0 && gig.mode !== "online" && !p.towns.includes(gig.m)) return false;
   if (p.categories.length > 0 && !p.categories.includes(gig.c)) return false;
+  if (p.mode && (gig.mode || "physical") !== p.mode) return false;
+  if (p.compType && (gig.comp_type || gig.ct || "hourly") !== p.compType) return false;
+  if (p.scheduleWindow && !getScheduleWindowMatch(gig, p.scheduleWindow)) return false;
   return true;
 }
 
@@ -2657,7 +2707,309 @@ export function buildGigBroadcastMessage(gig, employerName = "Verified Employer"
   };
 }
 
+export function isEmailRateLimitError(err) {
+  if (!err) return false;
+  if (typeof err === "object" && (Number(err.status) === 429 || String(err.code || "") === "over_email_send_rate_limit")) {
+    return true;
+  }
+  const msg = typeof err === "string" ? err : String(err?.message || err?.error_description || "");
+  return /429|rate\s*limit|over_email_send_rate_limit|email rate limit exceeded|too many requests|for security purposes, you can only request this after/i.test(msg);
+}
 
+export function computeResendCooldown(lastSentAtMs, nowMs = Date.now(), cooldownMs = 65000) {
+  const last = Number(lastSentAtMs) || 0;
+  const now = Number(nowMs) || Date.now();
+  const span = Math.max(1000, Number(cooldownMs) || 65000);
+  if (!last || now - last >= span) {
+    return { allowed: true, remainingSec: 0, retryAfterAt: now };
+  }
+  const remainingMs = span - Math.max(0, now - last);
+  return {
+    allowed: false,
+    remainingSec: Math.ceil(remainingMs / 1000),
+    retryAfterAt: last + span,
+  };
+}
 
+export function dedupeErrorMessage(raw) {
+  const txt = String(raw || "").trim();
+  if (!txt) return "";
+  const parts = txt.split(/\s*,\s*/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 1 && new Set(parts.map((p) => p.toLowerCase())).size === 1) {
+    return parts[0];
+  }
+  return txt;
+}
+
+export function detectUpfrontCostRisk(gig) {
+  if (!gig) return { hasRisk: false, matchedTerms: [], warning: "" };
+  const haystack = `${gig.t || gig.title || ""} ${gig.x || gig.description || ""} ${gig.q || gig.requirements || ""} ${gig.p || gig.perks || ""}`.toLowerCase();
+  const patterns = [
+    ["registration fee", /registration\s*fee|joining\s*fee|training\s*fee|placement\s*fee/i],
+    ["security deposit", /security\s*deposit|cash\s*bond|deposit\s*first/i],
+    ["starter kit / materials purchase", /buy\s*(?:your|own)?\s*(?:kit|materials|supplies|starter|stock|uniform|shirt)|purchase\s*(?:materials|supplies|kit)|own\s*expense|shoulder\s*materials/i],
+    ["upfront GCash/payment", /send\s*(?:gcash|maya|money|payment)\s*(?:first|before)|pay\s*(?:first|upfront)/i],
+  ];
+  const matchedTerms = patterns.filter(([, re]) => re.test(haystack)).map(([lbl]) => lbl);
+  if (!matchedTerms.length) return { hasRisk: false, matchedTerms: [], warning: "" };
+  return {
+    hasRisk: true,
+    matchedTerms,
+    warning: "Safety Notice: This listing mentions buying materials or paying upfront (" + matchedTerms.join(", ") + "). Legitimate Giglet gigs NEVER require registration fees, deposits, or paid starter kits.",
+  };
+}
+
+export function formatCompensationSummary(gig) {
+  if (!gig) return { compType: "hourly", rateLabel: "₱0/hr", totalPay: 0, summary: "₱0" };
+  const hours = computeEffectiveHours(gig);
+  const totalPay = calculatePay(gig, hours);
+  const compType = (gig.ct || gig.comp_type) === "fixed" ? "fixed" : "hourly";
+  const rate = Number(gig.r ?? gig.rate ?? 0) || 0;
+  if (compType === "fixed") {
+    return {
+      compType: "fixed",
+      rateLabel: `Fixed-Task · ₱${totalPay.toLocaleString()} total`,
+      totalPay,
+      hours,
+      summary: `Fixed-Task: ₱${totalPay.toLocaleString()} total (~₱${rate}/hr · ${hours}h)`,
+    };
+  }
+  return {
+    compType: "hourly",
+    rateLabel: `₱${rate}/hr`,
+    totalPay,
+    hours,
+    summary: `Hourly: ₱${rate}/hr × ${hours}h = Est. ₱${totalPay.toLocaleString()}`,
+  };
+}
+
+export function filterAndSortGigs(gigs = [], filters = {}, opts = {}) {
+  const {
+    q = "",
+    town = "",
+    category = "",
+    mode = "",
+    compType = "",
+    scheduleWindow = "",
+    date = "",
+    minRate = "",
+    skill = "",
+    verifiedOnly = false,
+    savedOnly = false,
+    sort = "newest",
+  } = filters || {};
+  const {
+    empMap = {},
+    savedIds = [],
+    todayIso = new Date().toISOString().slice(0, 10),
+    origin = "Koronadal City",
+    hideExpired = true,
+  } = opts || {};
+
+  const query = String(q || "").trim().toLowerCase();
+  const skillQuery = String(skill || "").trim().toLowerCase();
+  const minR = Number(minRate || 0);
+
+  let list = (Array.isArray(gigs) ? gigs : []).filter((g) => {
+    if (!g || g.st !== "open") return false;
+    if (g.rs && g.rs !== "approved") return false;
+    if (hideExpired && isGigExpired(g, todayIso)) return false;
+    if (town && g.m !== town) return false;
+    if (category && g.c !== category) return false;
+    if (mode && (g.mode || "physical") !== mode) return false;
+    if (compType && (g.ct || g.comp_type || "hourly") !== compType) return false;
+    if (scheduleWindow && !getScheduleWindowMatch(g, scheduleWindow)) return false;
+    if (date && g.d !== date) return false;
+    if (minR && Number(g.r || 0) < minR) return false;
+    if (verifiedOnly && !empMap[g.eid]?.verified) return false;
+    if (savedOnly && !savedIds.includes(g.id)) return false;
+    if (skillQuery) {
+      const skillsArr = Array.isArray(g.sk || g.required_skills) ? (g.sk || g.required_skills) : [];
+      const skillHay = `${skillsArr.join(" ")} ${g.q || ""} ${g.x || ""} ${g.t || ""}`.toLowerCase();
+      if (!skillHay.includes(skillQuery)) return false;
+    }
+    if (query) {
+      const empBiz = empMap[g.eid]?.business_name || empMap[g.eid]?.full_name || "";
+      const hay = `${g.t || ""} ${g.m || ""} ${g.c || ""} ${g.x || ""} ${g.q || ""} ${empBiz}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  const payOf = (g) => calculatePay(g);
+  const createdTs = (g) => {
+    const ts = Date.parse(g.ca || g.created_at || "");
+    return Number.isFinite(ts) ? ts : Number(g.id || 0);
+  };
+
+  list = [...list].sort((a, b) => {
+    if (sort === "nearest") {
+      const da = a.mode === "online" ? 9999 : (distanceToGig(origin, a) ?? 999);
+      const db = b.mode === "online" ? 9999 : (distanceToGig(origin, b) ?? 999);
+      return da - db || Number(b.r || 0) - Number(a.r || 0);
+    }
+    if (sort === "rate") return Number(b.r || 0) - Number(a.r || 0) || Number(b.f) - Number(a.f);
+    if (sort === "pay") return payOf(b) - payOf(a) || Number(b.r || 0) - Number(a.r || 0);
+    if (sort === "date") return String(a.d || "").localeCompare(String(b.d || "")) || Number(b.r || 0) - Number(a.r || 0);
+    return createdTs(b) - createdTs(a) || Number(b.id || 0) - Number(a.id || 0);
+  });
+
+  return list;
+}
+
+export function computeDispatchItems(apps = [], gigs = [], roleName = "student", opts = {}) {
+  const { userId = "", empMap = {}, stuMap = {} } = opts || {};
+  const gigById = new Map((Array.isArray(gigs) ? gigs : []).map((g) => [Number(g.id), g]));
+  const items = [];
+
+  for (const a of Array.isArray(apps) ? apps : []) {
+    if (!a) continue;
+    const g = gigById.get(Number(a.gig_id));
+    if (!g) continue;
+    if (roleName === "student" && userId && a.student_id !== userId) continue;
+    if (roleName === "employer" && userId && g.eid !== userId) continue;
+
+    let bucket = "pending";
+    if (a.no_show || a.status === "Cancelled" || a.status === "Withdrawn" || a.status === "Rejected") {
+      bucket = "cancelled";
+    } else if (a.status === "Completed") {
+      bucket = "completed";
+    } else if (a.status === "Accepted" && (a.checked_in || a.checked_out)) {
+      bucket = "active";
+    } else if (a.status === "Accepted") {
+      bucket = "confirmed";
+    } else {
+      bucket = "pending";
+    }
+
+    const stepIndex =
+      bucket === "cancelled"
+        ? -1
+        : a.status === "Completed" && a.pay_status === "confirmed"
+          ? 4
+          : a.status === "Completed" || a.checked_out
+            ? 3
+            : a.checked_in
+              ? 2
+              : a.status === "Accepted"
+                ? 1
+                : 0;
+
+    const workerProfile = stuMap[a.student_id] || {};
+    const empProfile = empMap[g.eid] || {};
+    items.push({
+      app: a,
+      gig: g,
+      bucket,
+      stepIndex,
+      workerName: workerProfile.full_name || "Gigler",
+      employerName: empProfile.business_name || empProfile.full_name || "Employer",
+      payAmount: calculatePay(g),
+      pin: a.check_in_code || generateCheckInCode(g.id, a.student_id),
+    });
+  }
+
+  const order = { active: 0, confirmed: 1, pending: 2, completed: 3, cancelled: 4 };
+  return items.sort((x, y) => {
+    const ox = order[x.bucket] ?? 9;
+    const oy = order[y.bucket] ?? 9;
+    if (ox !== oy) return ox - oy;
+    return String(y.gig.d || "").localeCompare(String(x.gig.d || ""));
+  });
+}
+
+export function computeDispatchStats(items = []) {
+  const stats = { total: 0, pending: 0, confirmed: 0, active: 0, completed: 0, cancelled: 0 };
+  for (const it of Array.isArray(items) ? items : []) {
+    stats.total += 1;
+    if (it.bucket && Object.prototype.hasOwnProperty.call(stats, it.bucket)) {
+      stats[it.bucket] += 1;
+    }
+  }
+  return stats;
+}
+
+export function computeEmployerFeeSamples(counts = [1, 2, 3, 5], feePerGig = FEE) {
+  const fee = Math.max(0, Number(feePerGig) || FEE);
+  return (Array.isArray(counts) ? counts : [1, 2, 3, 5]).map((workers) => {
+    const n = Math.max(0, Math.round(Number(workers) || 0));
+    return {
+      workers: n,
+      feePerWorker: fee,
+      totalFeePhp: n * fee,
+      label: `${n} completed worker${n === 1 ? "" : "s"} = ₱${(n * fee).toLocaleString()}`,
+    };
+  });
+}
+
+export function estimateGigCostBreakdown({ rate = MIN_RATE, hours = 4, workers = 1, feePerGig = FEE } = {}) {
+  const r = Math.max(0, Number(rate) || 0);
+  const h = Math.max(0, Number(hours) || 0);
+  const w = Math.max(1, Math.round(Number(workers) || 1));
+  const f = Math.max(0, Number(feePerGig) || FEE);
+  const wagePerWorker = Math.round(r * h);
+  const totalStudentWages = wagePerWorker * w;
+  const maxPlatformFee = w * f;
+  return {
+    rate: r,
+    hours: h,
+    workers: w,
+    wagePerWorker,
+    totalStudentWages,
+    feePerWorker: f,
+    maxPlatformFee,
+    totalOutlayIfAllComplete: totalStudentWages + maxPlatformFee,
+  };
+}
+
+export function evaluateQuizWithExplanations(course, chosenAnswers = {}) {
+  const quiz = Array.isArray(course?.quiz) ? course.quiz : [];
+  const results = quiz.map((q, idx) => {
+    const raw = chosenAnswers[idx] ?? chosenAnswers["q" + idx];
+    const selected = raw === undefined || raw === null || raw === "" ? -1 : Number(raw);
+    const correct = selected === Number(q.ans);
+    return {
+      index: idx,
+      question: q.q,
+      selected,
+      correctIndex: Number(q.ans),
+      correct,
+      correctAnswerText: q.opts?.[q.ans] || "",
+      explanation: q.explanation || `Review lesson tip #${idx + 1} in ${course?.title || "this module"}.`,
+    };
+  });
+  const wrongIndices = results.filter((r) => !r.correct).map((r) => r.index);
+  return {
+    passed: results.length > 0 && wrongIndices.length === 0,
+    score: results.filter((r) => r.correct).length,
+    total: results.length,
+    wrongIndices,
+    results,
+  };
+}
+
+export function generateSupportTicketRef(now = new Date()) {
+  const d = now instanceof Date ? now : new Date();
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `SUP-${y}${m}${day}-${suffix}`;
+}
+
+export function canSubmitGigReview(app, reviewerId, gig = null) {
+  if (!app || !reviewerId) return { allowed: false, reason: "Sign in to submit a review." };
+  if (app.status !== "Completed") {
+    return { allowed: false, reason: "Reviews unlock only after work is marked Completed." };
+  }
+  const empId = gig?.eid || gig?.employer_id || app.employer_id || "";
+  if (empId && app.student_id && empId === app.student_id) {
+    return { allowed: false, reason: "Self-reviews are blocked on Giglet." };
+  }
+  if (reviewerId !== app.student_id && (!empId || reviewerId !== empId)) {
+    return { allowed: false, reason: "Only the assigned worker or employer may review this gig." };
+  }
+  return { allowed: true, reason: "" };
+}
 
 

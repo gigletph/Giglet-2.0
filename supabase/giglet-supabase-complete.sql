@@ -222,6 +222,10 @@ alter table gigs add column if not exists start_time text;
 alter table gigs add column if not exists end_time text;
 alter table gigs add column if not exists review_status text default 'approved';
 alter table gigs add column if not exists review_note text;
+alter table gigs add column if not exists application_deadline date;
+alter table gigs add column if not exists affordability_confirmed boolean default false;
+alter table gigs add column if not exists comp_type text default 'hourly';
+alter table gigs add column if not exists required_skills text[] default '{}';
 
 alter table applications add column if not exists pay_status text default 'unpaid';
 alter table applications add column if not exists pay_method text;
@@ -235,6 +239,14 @@ alter table applications add column if not exists checked_out timestamptz;
 alter table applications add column if not exists employer_rating int;
 alter table applications add column if not exists employer_review text;
 alter table applications add column if not exists no_show boolean default false;
+alter table applications add column if not exists check_in_override_note text;
+alter table applications add column if not exists rejection_reason text;
+alter table applications add column if not exists withdrawal_reason text;
+alter table applications add column if not exists dispute_status text;
+alter table applications add column if not exists fee_waived boolean default false;
+alter table applications add column if not exists replaced_by_id bigint;
+
+alter table feedback add column if not exists ticket_ref text;
 
 alter table messages add column if not exists edited_at timestamptz;
 alter table messages add column if not exists deleted_for_all boolean default false;
@@ -628,6 +640,20 @@ begin
        or new.review_note is distinct from old.review_note then
       raise exception 'Not allowed';
     end if;
+    if (
+      new.rate is distinct from old.rate
+      or new.hours is distinct from old.hours
+      or new.start_time is distinct from old.start_time
+      or new.end_time is distinct from old.end_time
+      or new.work_date is distinct from old.work_date
+      or new.slots is distinct from old.slots
+      or new.comp_type is distinct from old.comp_type
+    ) and exists (
+      select 1 from applications a
+      where a.gig_id = old.id and a.status in ('Accepted', 'Completed')
+    ) then
+      raise exception 'Cannot change agreed compensation, schedule, or slots after a Gigler has been accepted';
+    end if;
   end if;
   return new;
 end $$;
@@ -929,6 +955,16 @@ begin
     if new.status not in ('Pending', 'Accepted', 'Rejected', 'Completed', 'Cancelled') then
       raise exception 'Bad status';
     end if;
+    if (
+      new.rating_quality is distinct from old.rating_quality
+      or new.rating_punctuality is distinct from old.rating_punctuality
+      or new.rating_attitude is distinct from old.rating_attitude
+    ) and new.status <> 'Completed' then
+      raise exception 'Ratings may only be submitted when work is marked Completed';
+    end if;
+    if exists (select 1 from gigs g where g.id = old.gig_id and g.employer_id = old.student_id) then
+      raise exception 'Self-reviews are not allowed';
+    end if;
     if new.pay_status is distinct from old.pay_status and not (coalesce(old.pay_status, 'unpaid') = 'unpaid' and new.pay_status = 'paid' and old.status = 'Completed') then
       raise exception 'Record payment after the gig is completed';
     end if;
@@ -990,12 +1026,23 @@ drop trigger if exists notify_msg_t on messages;
 create trigger notify_msg_t after insert on messages for each row execute function notify_msg();
 
 -- 8. Views (public employer directory, stats, student cards, reviews & opt-in Passport)
+drop view if exists gig_counts cascade;
 drop view if exists passport_public cascade;
 drop view if exists student_public cascade;
 drop view if exists student_stats cascade;
 drop view if exists employer_public cascade;
 drop view if exists employer_reviews cascade;
 drop view if exists student_reviews cascade;
+
+create view gig_counts as
+  select
+    a.gig_id,
+    count(*) filter (where a.status not in ('Withdrawn', 'Cancelled', 'Rejected'))::int as applicant_count,
+    count(*) filter (where a.status in ('Accepted', 'Completed'))::int as accepted_count,
+    count(*) filter (where a.status = 'Pending')::int as waitlisted_count
+  from applications a
+  group by a.gig_id;
+grant select on gig_counts to anon, authenticated;
 
 create view employer_public as
   select
@@ -1805,6 +1852,177 @@ exception when duplicate_object then null; when undefined_object then null; end 
 do $$ begin
   alter publication supabase_realtime add table messages;
 exception when duplicate_object then null; when undefined_object then null; end $$;
+
+-- Guardian Portal Oversight, Ticket Lookup, Gig Cancellation & Worker Replacement RPCs
+drop function if exists guardian_portal_overview(text);
+create or replace function guardian_portal_overview(p_token text) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  cr consent_requests;
+  sp profiles;
+  shifts json;
+begin
+  select * into cr from consent_requests where token = trim(coalesce(p_token, '')) limit 1;
+  if cr.id is null then raise exception 'Consent token not found'; end if;
+  select * into sp from profiles where id = cr.student_id limit 1;
+  select coalesce(json_agg(row_to_json(t)), '[]'::json) into shifts
+  from (
+    select
+      a.id as app_id,
+      a.status,
+      a.checked_in,
+      a.checked_out,
+      a.no_show,
+      g.title,
+      g.municipality,
+      g.mode,
+      g.work_date,
+      g.hours_text,
+      coalesce(nullif(trim(e.business_name), ''), e.full_name, 'Employer') as employer_name
+    from applications a
+    join gigs g on g.id = a.gig_id
+    left join profiles e on e.id = g.employer_id
+    where a.student_id = cr.student_id
+    order by g.work_date desc
+    limit 12
+  ) t;
+  return json_build_object(
+    'token', cr.token,
+    'consent_status', sp.consent_status,
+    'request_status', cr.status,
+    'revoked', coalesce(cr.revoked, false),
+    'guardian_name', cr.guardian_name,
+    'student_name', coalesce(sp.full_name, 'Minor Gigler'),
+    'student_town', sp.municipality,
+    'student_school', sp.school,
+    'submitted_at', cr.submitted_at,
+    'shifts', shifts
+  );
+end $$;
+grant execute on function guardian_portal_overview(text) to anon, authenticated;
+
+drop function if exists guardian_revoke_consent(text, text);
+create or replace function guardian_revoke_consent(p_token text, p_reason text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  cr consent_requests;
+  adm record;
+  clean_reason text := left(coalesce(nullif(trim(p_reason), ''), 'Guardian withdrew consent via Parents Portal'), 200);
+begin
+  select * into cr from consent_requests where token = trim(coalesce(p_token, '')) limit 1;
+  if cr.id is null then raise exception 'Consent token not found'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update consent_requests set revoked = true, status = 'expired' where student_id = cr.student_id;
+  update profiles set consent_status = 'revoked' where id = cr.student_id;
+  update applications
+  set status = 'Cancelled', withdrawal_reason = clean_reason
+  where student_id = cr.student_id and status in ('Pending', 'Accepted');
+  insert into notifications (user_id, body, kind, link)
+  values (cr.student_id, '🛡️ Guardian Consent Revoked: Your parent/guardian paused applications & upcoming shifts.', 'verify', 'verify');
+  for adm in select id from profiles where role = 'admin' loop
+    insert into notifications (user_id, body)
+    values (adm.id, 'Guardian revoked minor consent (' || left(coalesce(cr.guardian_name, 'Guardian'), 60) || '): ' || clean_reason);
+  end loop;
+end $$;
+grant execute on function guardian_revoke_consent(text, text) to anon, authenticated;
+
+drop function if exists lookup_support_ticket(text, text);
+create or replace function lookup_support_ticket(p_ref text, p_email text) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  clean_ref text := upper(trim(coalesce(p_ref, '')));
+  clean_email text := lower(trim(coalesce(p_email, '')));
+  row_fb record;
+begin
+  if clean_ref = '' or clean_email = '' then
+    raise exception 'Ticket reference and email are required';
+  end if;
+  select id, ticket_ref, topic, status, created_at
+  into row_fb
+  from feedback
+  where (upper(coalesce(ticket_ref, '')) = clean_ref or message ilike ('%' || clean_ref || '%'))
+    and lower(trim(email)) = clean_email
+  order by created_at desc
+  limit 1;
+  if row_fb.id is null then
+    return json_build_object('found', false);
+  end if;
+  return json_build_object(
+    'found', true,
+    'ticket_ref', coalesce(row_fb.ticket_ref, clean_ref),
+    'topic', row_fb.topic,
+    'status', coalesce(row_fb.status, 'New'),
+    'created_at', row_fb.created_at
+  );
+end $$;
+grant execute on function lookup_support_ticket(text, text) to anon, authenticated;
+
+drop function if exists cancel_gig_with_notice(bigint, text);
+create or replace function cancel_gig_with_notice(p_gig_id bigint, p_reason text default null) returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  g gigs;
+  app_rec record;
+  clean_reason text := left(coalesce(nullif(trim(p_reason), ''), 'Employer cancelled shift'), 180);
+  affected int := 0;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into g from gigs where id = p_gig_id;
+  if g.id is null then raise exception 'Gig not found'; end if;
+  if g.employer_id <> uid and not is_admin() then raise exception 'Not authorized'; end if;
+  update gigs set status = 'closed' where id = p_gig_id;
+  for app_rec in
+    select id, student_id from applications
+    where gig_id = p_gig_id and status in ('Pending', 'Accepted')
+  loop
+    update applications
+    set status = 'Cancelled', rejection_reason = clean_reason, fee_waived = true
+    where id = app_rec.id;
+    insert into notifications (user_id, body, kind, link)
+    values (app_rec.student_id, '❌ Gig Cancelled: "' || g.title || '" — ' || clean_reason || ' (₱0 penalty).', 'app', 'app:' || app_rec.id::text);
+    affected := affected + 1;
+  end loop;
+  return affected;
+end $$;
+grant execute on function cancel_gig_with_notice(bigint, text) to authenticated;
+
+drop function if exists replace_unavailable_worker(bigint, text, bigint);
+create or replace function replace_unavailable_worker(p_old_app_id bigint, p_reason text, p_new_app_id bigint default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  old_app applications;
+  new_app applications;
+  g gigs;
+  clean_reason text := left(coalesce(nullif(trim(p_reason), ''), 'Worker unavailable / replaced'), 180);
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  select * into old_app from applications where id = p_old_app_id;
+  if old_app.id is null then raise exception 'Application not found'; end if;
+  select * into g from gigs where id = old_app.gig_id;
+  if g.id is null or (g.employer_id <> uid and not is_admin()) then raise exception 'Not authorized'; end if;
+  if old_app.status = 'Completed' then raise exception 'Cannot replace an already completed shift'; end if;
+
+  update applications
+  set status = 'Cancelled', rejection_reason = clean_reason, fee_waived = true, replaced_by_id = p_new_app_id
+  where id = p_old_app_id;
+
+  insert into notifications (user_id, body, kind, link)
+  values (old_app.student_id, '🔁 Slot Reassigned for "' || g.title || '": ' || clean_reason, 'app', 'app:' || old_app.id::text);
+
+  if p_new_app_id is not null then
+    select * into new_app from applications where id = p_new_app_id and gig_id = old_app.gig_id;
+    if new_app.id is not null and new_app.status = 'Pending' then
+      update applications set status = 'Accepted' where id = new_app.id;
+      insert into notifications (user_id, body, kind, link)
+      values (new_app.student_id, '🎉 Replacement Spot Confirmed! You were selected for "' || g.title || '". Check Dispatch.', 'app', 'app:' || new_app.id::text);
+    end if;
+  else
+    update gigs set status = 'open' where id = g.id and status = 'filled';
+  end if;
+end $$;
+grant execute on function replace_unavailable_worker(bigint, text, bigint) to authenticated;
 
 -- 10. Auto-Promote Platform Admin Accounts (idempotent, safe to re-run)
 insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)
