@@ -17,6 +17,7 @@ create table if not exists profiles (
   municipality text,
   school text,
   phone text,
+  phone_verified boolean default false,
   emergency_contact text,
   emergency_phone text,
   guardian_name text,
@@ -26,6 +27,10 @@ create table if not exists profiles (
   verified boolean default false,
   verify_level text default 'manual',
   suspended boolean default false,
+  suspension_reason text,
+  appeal_status text default 'none',
+  appeal_note text,
+  deletion_requested_at timestamptz,
   verification_path text,
   payout_method text,
   payout_name text,
@@ -47,6 +52,7 @@ create table if not exists gigs (
   lat double precision,
   lng double precision,
   work_date date not null,
+  application_deadline date,
   hours_text text not null,
   hours numeric not null default 1,
   rate numeric not null default 65,
@@ -59,6 +65,7 @@ create table if not exists gigs (
   mode text default 'physical' check (mode in ('physical', 'online')),
   start_time text,
   end_time text,
+  affordability_confirmed boolean default false,
   review_status text default 'approved' check (review_status in ('approved', 'flagged', 'rejected')),
   review_note text,
   created_at timestamptz default now()
@@ -78,22 +85,29 @@ create table if not exists applications (
   student_id uuid not null references profiles(id) on delete cascade,
   availability text,
   message text,
-  status text not null default 'Pending' check (status in ('Pending', 'Accepted', 'Rejected', 'Completed', 'Cancelled', 'Withdrawn')),
+  status text not null default 'Pending' check (status in ('Pending', 'Accepted', 'Waitlisted', 'Rejected', 'Completed', 'Cancelled', 'Withdrawn')),
   checked_in timestamptz,
   checked_out timestamptz,
+  check_in_override_note text,
   no_show boolean default false,
+  rejection_reason text,
+  withdrawal_reason text,
   rating_quality int,
   rating_punctuality int,
   rating_attitude int,
   feedback text,
   employer_rating int,
   employer_review text,
+  review_dispute_note text,
   pay_status text default 'unpaid' check (pay_status in ('unpaid', 'paid', 'confirmed')),
   pay_method text,
   pay_ref text,
   paid_at timestamptz,
   pay_proof_path text,
   fee_paid boolean default false,
+  fee_waived boolean default false,
+  dispute_status text default 'none',
+  dispute_reason text,
   endorsed text[] default '{}',
   created_at timestamptz default now(),
   unique (gig_id, student_id)
@@ -208,6 +222,11 @@ alter table profiles add column if not exists skills text[] default '{}';
 alter table profiles add column if not exists verified boolean default false;
 alter table profiles add column if not exists suspended boolean default false;
 alter table profiles add column if not exists app_state jsonb default '{}'::jsonb;
+alter table profiles add column if not exists phone_verified boolean default false;
+alter table profiles add column if not exists suspension_reason text;
+alter table profiles add column if not exists appeal_status text default 'none';
+alter table profiles add column if not exists appeal_note text;
+alter table profiles add column if not exists deletion_requested_at timestamptz;
 
 alter table gigs add column if not exists featured boolean default false;
 alter table gigs add column if not exists mode text default 'physical';
@@ -216,6 +235,8 @@ alter table gigs add column if not exists lat double precision;
 alter table gigs add column if not exists lng double precision;
 alter table gigs add column if not exists start_time text;
 alter table gigs add column if not exists end_time text;
+alter table gigs add column if not exists application_deadline date;
+alter table gigs add column if not exists affordability_confirmed boolean default false;
 alter table gigs add column if not exists review_status text default 'approved';
 alter table gigs add column if not exists review_note text;
 
@@ -225,12 +246,25 @@ alter table applications add column if not exists pay_ref text;
 alter table applications add column if not exists paid_at timestamptz;
 alter table applications add column if not exists pay_proof_path text;
 alter table applications add column if not exists fee_paid boolean default false;
+alter table applications add column if not exists fee_waived boolean default false;
 alter table applications add column if not exists endorsed text[] default '{}';
 alter table applications add column if not exists checked_in timestamptz;
 alter table applications add column if not exists checked_out timestamptz;
+alter table applications add column if not exists check_in_override_note text;
 alter table applications add column if not exists employer_rating int;
 alter table applications add column if not exists employer_review text;
+alter table applications add column if not exists review_dispute_note text;
 alter table applications add column if not exists no_show boolean default false;
+alter table applications add column if not exists rejection_reason text;
+alter table applications add column if not exists withdrawal_reason text;
+alter table applications add column if not exists dispute_status text default 'none';
+alter table applications add column if not exists dispute_reason text;
+
+do $$ begin
+  alter table applications drop constraint if exists applications_status_check;
+  alter table applications add constraint applications_status_check check (status in ('Pending', 'Accepted', 'Waitlisted', 'Rejected', 'Completed', 'Cancelled', 'Withdrawn'));
+exception when others then null;
+end $$;
 
 alter table messages add column if not exists edited_at timestamptz;
 alter table messages add column if not exists deleted_for_all boolean default false;
@@ -572,10 +606,15 @@ begin
   if auth.uid() is null or is_admin() or coalesce(current_setting('giglet.trusted_rpc', true), '') = '1' then
     return new;
   end if;
+  if new.phone is distinct from old.phone then
+    new.phone_verified := false;
+  end if;
   if new.role is distinct from old.role
      or new.verified is distinct from old.verified
      or new.verify_level is distinct from old.verify_level
      or new.suspended is distinct from old.suspended
+     or new.suspension_reason is distinct from old.suspension_reason
+     or new.appeal_status is distinct from old.appeal_status
      or new.consent_status is distinct from old.consent_status
      or new.birthdate is distinct from old.birthdate
      or new.guardian_name is distinct from old.guardian_name
@@ -590,32 +629,37 @@ create trigger profile_guard_t before update on profiles for each row execute fu
 
 create or replace function gig_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
+declare
+  email_ok boolean := false;
+  has_locked_apps boolean := false;
 begin
   if auth.uid() is null or is_admin() then return new; end if;
   if coalesce(new.rate, 0) < 65 then raise exception 'Minimum rate is ₱65/hr'; end if;
   if coalesce(new.hours, 0) <= 0 or coalesce(new.hours, 0) > 8 then raise exception 'Hours must be between 0.5 and 8'; end if;
   if coalesce(new.slots, 0) < 1 then raise exception 'At least 1 slot is required'; end if;
+  if length(coalesce(trim(new.description), '')) < 25 then
+    raise exception 'Please provide a clear job description (at least 25 characters).';
+  end if;
   if tg_op = 'INSERT' then
+    select coalesce(u.email_confirmed_at, u.confirmed_at) is not null into email_ok
+    from auth.users u where u.id = auth.uid();
+    if not coalesce(email_ok, false) then
+      raise exception 'Verify your email address before posting gigs.';
+    end if;
+    if new.work_date < current_date then
+      raise exception 'Gig work date cannot be in the past.';
+    end if;
     if not exists (select 1 from profiles p where p.id = auth.uid() and p.role = 'employer' and not coalesce(p.suspended, false)) then
       raise exception 'Only active employers can post gigs';
     end if;
-    if not exists (select 1 from profiles p where p.id = auth.uid() and coalesce(p.verified, false))
-       and (select count(*) from gigs where employer_id = auth.uid() and status = 'open') >= 2 then
-      raise exception 'Unverified employers can keep at most 2 open booths/listings at once. Upload your business permit or ID to unlock unlimited postings.';
+    if not exists (select 1 from profiles p where p.id = auth.uid() and coalesce(p.verified, false)) then
+      raise exception 'Business identity verification (supporting permit/ID approved by Admin) is required before publishing gigs.';
     end if;
-    new.featured := coalesce(new.featured, false) and exists (
-      select 1 from profiles p
-      where p.id = auth.uid()
-        and coalesce(p.app_state->'plus'->>'status', '') = 'active'
-        and (
-          nullif(p.app_state->'plus'->>'expiresAt', '') is null
-          or (p.app_state->'plus'->>'expiresAt')::timestamptz > now()
-        )
-    );
+    new.featured := coalesce(new.featured, false);
     if new.review_status not in ('approved', 'flagged') then new.review_status := 'approved'; end if;
-    if (coalesce(new.title, '') || ' ' || coalesce(new.description, '') || ' ' || coalesce(new.requirements, '')) ~* '(registration\s*fee|placement\s*fee|processing\s*fee|send\s*(gcash|maya)|pyramiding|binary\s*option|telegram\s*only)' then
+    if (coalesce(new.title, '') || ' ' || coalesce(new.description, '') || ' ' || coalesce(new.requirements, '')) ~* '(registration\s*fee|placement\s*fee|processing\s*fee|send\s*(gcash|maya)|pyramiding|binary\s*option|telegram\s*only|crypto\s*signal|online\s*gambling|escort)' then
       new.review_status := 'flagged';
-      new.review_note := coalesce(nullif(trim(new.review_note), ''), 'Flagged automatically by database anti-scam guard.');
+      new.review_note := coalesce(nullif(trim(new.review_note), ''), 'Flagged automatically by database anti-scam & prohibited category guard.');
     end if;
   else
     if new.featured is distinct from old.featured
@@ -623,6 +667,22 @@ begin
        or new.review_status is distinct from old.review_status
        or new.review_note is distinct from old.review_note then
       raise exception 'Not allowed';
+    end if;
+    select exists (
+      select 1 from applications a where a.gig_id = old.id and a.status in ('Accepted', 'Completed')
+    ) into has_locked_apps;
+    if has_locked_apps and (
+      new.rate is distinct from old.rate
+      or new.hours is distinct from old.hours
+      or new.work_date is distinct from old.work_date
+      or new.start_time is distinct from old.start_time
+      or new.end_time is distinct from old.end_time
+      or new.title is distinct from old.title
+      or new.description is distinct from old.description
+      or new.requirements is distinct from old.requirements
+      or coalesce(new.slots, 1) < coalesce(old.slots, 1)
+    ) then
+      raise exception 'Cannot change rate, hours, schedule, title, duties, requirements, or reduce slots after accepting a worker.';
     end if;
   end if;
   return new;
@@ -638,10 +698,18 @@ declare
   emp record;
   stu_age int;
   day_hrs numeric := 0;
+  accepted_cnt int := 0;
+  email_ok boolean := false;
   txt_blob text := '';
 begin
   if auth.uid() is null or is_admin() then return new; end if;
   if new.student_id <> auth.uid() then raise exception 'Not allowed'; end if;
+  select coalesce(u.email_confirmed_at, u.confirmed_at) is not null into email_ok
+  from auth.users u where u.id = auth.uid();
+  if not coalesce(email_ok, false) then
+    raise exception 'Please verify your email address before applying to gigs.';
+  end if;
+
   select * into sp from profiles where id = new.student_id;
   if not found or sp.role <> 'student' or coalesce(sp.suspended, false) then
     raise exception 'Only active Giglers can apply';
@@ -655,13 +723,19 @@ begin
   end if;
 
   select * into g from gigs where id = new.gig_id;
-  if not found or g.status <> 'open' or coalesce(g.review_status, 'approved') <> 'approved' or g.work_date < current_date then
+  if not found or g.status not in ('open', 'filled') or coalesce(g.review_status, 'approved') <> 'approved' or g.work_date < current_date then
     raise exception 'This gig is not open for applications';
+  end if;
+  if g.application_deadline is not null and current_date > g.application_deadline then
+    raise exception 'Application deadline has passed for this gig';
   end if;
 
   select * into emp from profiles where id = g.employer_id;
   if not found or not coalesce(emp.verified, false) or coalesce(emp.suspended, false) then
     raise exception 'This employer is not verified yet';
+  end if;
+  if emp.id = sp.id or (coalesce(trim(emp.phone), '') <> '' and trim(emp.phone) = coalesce(trim(sp.phone), '')) then
+    raise exception 'Cross-role conflict: cannot apply to your own organization listing';
   end if;
 
   if stu_age < 18 then
@@ -695,9 +769,11 @@ begin
     end if;
   end if;
 
-  new.status := 'Pending';
+  select count(*) into accepted_cnt from applications where gig_id = g.id and status in ('Accepted', 'Completed');
+  new.status := case when accepted_cnt >= coalesce(g.slots, 1) then 'Waitlisted' else 'Pending' end;
   new.pay_status := 'unpaid';
   new.fee_paid := false;
+  new.fee_waived := false;
   new.no_show := false;
   return new;
 end $$;
@@ -875,6 +951,7 @@ begin
   select count(*) into c from applications where gig_id = new.gig_id and status in ('Accepted', 'Completed');
   if c >= coalesce(s, 1) and st = 'open' then
     update gigs set status = 'filled' where id = new.gig_id;
+    update applications set status = 'Waitlisted' where gig_id = new.gig_id and status = 'Pending';
   elsif c < coalesce(s, 1) and st = 'filled' then
     update gigs set status = 'open' where id = new.gig_id;
   end if;
@@ -885,14 +962,17 @@ create trigger fill_gig_t after insert or update on applications for each row ex
 
 create or replace function app_guard() returns trigger
 language plpgsql security definer set search_path = public as $$
+declare
+  g_slots int := 1;
+  accepted_other int := 0;
 begin
-  if auth.uid() is null or is_admin() then return new; end if;
-  if new.gig_id <> old.gig_id or new.student_id <> old.student_id or new.fee_paid is distinct from old.fee_paid then
+  if auth.uid() is null or is_admin() or coalesce(current_setting('giglet.trusted_rpc', true), '') = '1' then return new; end if;
+  if new.gig_id <> old.gig_id or new.student_id <> old.student_id or new.fee_paid is distinct from old.fee_paid or new.fee_waived is distinct from old.fee_waived then
     raise exception 'Not allowed';
   end if;
   if auth.uid() = old.student_id then
     if new.status is distinct from old.status and new.status <> 'Withdrawn' then raise exception 'Students can only withdraw'; end if;
-    if new.status = 'Withdrawn' and old.status not in ('Pending', 'Accepted') then raise exception 'Cannot withdraw now'; end if;
+    if new.status = 'Withdrawn' and old.status not in ('Pending', 'Accepted', 'Waitlisted') then raise exception 'Cannot withdraw now'; end if;
     if new.rating_quality is distinct from old.rating_quality
        or new.rating_punctuality is distinct from old.rating_punctuality
        or new.rating_attitude is distinct from old.rating_attitude
@@ -902,7 +982,8 @@ begin
        or new.pay_ref is distinct from old.pay_ref
        or new.paid_at is distinct from old.paid_at
        or new.pay_proof_path is distinct from old.pay_proof_path
-       or new.endorsed is distinct from old.endorsed then
+       or new.endorsed is distinct from old.endorsed
+       or new.check_in_override_note is distinct from old.check_in_override_note then
       raise exception 'Not allowed';
     end if;
     if new.pay_status is distinct from old.pay_status and not (coalesce(old.pay_status, 'unpaid') = 'paid' and new.pay_status = 'confirmed') then
@@ -914,6 +995,9 @@ begin
     if (new.checked_in is distinct from old.checked_in or new.checked_out is distinct from old.checked_out) and old.status <> 'Accepted' then
       raise exception 'Not accepted yet';
     end if;
+    if old.checked_in is not null and new.checked_in is distinct from old.checked_in then
+      raise exception 'Check-in already recorded and cannot be reused';
+    end if;
   else
     if new.availability is distinct from old.availability
        or new.message is distinct from old.message
@@ -922,8 +1006,21 @@ begin
        or new.employer_rating is distinct from old.employer_rating then
       raise exception 'Not allowed';
     end if;
-    if new.status not in ('Pending', 'Accepted', 'Rejected', 'Completed', 'Cancelled') then
+    if new.status not in ('Pending', 'Accepted', 'Waitlisted', 'Rejected', 'Completed', 'Cancelled') then
       raise exception 'Bad status';
+    end if;
+    if new.status = 'Accepted' and old.status <> 'Accepted' then
+      select coalesce(slots, 1) into g_slots from gigs where id = old.gig_id;
+      select count(*) into accepted_other from applications where gig_id = old.gig_id and status in ('Accepted', 'Completed') and id <> old.id;
+      if accepted_other >= g_slots then
+        raise exception 'All worker slots for this gig are already filled. Keep extra applicants on the Waitlist.';
+      end if;
+    end if;
+    if new.status = 'Completed' and old.status <> 'Completed' and old.checked_in is null and length(coalesce(trim(new.check_in_override_note), '')) < 8 then
+      raise exception 'Cannot mark Completed without worker check-in or an 8+ character attendance confirmation note.';
+    end if;
+    if new.status in ('Rejected', 'Cancelled') and new.status is distinct from old.status and length(coalesce(trim(new.rejection_reason), '')) < 5 then
+      raise exception 'A written reason (at least 5 characters) is required when rejecting or cancelling an applicant.';
     end if;
     if new.pay_status is distinct from old.pay_status and not (coalesce(old.pay_status, 'unpaid') = 'unpaid' and new.pay_status = 'paid' and old.status = 'Completed') then
       raise exception 'Record payment after the gig is completed';
@@ -936,20 +1033,21 @@ create trigger app_guard_t before update on applications for each row execute fu
 
 create or replace function notify_app() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare g gigs; sn text;
+declare g gigs; sn text; rsn text;
 begin
   select * into g from gigs where id = new.gig_id;
   select full_name into sn from profiles where id = new.student_id;
   if tg_op = 'INSERT' then
     insert into notifications (user_id, body)
-    values (g.employer_id, coalesce(sn, 'A Gigler') || ' applied to ' || g.title || '.');
+    values (g.employer_id, coalesce(sn, 'A Gigler') || ' applied to ' || g.title || (case when new.status = 'Waitlisted' then ' (Waitlisted).' else '.' end));
   elsif new.status is distinct from old.status then
     if auth.uid() = new.student_id then
       insert into notifications (user_id, body)
-      values (g.employer_id, coalesce(sn, 'A Gigler') || ' set ' || g.title || ' to ' || new.status || '.');
+      values (g.employer_id, coalesce(sn, 'A Gigler') || ' updated ' || g.title || ' to ' || new.status || '.');
     else
+      rsn := case when coalesce(trim(new.rejection_reason), '') <> '' then ' Reason: ' || left(trim(new.rejection_reason), 140) else '' end;
       insert into notifications (user_id, body)
-      values (new.student_id, 'Your application for ' || g.title || ' is now ' || new.status || '.');
+      values (new.student_id, 'Your application for ' || g.title || ' is now ' || new.status || '.' || rsn);
     end if;
   elsif new.pay_status is distinct from old.pay_status then
     if new.pay_status = 'paid' then
@@ -959,6 +1057,9 @@ begin
       insert into notifications (user_id, body)
       values (g.employer_id, coalesce(sn, 'A Gigler') || ' confirmed receiving payment for ' || g.title || '.');
     end if;
+  elsif new.dispute_status is distinct from old.dispute_status and new.dispute_status = 'open' then
+    insert into notifications (user_id, body)
+    values (g.employer_id, coalesce(sn, 'A Gigler') || ' opened a payout/completion review on ' || g.title || '.');
   elsif new.checked_in is distinct from old.checked_in or new.checked_out is distinct from old.checked_out then
     insert into notifications (user_id, body)
     values (g.employer_id, coalesce(sn, 'A Gigler') || ' checked in/out for ' || g.title || '.');
@@ -967,6 +1068,29 @@ begin
 end $$;
 drop trigger if exists notify_app_t on applications;
 create trigger notify_app_t after insert or update on applications for each row execute function notify_app();
+
+create or replace function notify_new_gig() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare stu record;
+begin
+  if coalesce(new.status, 'open') = 'open' and coalesce(new.review_status, 'approved') = 'approved' then
+    insert into notifications (user_id, body)
+    values (new.employer_id, 'Your gig "' || new.title || '" in ' || new.municipality || ' is now live for South Cotabato Giglers.');
+    for stu in
+      select id from profiles
+      where role = 'student'
+        and not coalesce(suspended, false)
+        and (coalesce(gig_alerts, false) or lower(coalesce(municipality, '')) = lower(coalesce(new.municipality, '')))
+      limit 30
+    loop
+      insert into notifications (user_id, body)
+      values (stu.id, 'New gig posted near you: ' || new.title || ' in ' || new.municipality || ' (₱' || round(new.rate) || '/hr · ' || new.work_date::text || ').');
+    end loop;
+  end if;
+  return new;
+end $$;
+drop trigger if exists notify_new_gig_t on gigs;
+create trigger notify_new_gig_t after insert on gigs for each row execute function notify_new_gig();
 
 create or replace function notify_msg() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -997,11 +1121,7 @@ create view employer_public as
     p.municipality,
     p.verified,
     p.suspended,
-    coalesce(
-      (p.app_state->'plus'->>'status') = 'active'
-      and (nullif(p.app_state->'plus'->>'expiresAt','') is null or (p.app_state->'plus'->>'expiresAt')::timestamptz > now()),
-      false
-    ) as is_plus,
+    false as is_plus,
     (
       select avg(a.employer_rating)::numeric(3, 2)
       from applications a
@@ -1044,17 +1164,14 @@ create view student_public as
       else 'none'
     end as consent_status,
     coalesce(p.verified, false) as id_verified,
+    coalesce(p.phone_verified, false) as phone_verified,
     case when p.birthdate is null then null else date_part('year', age(p.birthdate))::int end as age,
     coalesce(st.done, 0) as done, st.avg_rating, coalesce(st.no_shows, 0) as no_shows,
     coalesce((p.app_state->'game'->>'best')::int, 0) as game_best,
     coalesce((p.app_state->'game'->>'coins')::int, 0) as game_coins,
     coalesce((p.app_state->'game'->>'xp')::int, 0) as game_xp,
     coalesce(p.app_state->'certs', '[]'::jsonb) as certs,
-    coalesce(
-      (p.app_state->'plus'->>'status') = 'active'
-      and (nullif(p.app_state->'plus'->>'expiresAt','') is null or (p.app_state->'plus'->>'expiresAt')::timestamptz > now()),
-      false
-    ) as is_plus,
+    false as is_plus,
     (
       select coalesce(jsonb_object_agg(k, c), '{}'::jsonb)
       from (select unnest(a.endorsed) as k, count(*) as c from applications a where a.student_id = p.id group by 1) t
@@ -1157,7 +1274,13 @@ begin
         'complete_oauth_profile',
         'ensure_profile',
         'log_minor_safety_alert',
-        'admin_resolve_safety_alert'
+        'admin_resolve_safety_alert',
+        'verify_my_phone',
+        'submit_suspension_appeal',
+        'admin_resolve_appeal',
+        'request_account_deletion',
+        'submit_wage_dispute',
+        'admin_resolve_dispute'
       ])
   loop
     execute 'drop function if exists ' || fn.sig || ' cascade';
@@ -1392,12 +1515,16 @@ begin
   update profiles set verified = v, verify_level = case when v then 'admin' else 'manual' end where id = u and role in ('employer', 'student');
 end $$;
 
-create or replace function admin_suspend(u uuid, s boolean) returns void
+create or replace function admin_suspend(u uuid, s boolean, p_reason text default null) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if not is_admin() then raise exception 'Admin only'; end if;
   perform set_config('giglet.trusted_rpc', '1', true);
-  update profiles set suspended = s where id = u;
+  update profiles
+  set suspended = s,
+      suspension_reason = case when s then coalesce(nullif(trim(p_reason), ''), suspension_reason, 'Account suspended by platform moderation.') else null end,
+      appeal_status = case when not s then 'resolved' else appeal_status end
+  where id = u;
 end $$;
 
 create or replace function admin_consent_ok(i bigint) returns void
@@ -1445,7 +1572,10 @@ language plpgsql security definer set search_path = public as $$
 begin
   if not is_admin() then raise exception 'Admin only'; end if;
   update applications set fee_paid = true
-  where status = 'Completed' and not coalesce(fee_paid, false)
+  where status = 'Completed'
+    and not coalesce(fee_paid, false)
+    and not coalesce(fee_waived, false)
+    and not coalesce(no_show, false)
     and gig_id in (select id from gigs where employer_id = e);
 end $$;
 
@@ -1629,6 +1759,98 @@ begin
   update safety_alerts set status = next_status where id = p_id;
 end $$;
 grant execute on function admin_resolve_safety_alert(bigint, text) to authenticated;
+
+create or replace function verify_my_phone(p_phone text) returns void
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); ph text := trim(coalesce(p_phone, ''));
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if ph !~ '^09[0-9]{9}$' then raise exception 'Enter a valid 11-digit PH mobile number starting with 09'; end if;
+  if exists (select 1 from profiles where phone = ph and id <> uid and coalesce(phone_verified, false)) then
+    raise exception 'This phone number is already verified on another account';
+  end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update profiles set phone = ph, phone_verified = true where id = uid;
+end $$;
+grant execute on function verify_my_phone(text) to authenticated;
+
+create or replace function submit_suspension_appeal(p_note text) returns void
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); adm record; uname text; clean_note text := left(trim(coalesce(p_note, '')), 500);
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if length(clean_note) < 12 then raise exception 'Please write a clear explanation (at least 12 characters).'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update profiles set appeal_status = 'pending', appeal_note = clean_note where id = uid returning full_name into uname;
+  for adm in select id from profiles where role = 'admin' loop
+    insert into notifications (user_id, body)
+    values (adm.id, 'Suspension appeal submitted by ' || coalesce(uname, 'Member') || ': ' || left(clean_note, 120));
+  end loop;
+end $$;
+grant execute on function submit_suspension_appeal(text) to authenticated;
+
+create or replace function admin_resolve_appeal(u uuid, p_action text, p_note text default null) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  if p_action = 'approve' then
+    update profiles set suspended = false, suspension_reason = null, appeal_status = 'approved', appeal_note = coalesce(nullif(trim(p_note), ''), appeal_note) where id = u;
+    insert into notifications (user_id, body) values (u, 'Your suspension appeal was approved and your Giglet account has been restored.');
+  else
+    update profiles set appeal_status = 'rejected', appeal_note = coalesce(nullif(trim(p_note), ''), appeal_note) where id = u;
+    insert into notifications (user_id, body) values (u, 'Your suspension appeal was reviewed. Contact support if you have additional evidence.');
+  end if;
+end $$;
+grant execute on function admin_resolve_appeal(uuid, text, text) to authenticated;
+
+create or replace function request_account_deletion(p_reason text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); adm record; uname text;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update profiles set deletion_requested_at = now(), share_passport = false where id = uid returning full_name into uname;
+  for adm in select id from profiles where role = 'admin' loop
+    insert into notifications (user_id, body)
+    values (adm.id, 'RA 10173 Account Deletion Request from ' || coalesce(uname, uid::text) || coalesce(' — ' || left(nullif(trim(p_reason), ''), 100), '') || '.');
+  end loop;
+end $$;
+grant execute on function request_account_deletion(text) to authenticated;
+
+create or replace function submit_wage_dispute(p_app_id bigint, p_reason text) returns void
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); a record; clean_reason text := left(trim(coalesce(p_reason, '')), 400); adm record;
+begin
+  if uid is null then raise exception 'Not authenticated'; end if;
+  if length(clean_reason) < 8 then raise exception 'Describe the issue clearly (at least 8 characters).'; end if;
+  select a2.*, g.title, g.employer_id into a from applications a2 join gigs g on g.id = a2.gig_id where a2.id = p_app_id;
+  if not found or (a.student_id <> uid and a.employer_id <> uid) then raise exception 'Not allowed'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update applications set dispute_status = 'open', dispute_reason = clean_reason where id = p_app_id;
+  for adm in select id from profiles where role = 'admin' loop
+    insert into notifications (user_id, body) values (adm.id, 'Dispute opened on "' || a.title || '" (App #' || p_app_id || '): ' || left(clean_reason, 120));
+  end loop;
+end $$;
+grant execute on function submit_wage_dispute(bigint, text) to authenticated;
+
+create or replace function admin_resolve_dispute(p_app_id bigint, p_resolution text, p_waive_fee boolean default false) returns void
+language plpgsql security definer set search_path = public as $$
+declare a record;
+begin
+  if not is_admin() then raise exception 'Admin only'; end if;
+  select a2.*, g.title, g.employer_id into a from applications a2 join gigs g on g.id = a2.gig_id where a2.id = p_app_id;
+  if not found then raise exception 'Application not found'; end if;
+  perform set_config('giglet.trusted_rpc', '1', true);
+  update applications
+  set dispute_status = 'resolved',
+      fee_waived = coalesce(p_waive_fee, fee_waived),
+      dispute_reason = coalesce(nullif(trim(p_resolution), ''), dispute_reason)
+  where id = p_app_id;
+  insert into notifications (user_id, body) values (a.student_id, 'Dispute update for "' || a.title || '": ' || coalesce(nullif(trim(p_resolution), ''), 'Resolved by moderation.'));
+  insert into notifications (user_id, body) values (a.employer_id, 'Dispute update for "' || a.title || '": ' || coalesce(nullif(trim(p_resolution), ''), 'Resolved by moderation.'));
+end $$;
+grant execute on function admin_resolve_dispute(bigint, text, boolean) to authenticated;
 
 -- 10. Auto-Promote Platform Admin Accounts (idempotent, safe to re-run)
 insert into public.profiles (id, role, full_name, verified, verify_level, consent_status, birthdate)

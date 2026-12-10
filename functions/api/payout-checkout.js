@@ -98,7 +98,7 @@ export async function onRequestPost({ request, env }) {
   }
 
   const kind = String(body?.kind || "payout");
-  if (!["payout", "subscription", "fee_settlement", "verify_session"].includes(kind)) {
+  if (!["payout", "fee_settlement", "verify_session"].includes(kind)) {
     return Response.json({ error: "Unsupported payment gateway action" }, { status: 400 });
   }
 
@@ -141,44 +141,17 @@ export async function onRequestPost({ request, env }) {
       });
     }
 
-    if (kind === "subscription") {
-      const planRole = body?.planRole === "employer" ? "employer" : body?.planRole === "student" ? "student" : "";
-      const cycle = String(body?.cycle || "");
-      if (!planRole || !["weekly", "monthly", "yearly"].includes(cycle)) {
-        return Response.json({ error: "Invalid subscription plan or billing cycle" }, { status: 400 });
-      }
-      const summary = buildGatewayPaymentSummary("subscription", { planRole, cycle });
-      if (!summary.supportsPayMongo) {
-        return Response.json(
-          { error: `PayMongo online checkout requires at least ₱20. Use the QR Ph / GCash / Maya pass for ₱${summary.amountPhp}.` },
-          { status: 400 }
-        );
-      }
-      const ref = `${summary.refPrefix}-${Date.now().toString().slice(-6)}`;
-      const methods = summary.amountPhp >= 100 ? ["gcash", "paymaya", "qrph", "dob", "card"] : ["gcash", "paymaya", "qrph", "dob"];
-      const out = await createPayMongoSession({
-        secret,
-        description: summary.label,
-        itemName: summary.label,
-        amountPhp: summary.amountPhp,
-        paymentMethods: methods,
-        successUrl: `${base}/plans?plus_paid=1&role=${planRole}&cycle=${cycle}&ref=${encodeURIComponent(ref)}&session_id={CHECKOUT_SESSION_ID}`,
-        cancelUrl: `${base}/plans`,
-        referenceNumber: ref,
-        metadata: { kind: "subscription", uid: user.id, planRole, cycle, ref },
-      });
-      if (!out.ok) return Response.json({ error: out.error }, { status: 502 });
-      return Response.json(out);
-    }
-
     if (kind === "fee_settlement") {
       const aRes = await fetch(
-        `${SB_URL}/rest/v1/applications?status=eq.Completed&fee_paid=eq.false&select=id,gig_id,gigs!inner(id,employer_id)&gigs.employer_id=eq.${encodeURIComponent(user.id)}`,
+        `${SB_URL}/rest/v1/applications?status=eq.Completed&fee_paid=eq.false&select=id,pay_status,note,gig_id,gigs!inner(id,employer_id)&gigs.employer_id=eq.${encodeURIComponent(user.id)}`,
         { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
       );
       if (!aRes.ok) return Response.json({ error: "Could not compute unpaid platform fees" }, { status: 403 });
       const rows = await aRes.json();
-      const dueCount = Array.isArray(rows) ? rows.length : 0;
+      const billable = (Array.isArray(rows) ? rows : []).filter(
+        (r) => r.pay_status !== "no_show" && !r.fee_waived && !String(r.note || "").includes("[FEE_WAIVED]")
+      );
+      const dueCount = billable.length;
       const summary = buildGatewayPaymentSummary("fee_settlement", { gigsCount: dueCount, feePerGig: FEE });
       if (!dueCount || summary.amountPhp < 20) {
         return Response.json({ error: "No eligible unpaid platform fees (minimum ₱20)" }, { status: 400 });

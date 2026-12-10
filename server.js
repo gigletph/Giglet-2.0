@@ -241,7 +241,13 @@ app.post("/api/notify", async (req, res) => {
   const rawHost = String(req.get("host") || "");
   const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : "localhost:3000";
   const site = SITE_URL || `${req.protocol}://${safeHost}`;
-  const html = buildNotifyEmailHtml(b.body, site);
+  const html = buildNotifyEmailHtml(b.body, site, {
+    badge: b.badge,
+    heading: b.heading,
+    ctaText: b.ctaText,
+    ctaUrl: b.ctaUrl,
+    ref: b.ref,
+  });
 
   try {
     const r = await fetch("https://api.brevo.com/v3/smtp/email", {
@@ -252,9 +258,9 @@ app.post("/api/notify", async (req, res) => {
         accept: "application/json",
       },
       body: JSON.stringify({
-        sender: { name: "Giglet", email: MAIL_FROM },
+        sender: { name: "Giglet Official", email: MAIL_FROM },
         to: [{ email: b.to }],
-        subject: "Giglet: " + String(b.body).slice(0, 70),
+        subject: String(b.subject || ("Giglet Official: " + String(b.body).slice(0, 68))),
         htmlContent: html,
       }),
     });
@@ -364,7 +370,7 @@ app.post("/api/payout-checkout", async (req, res) => {
   if (!token) return res.status(401).json({ error: "Sign in required" });
 
   const kind = String(req.body?.kind || "payout");
-  if (!["payout", "subscription", "fee_settlement", "verify_session"].includes(kind)) {
+  if (!["payout", "fee_settlement", "verify_session"].includes(kind)) {
     return res.status(400).json({ error: "Unsupported payment gateway action" });
   }
 
@@ -409,43 +415,17 @@ app.post("/api/payout-checkout", async (req, res) => {
       });
     }
 
-    if (kind === "subscription") {
-      const planRole = req.body?.planRole === "employer" ? "employer" : req.body?.planRole === "student" ? "student" : "";
-      const cycle = String(req.body?.cycle || "");
-      if (!planRole || !["weekly", "monthly", "yearly"].includes(cycle)) {
-        return res.status(400).json({ error: "Invalid subscription plan or billing cycle" });
-      }
-      const summary = buildGatewayPaymentSummary("subscription", { planRole, cycle });
-      if (!summary.supportsPayMongo) {
-        return res.status(400).json({
-          error: `PayMongo online checkout requires at least ₱20. Use the QR Ph / GCash / Maya pass for ₱${summary.amountPhp}.`,
-        });
-      }
-      const ref = `${summary.refPrefix}-${Date.now().toString().slice(-6)}`;
-      const methods = summary.amountPhp >= 100 ? ["gcash", "paymaya", "qrph", "dob", "card"] : ["gcash", "paymaya", "qrph", "dob"];
-      const out = await createExpressPayMongoSession({
-        secret,
-        description: summary.label,
-        itemName: summary.label,
-        amountPhp: summary.amountPhp,
-        paymentMethods: methods,
-        successUrl: `${base}/plans?plus_paid=1&role=${planRole}&cycle=${cycle}&ref=${encodeURIComponent(ref)}&session_id={CHECKOUT_SESSION_ID}`,
-        cancelUrl: `${base}/plans`,
-        referenceNumber: ref,
-        metadata: { kind: "subscription", uid: user.id, planRole, cycle, ref },
-      });
-      if (!out.ok) return res.status(502).json({ error: out.error });
-      return res.json(out);
-    }
-
     if (kind === "fee_settlement") {
       const aRes = await fetch(
-        `${SB_URL}/rest/v1/applications?status=eq.Completed&fee_paid=eq.false&select=id,gig_id,gigs!inner(id,employer_id)&gigs.employer_id=eq.${encodeURIComponent(user.id)}`,
+        `${SB_URL}/rest/v1/applications?status=eq.Completed&fee_paid=eq.false&select=id,pay_status,note,gig_id,gigs!inner(id,employer_id)&gigs.employer_id=eq.${encodeURIComponent(user.id)}`,
         { headers: { apikey: SB_PK, Authorization: `Bearer ${token}` } }
       );
       if (!aRes.ok) return res.status(403).json({ error: "Could not compute unpaid platform fees" });
       const rows = await aRes.json();
-      const dueCount = Array.isArray(rows) ? rows.length : 0;
+      const billable = (Array.isArray(rows) ? rows : []).filter(
+        (r) => r.pay_status !== "no_show" && !r.fee_waived && !String(r.note || "").includes("[FEE_WAIVED]")
+      );
+      const dueCount = billable.length;
       const summary = buildGatewayPaymentSummary("fee_settlement", { gigsCount: dueCount, feePerGig: FEE });
       if (!dueCount || summary.amountPhp < 20) {
         return res.status(400).json({ error: "No eligible unpaid platform fees (minimum ₱20)" });

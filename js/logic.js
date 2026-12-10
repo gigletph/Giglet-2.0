@@ -1224,151 +1224,16 @@ export function formatDateChipLabel(isoDate) {
   return dt.toLocaleDateString("en-PH", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 }
 
-export const PLUS_PLANS = {
-  student: {
-    title: "Gigler Plus",
-    freeName: "Hopper (Free)",
-    freeLimitLabel: "5 applications/day",
-    subtitle: "Free Hopper accounts keep 100% of wages & every core tool (up to 5 applications/day).",
-    perks: [
-      "🎨 Website Theme Studio: customize site background, cards, and accent colors",
-      "🚀 Apply to 12/day (Sprout Pass) or Unlimited gigs/day (Pond VIP)",
-      "🎯 Monthly earnings goal tracker & South Cotabato pay insights",
-      "⚡ 1.25x–2x Pond Hop XP boost + Early-bird gig & VIP alerts",
-    ],
-    cycles: {
-      weekly: {
-        id: "weekly",
-        name: "Sprout Pass",
-        label: "Weekly",
-        price: 19,
-        days: 7,
-        tag: "7-day starter boost",
-        dailyLimit: 12,
-        xpMultiplier: 1.25,
-        badge: "🌱 Sprout",
-        perks: [
-          "🎨 Custom Website Theme Studio (curated color themes + custom accents)",
-          "🚀 Up to 12 gig applications per day (vs 5 free)",
-          "📊 Live South Cotabato pay-rate town insights & goal bar",
-          "🐸 1.25x Pond Hop XP boost + Sprout Leaf frame",
-        ],
-      },
-      monthly: {
-        id: "monthly",
-        name: "Pond VIP",
-        label: "Monthly",
-        price: 49,
-        days: 30,
-        tag: "Most popular",
-        dailyLimit: null,
-        xpMultiplier: 1.5,
-        badge: "👑 Pond VIP",
-        perks: [
-          "🎨 Full Website Color Customizer (unlock any background, card & brand colors)",
-          "∞ Unlimited gig applications every single day",
-          "👑 Priority VIP badge — stand out at the top of Employer lists",
-          "🐸 1.5x Pond Hop XP boost & exclusive VIP Frog Crown",
-        ],
-      },
-      yearly: {
-        id: "yearly",
-        name: "Pond VIP Annual",
-        label: "Yearly",
-        price: 399,
-        days: 365,
-        tag: "Save 32% · Full Year",
-        dailyLimit: null,
-        xpMultiplier: 2,
-        badge: "💎 Scholar VIP",
-        perks: [
-          "🎨 Full Website Theme Studio + Scholar Gold UI & Passport seal",
-          "∞ Unlimited applications + Priority Top-Spot in Employer Compare",
-          "🏆 2x Pond Hop XP multiplier & instant all-hat showcase",
-          "🔔 Priority Smart Gig Match alerts + VIP Support lane",
-        ],
-      },
-    },
-  },
-  employer: {
-    title: "Employer Plus",
-    freeName: "Starter Booth (Free)",
-    freeLimitLabel: "5 active gigs max",
-    subtitle: "Free Starter Booths can post up to 5 active gigs at once (₱20 per completed gig).",
-    perks: [
-      "🎨 Brand Theme Studio: customize Giglet background, cards & booth accent colors",
-      "📋 Post up to 15 active gigs (Boost Weekly) or Unlimited (Partner Pro)",
-      "⭐ Auto-Featured pin boost at the top of Find Gigs",
-      "⚡ ₱0 per-gig ₱20 surcharge waiver on completed gigs while active",
-    ],
-    cycles: {
-      weekly: {
-        id: "weekly",
-        name: "Boost Weekly",
-        label: "Weekly",
-        price: 79,
-        days: 7,
-        tag: "Fiesta / bazaar rush",
-        openLimit: 15,
-        badge: "⭐ Boosted",
-        perks: [
-          "🎨 Custom Website Theme Studio for your workspace & preview colors",
-          "📋 Post up to 15 open gigs during fiesta or bazaar week",
-          "⭐ Auto-Featured ⭐ pin on Find Gigs & Pond Map",
-          "⚡ ₱0 per-completed-gig ₱20 fee waiver all week",
-        ],
-      },
-      monthly: {
-        id: "monthly",
-        name: "Pond Partner Pro",
-        label: "Monthly",
-        price: 199,
-        days: 30,
-        tag: "Best value",
-        openLimit: null,
-        badge: "💎 Partner Pro",
-        perks: [
-          "🎨 Full Website Color Customizer — brand background, cards & banners",
-          "∞ Unlimited open gigs all month with ₱0 per-gig fees",
-          "💎 Gold Partner Pro booth badge & top-of-feed Featured pins",
-          "🔁 1-Tap Re-Hire Invites + Applicant Trust Compare Matrix",
-        ],
-      },
-      yearly: {
-        id: "yearly",
-        name: "Pond Partner Annual",
-        label: "Yearly",
-        price: 1799,
-        days: 365,
-        tag: "Save 25% · Multi-Branch",
-        openLimit: null,
-        badge: "🏆 Gold Partner",
-        perks: [
-          "🎨 Full Brand Theme Studio + Gold Partner Banner showcase",
-          "∞ Unlimited gigs + multi-slot hiring across all 11 towns",
-          "📑 Full year CSV Payroll, Attendance & Compliance Audit logs",
-          "🛡️ Priority LGU/School Coordination & dedicated account concierge",
-        ],
-      },
-    },
-  },
+export const SITE_SUBSCRIPTION_REMOVED = true;
+
+export const FAIR_USAGE_LIMITS = {
+  studentDailyApply: 15,
+  employerOpenUnverified: 2,
+  employerOpenVerified: 15,
 };
 
-export function getTierDisplayName(planRole = "student", plusState = {}) {
-  const rk = planRole === "employer" ? "employer" : "student";
-  const plan = PLUS_PLANS[rk];
-  if (plusState?.active) {
-    const cy = plan.cycles[plusState.cycle] || plan.cycles.monthly;
-    return cy.name;
-  }
-  return plan.freeName;
-}
-
-export function checkPlusQuota(kind, items = [], plusState = {}, opts = {}) {
+export function checkFairUsageQuota(kind, items = [], opts = {}) {
   const list = Array.isArray(items) ? items : [];
-  const active = !!plusState?.active;
-  const cycle = String(plusState?.cycle || "");
-
   if (kind === "student_daily_apply") {
     const todayKey = String(opts.todayKey || new Date().toISOString().slice(0, 10));
     const used = list.filter((a) => {
@@ -1376,136 +1241,31 @@ export function checkPlusQuota(kind, items = [], plusState = {}, opts = {}) {
       const dt = String(a.created_at || a.d || "").slice(0, 10);
       return dt === todayKey;
     }).length;
-    const limit = active ? (cycle === "weekly" ? 12 : null) : 5;
-    const isUnlimited = limit == null;
-    const allowed = isUnlimited || used < limit;
+    const limit = FAIR_USAGE_LIMITS.studentDailyApply;
     return {
-      allowed,
+      allowed: used < limit,
       used,
       limit,
-      remaining: isUnlimited ? Infinity : Math.max(0, limit - used),
-      isUnlimited,
-      tierName: getTierDisplayName("student", plusState),
+      remaining: Math.max(0, limit - used),
+      tierName: "Free Forever",
     };
   }
-
   if (kind === "employer_open_gigs") {
     const verified = !!opts.verified;
     const used = list.filter((g) => g && (g.st === "open" || g.status === "open")).length;
-    const limit = !verified ? 2 : active ? (cycle === "weekly" ? 15 : null) : 5;
-    const isUnlimited = limit == null;
-    const allowed = isUnlimited || used < limit;
+    const limit = verified ? FAIR_USAGE_LIMITS.employerOpenVerified : FAIR_USAGE_LIMITS.employerOpenUnverified;
     return {
-      allowed,
+      allowed: used < limit,
       used,
       limit,
-      remaining: isUnlimited ? Infinity : Math.max(0, limit - used),
-      isUnlimited,
-      tierName: getTierDisplayName("employer", plusState),
+      remaining: Math.max(0, limit - used),
+      tierName: verified ? "Verified Employer (Free)" : "Pending Verification",
     };
   }
-
-  return { allowed: true, used: 0, limit: null, remaining: Infinity, isUnlimited: true, tierName: "Free" };
+  return { allowed: true, used: 0, limit: null, remaining: Infinity, tierName: "Free Forever" };
 }
 
-export function getActivePlusState(appState, nowMs = Date.now()) {
-  const plus = appState && typeof appState === "object" ? appState.plus : null;
-  if (!plus || typeof plus !== "object") {
-    return { active: false, pending: false, expired: false, cycle: "", amount: 0, daysLeft: 0, expiresAt: null, planRole: "", ref: "" };
-  }
-  const status = String(plus.status || "").toLowerCase();
-  const expiresMs = plus.expiresAt ? new Date(plus.expiresAt).getTime() : 0;
-  const active = status === "active" && (!expiresMs || expiresMs > nowMs);
-  const expired = status === "active" && expiresMs > 0 && expiresMs <= nowMs;
-  const pending = status === "pending";
-  const daysLeft = active && expiresMs > nowMs ? Math.max(1, Math.ceil((expiresMs - nowMs) / 86400000)) : 0;
-  return {
-    active,
-    pending,
-    expired,
-    cycle: String(plus.cycle || ""),
-    amount: Number(plus.amount || 0),
-    daysLeft,
-    expiresAt: plus.expiresAt || null,
-    planRole: String(plus.planRole || ""),
-    ref: String(plus.ref || ""),
-  };
-}
-
-export function parsePlusClaimNote(fb) {
-  if (!fb) return null;
-  const msg = String(fb.message || "").trim();
-  const isTag = msg.startsWith("[PLUS_CLAIM]");
-  if (!isTag && fb.topic !== "Giglet Plus Subscription") return null;
-
-  const raw = isTag ? msg.slice("[PLUS_CLAIM]".length).trim() : msg;
-  const parts = {};
-  raw.split("|").forEach((seg) => {
-    const idx = seg.indexOf(":");
-    if (idx > 0) {
-      parts[seg.slice(0, idx).trim().toLowerCase()] = seg.slice(idx + 1).trim();
-    }
-  });
-  const planRole = parts.role === "employer" ? "employer" : "student";
-  const cycle = ["weekly", "monthly", "yearly"].includes(parts.cycle) ? parts.cycle : "monthly";
-  const defaultPrice = PLUS_PLANS[planRole]?.cycles?.[cycle]?.price || 0;
-  const amount = Number(String(parts.amount || "").replace(/[^\d.]/g, "")) || defaultPrice;
-  return {
-    id: fb.id,
-    uid: parts.uid || "",
-    planRole,
-    cycle,
-    amount,
-    channel: parts.channel || "Direct Transfer",
-    ref: parts.ref || "",
-    note: parts.note || "",
-    name: fb.name || "Giglet User",
-    email: fb.email || "",
-    status: fb.status || "New",
-    createdAt: fb.created_at || null,
-  };
-}
-
-export function computeSubscriptionRevenue(fbs = []) {
-  const list = Array.isArray(fbs) ? fbs : [];
-  let totalPhp = 0;
-  let activeCount = 0;
-  let pendingCount = 0;
-  const byCycle = { weekly: 0, monthly: 0, yearly: 0 };
-  const claims = [];
-
-  for (const row of list) {
-    const c = parsePlusClaimNote(row);
-    if (!c) continue;
-    claims.push(c);
-    if (c.status === "PlusActive") {
-      activeCount += 1;
-      totalPhp += c.amount;
-      if (byCycle[c.cycle] != null) byCycle[c.cycle] += c.amount;
-    } else if (c.status === "New") {
-      pendingCount += 1;
-    }
-  }
-  return { totalPhp, activeCount, pendingCount, byCycle, claims };
-}
-
-export function buildGatewayPaymentSummary(kind = "subscription", opts = {}) {
-  if (kind === "subscription") {
-    const rk = opts.planRole === "employer" ? "employer" : "student";
-    const cyId = ["weekly", "monthly", "yearly"].includes(opts.cycle) ? opts.cycle : "monthly";
-    const cy = PLUS_PLANS[rk].cycles[cyId];
-    return {
-      kind: "subscription",
-      planRole: rk,
-      cycle: cyId,
-      tierName: cy.name,
-      days: cy.days,
-      amountPhp: cy.price,
-      label: `Giglet ${PLUS_PLANS[rk].title} — ${cy.name} (${cy.label})`,
-      refPrefix: rk === "employer" ? "GIGPLUS-EMP" : "GIGPLUS-STU",
-      supportsPayMongo: cy.price >= 20,
-    };
-  }
+export function buildGatewayPaymentSummary(kind = "payout", opts = {}) {
   if (kind === "fee_settlement") {
     const gigsCount = Math.max(0, Number(opts.gigsCount) || 0);
     const feePerGig = Math.max(1, Number(opts.feePerGig) || FEE);
@@ -1515,7 +1275,7 @@ export function buildGatewayPaymentSummary(kind = "subscription", opts = {}) {
       gigsCount,
       feePerGig,
       amountPhp,
-      label: `Giglet Platform Fee Settlement (${gigsCount} completed gig${gigsCount === 1 ? "" : "s"})`,
+      label: `Giglet Employer Service Fee (${gigsCount} completed worker-gig${gigsCount === 1 ? "" : "s"} × ₱${feePerGig})`,
       refPrefix: "GIGFEE",
       supportsPayMongo: amountPhp >= 20,
     };
@@ -1524,7 +1284,7 @@ export function buildGatewayPaymentSummary(kind = "subscription", opts = {}) {
   return {
     kind: "payout",
     amountPhp,
-    label: String(opts.label || "Giglet Payout"),
+    label: String(opts.label || "Giglet Worker Wage Payout"),
     refPrefix: "GIGLET",
     supportsPayMongo: amountPhp >= 20,
   };
@@ -1686,18 +1446,19 @@ export function checkGmailTypo(email = "") {
   };
 }
 
-export function computeEffectiveFeeDue(completedApps = [], plusState = { active: false }, feePerGig = FEE) {
-  const list = Array.isArray(completedApps) ? completedApps : [];
-  const unpaidCount = list.filter((a) => a && !a.fee_paid).length;
-  const paidCount = Math.max(0, list.length - unpaidCount);
-  const waivedByPlus = !!plusState?.active;
+export function computeEffectiveFeeDue(completedApps = [], _unused = {}, feePerGig = FEE) {
+  const list = Array.isArray(completedApps) ? completedApps.filter((a) => a && a.status !== "Cancelled" && !a.no_show) : [];
+  const unpaidCount = list.filter((a) => !a.fee_paid && !a.fee_waived).length;
+  const paidCount = list.filter((a) => !!a.fee_paid).length;
+  const waivedCount = list.filter((a) => !a.fee_paid && !!a.fee_waived).length;
   return {
-    unpaidCount: waivedByPlus ? 0 : unpaidCount,
+    unpaidCount,
     rawUnpaidCount: unpaidCount,
-    duePhp: waivedByPlus ? 0 : unpaidCount * feePerGig,
+    duePhp: unpaidCount * feePerGig,
     paidCount,
     paidPhp: paidCount * feePerGig,
-    waivedByPlus,
+    waivedCount,
+    waivedByPlus: false,
   };
 }
 
@@ -1715,7 +1476,7 @@ export const SITE_THEME_PRESETS = [
   {
     id: "sakura",
     name: "Sakura Pond",
-    tag: "Plus",
+    tag: "Free Theme",
     bg: "#FFF5F8",
     card: "#FFFFFF",
     pale: "#FCE7F0",
@@ -1725,7 +1486,7 @@ export const SITE_THEME_PRESETS = [
   {
     id: "sunset",
     name: "Mango Sunset",
-    tag: "Plus",
+    tag: "Free Theme",
     bg: "#FFF8EC",
     card: "#FFFFFF",
     pale: "#FCEBD2",
@@ -1735,7 +1496,7 @@ export const SITE_THEME_PRESETS = [
   {
     id: "ocean",
     name: "Lake Sebu Mist",
-    tag: "Plus",
+    tag: "Free Theme",
     bg: "#F1FAFC",
     card: "#FFFFFF",
     pale: "#DDF3F8",
@@ -1745,7 +1506,7 @@ export const SITE_THEME_PRESETS = [
   {
     id: "lavender",
     name: "T'boli Twilight",
-    tag: "Plus",
+    tag: "Free Theme",
     bg: "#F7F3FF",
     card: "#FFFFFF",
     pale: "#ECE3FC",
@@ -1755,7 +1516,7 @@ export const SITE_THEME_PRESETS = [
   {
     id: "midnight",
     name: "Firefly Night",
-    tag: "Plus Dark",
+    tag: "Free Dark",
     bg: "#0F1722",
     card: "#172231",
     pale: "#203044",
@@ -1863,5 +1624,523 @@ export function computeReadableThemeVars(raw = null) {
     "--band-bd": isDark ? forest : bandStart,
   };
 }
+
+/* ============================================================================
+ * 14-Category Loophole Hardening Helpers (Pure & Testable)
+ * ============================================================================ */
+
+export const PROHIBITED_JOB_CATEGORIES = [
+  {
+    id: "alcohol_nightlife",
+    label: "Alcohol Sales, Bars & Nightlife Hosting",
+    re: /\b(alcohol|liquor|beer|nightclub|clubbing|videoke\s*host|bar\s*tender|bartender|shot\s*girl|promo\s*girl.*beer|drinking\s*session)\b/i,
+  },
+  {
+    id: "gambling_betting",
+    label: "Gambling, Casino & Betting",
+    re: /\b(casino|gambling|betting|sabong|e-?sabong|scatter|jueteng|pera\s*swerte|poker\s*dealer)\b/i,
+  },
+  {
+    id: "hazardous_labor",
+    label: "Heavy Machinery, Working at Heights & Toxic Chemicals",
+    re: /\b(welding|chainsaw|scaffolding|rooftop\s*repair|excavation|high\s*voltage|chemical\s*spray|pesticide|asbestos|demolition|forklift)\b/i,
+  },
+  {
+    id: "overnight_isolated",
+    label: "Unsupervised Overnight Shifts or Isolated Lodging",
+    re: /\b(overnight|graveyard\s*shift|12\s*am\s*-\s*6\s*am|hotel\s*room|motel|private\s*bedroom|stay-?in\s*night)\b/i,
+  },
+  {
+    id: "adult_explicit",
+    label: "Adult, Escort or Explicit Modeling",
+    re: /\b(escort|bikini\s*model|lingerie|sensual\s*massage|onlyfans|adult\s*content)\b/i,
+  },
+  {
+    id: "upfront_fee_mlm",
+    label: "Upfront Fee Schemes, Networking or Recruitment Pyramids",
+    re: /\b(registration\s*fee|placement\s*fee|processing\s*fee|cash\s*bond|deposit\s*first|networking|pyramiding|binary\s*option|crypto\s*signal|investment\s*slot)\b/i,
+  },
+];
+
+const BARE_VAGUE_DESC_RE =
+  /^(helper\s*needed|need\s*helper|need\s*worker|need\s*staff|looking\s*for\s*helper|urgent\s*hiring|assistant\s*needed|tulong\s*po|dm\s*for\s*details|pm\s*for\s*details|see\s*details|tba|n\/a)\.?$/i;
+
+export function checkProhibitedCategory(text = "") {
+  const s = String(text || "");
+  for (const cat of PROHIBITED_JOB_CATEGORIES) {
+    if (cat.re.test(s)) return { prohibited: true, id: cat.id, label: cat.label };
+  }
+  return { prohibited: false, id: "", label: "" };
+}
+
+export function isGigExpired(gig, todayIso = new Date().toISOString().slice(0, 10)) {
+  if (!gig) return true;
+  const st = String(gig.st ?? gig.status ?? "open").toLowerCase();
+  if (st === "closed" || st === "completed") return true;
+  const workDate = String(gig.d ?? gig.work_date ?? "");
+  if (workDate && workDate < todayIso) return true;
+  const dl = String(gig.application_deadline ?? gig.dl ?? "");
+  if (dl && dl < todayIso) return true;
+  return false;
+}
+
+export function validateGigPostingInput(input = {}, employerProfile = null, existingGigs = [], todayIso = new Date().toISOString().slice(0, 10)) {
+  const errors = [];
+  const title = String(input.title ?? input.t ?? "").trim();
+  const desc = String(input.description ?? input.x ?? "").trim();
+  const reqs = String(input.requirements ?? input.q ?? "").trim();
+  const mode = input.mode === "online" ? "online" : "physical";
+  const addr = String(input.location_address ?? input.loc ?? "").replace(/^\[PRIVATE_VENUE\]\s*/i, "").trim();
+  const workDate = String(input.work_date ?? input.d ?? "").trim();
+  const deadline = String(input.application_deadline ?? input.dl ?? workDate).trim();
+  const startTime = String(input.start_time ?? input.stt ?? "").trim();
+  const endTime = String(input.end_time ?? input.ett ?? "").trim();
+  const rate = Number(input.rate ?? input.r ?? 0);
+  const slots = Number(input.slots ?? input.n ?? 0);
+
+  if (employerProfile && employerProfile.email_verified === false) {
+    errors.push("Verify your email address first before publishing a gig.");
+  }
+  if (employerProfile && employerProfile.verified === false) {
+    errors.push("Business identity verification (supporting permit/ID approved by Admin) is required before publishing gigs.");
+  }
+  if (title.length < 5) {
+    errors.push("Add a clear, specific gig title (at least 5 characters).");
+  }
+  if (BARE_VAGUE_DESC_RE.test(desc) || desc.length < 25) {
+    errors.push("Write a clear job description (25+ characters explaining actual duties — vague phrases like 'helper needed' alone are blocked).");
+  }
+  if (reqs.length < 3) {
+    errors.push("Disclose job requirements before posting (write 'None / beginner-friendly' if no prerequisites).");
+  }
+  if (!Number.isInteger(slots) || slots < 1 || slots > 50) {
+    errors.push("Specify how many workers are needed (between 1 and 50).");
+  }
+  if (!Number.isFinite(rate) || rate < MIN_RATE) {
+    errors.push(`Minimum hourly rate is ₱${MIN_RATE}/hr.`);
+  }
+  const sMin = toClockMinutes(startTime);
+  const eMin = toClockMinutes(endTime);
+  if (sMin == null || eMin == null || eMin <= sMin) {
+    errors.push("Provide valid start and end times (end time must be after start time).");
+  } else {
+    const hrs = (eMin - sMin) / 60;
+    if (hrs < 0.5 || hrs > 8) errors.push("Shift length must be between 0.5 and 8 hours.");
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate) || workDate < todayIso) {
+    errors.push("Pick today or a future shift date.");
+  }
+  if (deadline && (!/^\d{4}-\d{2}-\d{2}$/.test(deadline) || (workDate && deadline > workDate))) {
+    errors.push("Application deadline cannot be after the shift date.");
+  }
+  if (mode === "physical" && (addr.length < 6 || VAGUE_ADDR_RE.test(addr))) {
+    errors.push("Provide the exact venue/work location (barangay, street, stall, or store name).");
+  }
+  if (input.affordability_confirmed !== true) {
+    errors.push("Confirm you have funds ready to pay workers directly in full plus ₱20 per completed worker-gig.");
+  }
+  const prob = checkProhibitedCategory(`${title} ${desc} ${reqs}`);
+  if (prob.prohibited) {
+    errors.push(`Prohibited job category blocked: ${prob.label}.`);
+  }
+
+  const safety = detectTrollOrFakeGig({ ...input, title, description: desc, requirements: reqs, location_address: addr, mode, rate, work_date: workDate }, employerProfile, existingGigs);
+  if (safety.risk === "block") {
+    errors.push(...safety.reasons);
+  }
+  return {
+    ok: errors.length === 0,
+    errors: [...new Set(errors)],
+    flagReasons: safety.risk === "flag" ? safety.reasons : [],
+  };
+}
+
+export function canEditGigCommercialTerms(gig, apps = []) {
+  if (!gig) return { locked: false, lockedFields: [], reason: "" };
+  const activeAccepted = (Array.isArray(apps) ? apps : []).filter(
+    (a) => a && a.gig_id === gig.id && (a.status === "Accepted" || a.status === "Completed")
+  );
+  if (!activeAccepted.length) {
+    return { locked: false, lockedFields: [], reason: "" };
+  }
+  return {
+    locked: true,
+    lockedFields: ["rate", "hours", "start_time", "end_time", "work_date", "slots", "description"],
+    acceptedCount: activeAccepted.length,
+    reason: `Wage rate, schedule, slots, and core duties are locked once ${activeAccepted.length} Gigler${activeAccepted.length === 1 ? " is" : "s are"} Accepted. You may only adjust perks or close/re-post.`,
+  };
+}
+
+export function computeSlotAvailability(gig, apps = []) {
+  const slots = Math.max(1, Number(gig?.n ?? gig?.slots ?? 1) || 1);
+  const forGig = (Array.isArray(apps) ? apps : []).filter((a) => a && a.gig_id === gig?.id);
+  const acceptedCount = forGig.filter((a) => a.status === "Accepted" || a.status === "Completed").length;
+  const waitlistedCount = forGig.filter((a) => a.status === "Waitlisted").length;
+  const remainingSlots = Math.max(0, slots - acceptedCount);
+  const isFull = acceptedCount >= slots;
+  return {
+    slots,
+    acceptedCount,
+    waitlistedCount,
+    remainingSlots,
+    isFull,
+    shouldWaitlist: isFull,
+  };
+}
+
+export function validateCheckInWindow(gig, app, nowDate = new Date()) {
+  if (!gig || !app) return { ok: false, status: "invalid", lateMinutes: 0, isLate: false, reason: "Shift record missing." };
+  if (app.status !== "Accepted") {
+    return { ok: false, status: "not_accepted", lateMinutes: 0, isLate: false, reason: "Only Accepted shifts can be checked in." };
+  }
+  if (app.checked_in) {
+    return { ok: false, status: "already_used", lateMinutes: 0, isLate: false, reason: "4-digit check-in PIN already used for this shift." };
+  }
+  const ds = String(gig.d ?? gig.work_date ?? "");
+  const st = String(gig.stt ?? gig.start_time ?? "08:00");
+  const et = String(gig.ett ?? gig.end_time ?? "17:00");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) {
+    return { ok: true, status: "on_time", lateMinutes: 0, isLate: false, reason: "" };
+  }
+  const sMin = toClockMinutes(st) ?? 8 * 60;
+  const eMin = toClockMinutes(et) ?? 17 * 60;
+  const [y, m, d] = ds.split("-").map(Number);
+  const startMs = new Date(y, m - 1, d, Math.floor(sMin / 60), sMin % 60, 0).getTime();
+  const endMs = new Date(y, m - 1, d, Math.floor(eMin / 60), eMin % 60, 0).getTime();
+  const nowMs = nowDate.getTime();
+  const earliestMs = startMs - 30 * 60 * 1000;
+  const latestMs = endMs + 120 * 60 * 1000;
+  if (nowMs < earliestMs) {
+    return {
+      ok: false,
+      status: "too_early",
+      lateMinutes: 0,
+      isLate: false,
+      reason: `Check-in opens 30 minutes before shift start (${formatClockLabel(st)} on ${ds}).`,
+    };
+  }
+  if (nowMs > latestMs) {
+    return {
+      ok: false,
+      status: "expired",
+      lateMinutes: 0,
+      isLate: false,
+      reason: "Shift check-in window has closed (more than 2 hours past shift end).",
+    };
+  }
+  const lateMinutes = Math.max(0, Math.round((nowMs - startMs) / 60000));
+  return {
+    ok: true,
+    status: lateMinutes > 15 ? "late" : "on_time",
+    lateMinutes,
+    isLate: lateMinutes > 15,
+    reason: lateMinutes > 15 ? `Checked in ${lateMinutes} min after start time.` : "Checked in on time.",
+  };
+}
+
+export function canEmployerMarkCompleted(app) {
+  if (!app) return { allowed: false, reason: "Application not found." };
+  if (app.no_show) {
+    return { allowed: false, reason: "Absent / no-show workers cannot be marked Completed or billed." };
+  }
+  if (app.status !== "Accepted") {
+    return { allowed: false, reason: "Only Accepted workers can be marked Completed." };
+  }
+  const hasCheckIn = Boolean(app.checked_in);
+  const hasOverride = String(app.check_in_override_note || "").trim().length >= 8;
+  if (!hasCheckIn && !hasOverride) {
+    return {
+      allowed: false,
+      reason: "Verify the student's 4-digit Check-in PIN first (or record an 8+ char written attendance confirmation note).",
+    };
+  }
+  return { allowed: true, reason: "" };
+}
+
+export function computeInvoiceBillingSummary(apps = [], gigs = [], employerId = "", feePerGig = FEE, opts = {}) {
+  const gigMap = new Map((Array.isArray(gigs) ? gigs : []).filter(Boolean).map((g) => [g.id, g]));
+  const pendingSet = new Set((opts.pendingSettlementAppIds || []).map(Number));
+  const todayIso = String(opts.todayIso || new Date().toISOString().slice(0, 10));
+  const todayMs = new Date(`${todayIso}T00:00:00`).getTime();
+
+  const lineItems = [];
+  let studentWagesPhp = 0;
+  let totalFeesPhp = 0;
+  let paidFeesPhp = 0;
+  let dueFeesPhp = 0;
+  let overdueCount = 0;
+  let unpaidCount = 0;
+  let disputedCount = 0;
+  let waivedCount = 0;
+
+  for (const a of Array.isArray(apps) ? apps : []) {
+    if (!a) continue;
+    const g = gigMap.get(a.gig_id);
+    if (!g) continue;
+    const eid = g.eid ?? g.employer_id;
+    if (employerId && eid !== employerId) continue;
+    if (a.status === "Cancelled" || a.no_show) {
+      waivedCount += 1;
+      continue;
+    }
+    if (a.status !== "Completed") continue;
+
+    const wages = calculatePay(g);
+    studentWagesPhp += wages;
+    const isPaid = Boolean(a.fee_paid);
+    const isWaived = Boolean(a.fee_waived);
+    const isDisputed = String(a.dispute_status || "").toLowerCase() === "open";
+    const isPendingSettlement = pendingSet.has(Number(a.id));
+    const gDateMs = g.d ? new Date(`${g.d}T00:00:00`).getTime() : todayMs;
+    const daysSince = Math.floor((todayMs - gDateMs) / 86400000);
+    const isOverdue = !isPaid && !isWaived && daysSince > 14;
+
+    let billingStatus = "Pending";
+    if (isPaid) billingStatus = "Paid";
+    else if (isWaived) billingStatus = "Waived";
+    else if (isDisputed) billingStatus = "Disputed";
+    else if (isPendingSettlement) billingStatus = "Verifying";
+    else if (isOverdue) billingStatus = "Overdue";
+
+    const fee = isWaived ? 0 : feePerGig;
+    totalFeesPhp += fee;
+    if (isPaid) paidFeesPhp += fee;
+    else if (isWaived) waivedCount += 1;
+    else {
+      dueFeesPhp += fee;
+      unpaidCount += 1;
+      if (isOverdue) overdueCount += 1;
+    }
+    if (isDisputed) disputedCount += 1;
+
+    lineItems.push({
+      appId: a.id,
+      gigId: g.id,
+      gigTitle: g.t || g.title || "Gig",
+      workDate: g.d || g.work_date || "",
+      studentId: a.student_id,
+      wagesPhp: wages,
+      feePhp: fee,
+      billingStatus,
+      alreadyCoveredBySettlement: isPaid || isPendingSettlement || isWaived,
+    });
+  }
+
+  return {
+    completedWorkersCount: lineItems.length,
+    studentWagesPhp,
+    totalFeesPhp,
+    paidFeesPhp,
+    dueFeesPhp,
+    unpaidCount,
+    overdueCount,
+    disputedCount,
+    waivedCount,
+    isPostingLocked: unpaidCount >= 5 || overdueCount >= 3,
+    lineItems,
+  };
+}
+
+export function computeLoginThrottle(attempts = [], nowMs = Date.now(), maxAttempts = 5, windowMs = 15 * 60 * 1000) {
+  const recent = (Array.isArray(attempts) ? attempts : [])
+    .map(Number)
+    .filter((ts) => Number.isFinite(ts) && nowMs - ts < windowMs && ts <= nowMs)
+    .sort((a, b) => a - b);
+  if (recent.length < maxAttempts) {
+    return {
+      locked: false,
+      attemptsUsed: recent.length,
+      remainingAttempts: maxAttempts - recent.length,
+      remainingSeconds: 0,
+      message: "",
+    };
+  }
+  const oldestBlocking = recent[recent.length - maxAttempts];
+  const remainingMs = Math.max(0, windowMs - (nowMs - oldestBlocking));
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const mins = Math.max(1, Math.ceil(remainingSeconds / 60));
+  return {
+    locked: remainingMs > 0,
+    attemptsUsed: recent.length,
+    remainingAttempts: 0,
+    remainingSeconds,
+    message: `Too many login attempts. Please wait ${mins} minute${mins === 1 ? "" : "s"} or reset your password.`,
+  };
+}
+
+export function hasCrossRoleConflict({ userId = "", email = "", phone = "", targetUserId = "", existingProfiles = [] } = {}) {
+  const uid = String(userId || "").trim();
+  const tid = String(targetUserId || "").trim();
+  if (uid && tid && uid === tid) {
+    return { conflict: true, reason: "You cannot apply to or review your own account or gig." };
+  }
+  const normEmail = String(email || "").trim().toLowerCase();
+  const normPhone = String(phone || "").trim();
+  for (const p of Array.isArray(existingProfiles) ? existingProfiles : []) {
+    if (!p) continue;
+    if (tid && p.id !== tid) continue;
+    if (normEmail && p.email && String(p.email).trim().toLowerCase() === normEmail && p.id !== uid) {
+      return { conflict: true, reason: "Conflict detected: linked accounts sharing the same email cannot apply to or review each other." };
+    }
+    if (normPhone && p.phone && String(p.phone).trim() === normPhone && p.id !== uid) {
+      return { conflict: true, reason: "Conflict detected: accounts sharing the same verified mobile number cannot apply to or review each other." };
+    }
+  }
+  return { conflict: false, reason: "" };
+}
+
+export function validatePassportStamps(apps = [], gigLookup = {}) {
+  const getGig = typeof gigLookup === "function" ? gigLookup : (id) => gigLookup?.[id] || null;
+  const seen = new Set();
+  const stamps = [];
+  for (const a of Array.isArray(apps) ? apps : []) {
+    if (!a || a.status !== "Completed" || a.no_show || seen.has(a.id)) continue;
+    const g = getGig(a.gig_id);
+    if (!g) continue;
+    seen.add(a.id);
+    stamps.push({
+      appId: a.id,
+      gigId: g.id,
+      title: g.t || g.title || "Verified Gig",
+      date: g.d || g.work_date || "",
+      hours: computeEffectiveHours(g),
+      payPhp: calculatePay(g),
+      verifiedSeal: "Employer Confirmed · Immutable Platform Record",
+    });
+  }
+  return stamps;
+}
+
+export function formatTrustDisplay(st) {
+  const doneCount = Number(st?.done || 0);
+  const score = trustScore(st);
+  if (!doneCount || score == null) {
+    return {
+      isNewcomer: true,
+      doneCount: 0,
+      score: null,
+      label: "Newcomer · 0 reviews yet",
+      disclaimer: "New Giglers start with a neutral record (no penalty). Complete 1 verified gig to activate Trust Score.",
+    };
+  }
+  return {
+    isNewcomer: false,
+    doneCount,
+    score,
+    label: `Trust ${score}/100 · ${doneCount} completed gig${doneCount === 1 ? "" : "s"}`,
+    disclaimer: "Trust Score summarizes completed gigs, employer ratings, and attendance reliability — not a government background clearance.",
+  };
+}
+
+const escMail = (s) =>
+  String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function cleanMailSiteUrl(site) {
+  const raw = String(site || "https://giglet.site").trim().replace(/\/+$/, "");
+  return /^https?:\/\//i.test(raw) ? raw : "https://giglet.site";
+}
+
+function buildSupabaseAuthTemplate({ siteUrl, badge, title, intro, ctaLabel, safetyNote, actionVar = "{{ .ConfirmationURL }}" }) {
+  const baseUrl = cleanMailSiteUrl(siteUrl);
+  const logoUrl = `${baseUrl}/assets/gigi-logo.png`;
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:28px 14px;background:#EEF3EB;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:2px solid #C8D7C4;border-radius:22px;overflow:hidden;box-shadow:0 10px 28px rgba(20,40,29,0.08);">
+    <tr>
+      <td style="background:#1B462B;padding:22px 26px;color:#FFFFFF;border-bottom:4px solid #F6C453;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+          <tr>
+            <td style="width:52px;vertical-align:middle;">
+              <img src="${escMail(logoUrl)}" alt="Giglet" width="46" height="46" style="display:block;width:46px;height:46px;border-radius:14px;background:#FFFFFF;border:2px solid #F6C453;object-fit:cover;">
+            </td>
+            <td style="padding-left:14px;vertical-align:middle;">
+              <div style="font-size:21px;font-weight:800;letter-spacing:-0.3px;line-height:1.15;color:#FFFFFF;">Giglet Official</div>
+              <div style="font-size:12px;color:#D6E6D4;margin-top:2px;">Account Security &amp; Identity Verification · South Cotabato</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:26px;">
+        <div style="display:inline-block;background:#E5F0E1;color:#1B462B;border:1px solid #BCD2B6;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;padding:5px 12px;border-radius:99px;margin-bottom:14px;">${escMail(badge)}</div>
+        <h1 style="margin:0 0 10px;font-size:21px;line-height:1.3;color:#14281D;">${escMail(title)}</h1>
+        <p style="margin:0 0 20px;font-size:15px;line-height:1.65;color:#1F3327;">${escMail(intro)}</p>
+        <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px;">
+          <tr>
+            <td>
+              <a href="${actionVar}" style="display:inline-block;background:#F6C453;color:#14281D;border:2px solid #14281D;padding:13px 28px;border-radius:99px;text-decoration:none;font-weight:800;font-size:15px;">${escMail(ctaLabel)} →</a>
+            </td>
+          </tr>
+        </table>
+        <div style="background:#F7FAF5;border:1px solid #D5E2D1;border-radius:12px;padding:12px 14px;margin:0 0 18px;font-size:12px;line-height:1.55;color:#4C6152;word-break:break-all;">
+          <strong>Button not opening?</strong> Copy and paste this secure verification link into your browser:<br>
+          <span style="color:#1B462B;">${actionVar}</span>
+        </div>
+        <hr style="border:0;border-top:1px dashed #C8D7C4;margin:18px 0;">
+        <p style="margin:0 0 6px;font-size:12px;line-height:1.55;color:#55695A;">${escMail(safetyNote)}</p>
+        <p style="margin:0;font-size:12px;line-height:1.55;color:#55695A;">
+          Sent by <strong>Giglet Official</strong> (<a href="${escMail(baseUrl)}" style="color:#1B462B;">giglet.site</a>) · Protected under RA 10173 (Data Privacy Act of 2012).
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+export function buildAuthEmailTemplates(siteUrl = "https://giglet.site") {
+  const clean = cleanMailSiteUrl(siteUrl);
+  return {
+    confirmSignup: {
+      subject: "Verify your Giglet Official email address",
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: "Email Verification Required",
+        title: "Welcome to Giglet — Confirm Your Email",
+        intro: "Thank you for registering with Giglet. Confirm your email address below to activate your account so you can apply for verified gigs or publish listings across South Cotabato.",
+        ctaLabel: "Confirm My Giglet Email",
+        safetyNote: "Did not create a Giglet account? You can ignore this message—no account is active until confirmed.",
+      }),
+    },
+    resetPassword: {
+      subject: "Giglet Official: Reset Your Account Password",
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: "Password Security Notice",
+        title: "Reset Your Giglet Password",
+        intro: "We received a password reset request for {{ .Email }}. Use the secure button below to set a new password and regain access to your account.",
+        ctaLabel: "Set New Password",
+        safetyNote: "If you did not request a password reset, ignore this email and your current password stays unchanged.",
+      }),
+    },
+    magicLink: {
+      subject: "Your Giglet Official One-Time Sign-In Link",
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: "One-Time Login Link",
+        title: "Sign In to Giglet Safely",
+        intro: "Use this one-time secure verification link to access your Giglet account without sharing your password.",
+        ctaLabel: "Sign In to Giglet",
+        safetyNote: "Never forward this link to anyone. Giglet staff will never ask you to share sign-in links.",
+      }),
+    },
+    emailChange: {
+      subject: "Confirm Your New Giglet Email Address",
+      html: buildSupabaseAuthTemplate({
+        siteUrl: clean,
+        badge: "Email Update Confirmation",
+        title: "Verify Your Updated Email Address",
+        intro: "Please confirm changing your Giglet account email to {{ .NewEmail }}. Only accounts with a verified email may apply for or publish gigs.",
+        ctaLabel: "Confirm Email Change",
+        safetyNote: "If you did not request this email update, log in immediately and reset your password via giglet.site/contact.",
+      }),
+    },
+  };
+}
+
+
 
 

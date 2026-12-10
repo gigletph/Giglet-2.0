@@ -46,12 +46,22 @@ import {
   maskPayoutAccount,
   formatClockLabel,
   formatDateChipLabel,
-  PLUS_PLANS,
-  getTierDisplayName,
-  checkPlusQuota,
-  getActivePlusState,
-  parsePlusClaimNote,
-  computeSubscriptionRevenue,
+  SITE_SUBSCRIPTION_REMOVED,
+  checkFairUsageQuota,
+  PROHIBITED_JOB_CATEGORIES,
+  checkProhibitedCategory,
+  isGigExpired,
+  validateGigPostingInput,
+  canEditGigCommercialTerms,
+  computeSlotAvailability,
+  validateCheckInWindow,
+  canEmployerMarkCompleted,
+  computeInvoiceBillingSummary,
+  computeLoginThrottle,
+  hasCrossRoleConflict,
+  validatePassportStamps,
+  formatTrustDisplay,
+  buildAuthEmailTemplates,
   buildGatewayPaymentSummary,
   buildSouthCotabatoPayInsights,
   parseVenuePrivacy,
@@ -523,99 +533,26 @@ test("toggleReactionMap, maskPayoutAccount, formatClockLabel, and formatDateChip
   assert.match(formatDateChipLabel("2026-12-20"), /Dec 20, 2026/);
 });
 
-test("PLUS_PLANS, getActivePlusState, parsePlusClaimNote, and computeSubscriptionRevenue handle optional weekly/monthly/yearly plans", () => {
-  assert.equal(PLUS_PLANS.student.cycles.weekly.price, 19);
-  assert.equal(PLUS_PLANS.student.cycles.monthly.price, 49);
-  assert.equal(PLUS_PLANS.student.cycles.yearly.price, 399);
-  assert.equal(PLUS_PLANS.employer.cycles.weekly.price, 79);
-  assert.equal(PLUS_PLANS.employer.cycles.monthly.price, 199);
-  assert.equal(PLUS_PLANS.employer.cycles.yearly.price, 1799);
-
-  const now = Date.parse("2026-12-07T00:00:00Z");
-  assert.equal(getActivePlusState({}, now).active, false);
-  const activeState = getActivePlusState(
-    { plus: { status: "active", cycle: "monthly", planRole: "employer", amount: 199, expiresAt: "2027-01-06T00:00:00Z", ref: "GIGPLUS-1234" } },
-    now
-  );
-  assert.equal(activeState.active, true);
-  assert.equal(activeState.daysLeft, 30);
-  const expiredState = getActivePlusState(
-    { plus: { status: "active", cycle: "weekly", expiresAt: "2026-12-01T00:00:00Z" } },
-    now
-  );
-  assert.equal(expiredState.active, false);
-  assert.equal(expiredState.expired, true);
-
-  const fbs = [
-    {
-      id: 101,
-      name: "Bean Leaf Cafe",
-      email: "cafe@giglet.site",
-      topic: "Giglet Plus Subscription",
-      status: "PlusActive",
-      message: "[PLUS_CLAIM] uid:emp-1 | role:employer | cycle:monthly | amount:199 | channel:GCash | ref:GIGPLUS-1100",
-    },
-    {
-      id: 102,
-      name: "Ana Cruz",
-      email: "ana@giglet.site",
-      topic: "Giglet Plus Subscription",
-      status: "New",
-      message: "[PLUS_CLAIM] uid:stu-1 | role:student | cycle:weekly | amount:19 | channel:Maya | ref:GIGPLUS-2200",
-    },
-  ];
-  const parsed = parsePlusClaimNote(fbs[0]);
-  assert.equal(parsed.planRole, "employer");
-  assert.equal(parsed.cycle, "monthly");
-  assert.equal(parsed.amount, 199);
-
-  const rev = computeSubscriptionRevenue(fbs);
-  assert.equal(rev.totalPhp, 199);
-  assert.equal(rev.activeCount, 1);
-  assert.equal(rev.pendingCount, 1);
-  assert.equal(rev.byCycle.monthly, 199);
-
-  assert.equal(getTierDisplayName("student", { active: false }), "Hopper (Free)");
-  assert.equal(getTierDisplayName("student", { active: true, cycle: "weekly" }), "Sprout Pass");
-  assert.equal(getTierDisplayName("student", { active: true, cycle: "monthly" }), "Pond VIP");
-  assert.equal(getTierDisplayName("employer", { active: true, cycle: "monthly" }), "Pond Partner Pro");
+test("SITE_SUBSCRIPTION_REMOVED, fair usage quotas, gateway summary, and free South Cotabato insights work cleanly", () => {
+  assert.equal(SITE_SUBSCRIPTION_REMOVED, true);
 
   const today = "2026-12-07";
   const fiveApps = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, status: "Pending", created_at: `${today}T08:00:00Z` }));
-  const freeStu = checkPlusQuota("student_daily_apply", fiveApps, { active: false }, { todayKey: today });
-  assert.equal(freeStu.limit, 5);
-  assert.equal(freeStu.allowed, false);
-  const wkStu = checkPlusQuota("student_daily_apply", fiveApps, { active: true, cycle: "weekly" }, { todayKey: today });
-  assert.equal(wkStu.limit, 12);
-  assert.equal(wkStu.allowed, true);
-  const vipStu = checkPlusQuota("student_daily_apply", fiveApps, { active: true, cycle: "monthly" }, { todayKey: today });
-  assert.equal(vipStu.isUnlimited, true);
-  assert.equal(vipStu.allowed, true);
+  const stuWithin = checkFairUsageQuota("student_daily_apply", fiveApps, { todayKey: today });
+  assert.equal(stuWithin.limit, 15);
+  assert.equal(stuWithin.allowed, true);
+  const fifteenApps = Array.from({ length: 15 }, (_, i) => ({ id: i + 1, status: "Pending", created_at: `${today}T08:00:00Z` }));
+  assert.equal(checkFairUsageQuota("student_daily_apply", fifteenApps, { todayKey: today }).allowed, false);
 
-  const fiveGigs = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, st: "open" }));
-  const freeEmp = checkPlusQuota("employer_open_gigs", fiveGigs, { active: false }, { verified: true });
-  assert.equal(freeEmp.limit, 5);
-  assert.equal(freeEmp.allowed, false);
-  const proEmp = checkPlusQuota("employer_open_gigs", fiveGigs, { active: true, cycle: "monthly" }, { verified: true });
-  assert.equal(proEmp.allowed, true);
-  assert.equal(proEmp.isUnlimited, true);
-});
-
-test("buildGatewayPaymentSummary and buildSouthCotabatoPayInsights compute authoritative gateway prices and live benchmarks", () => {
-  const stuWk = buildGatewayPaymentSummary("subscription", { planRole: "student", cycle: "weekly" });
-  assert.equal(stuWk.amountPhp, 19);
-  assert.equal(stuWk.supportsPayMongo, false);
-  assert.equal(stuWk.refPrefix, "GIGPLUS-STU");
-
-  const empMo = buildGatewayPaymentSummary("subscription", { planRole: "employer", cycle: "monthly" });
-  assert.equal(empMo.amountPhp, 199);
-  assert.equal(empMo.supportsPayMongo, true);
-  assert.equal(empMo.refPrefix, "GIGPLUS-EMP");
+  const twoGigs = Array.from({ length: 2 }, (_, i) => ({ id: i + 1, st: "open" }));
+  assert.equal(checkFairUsageQuota("employer_open_gigs", twoGigs, { verified: false }).allowed, false);
+  assert.equal(checkFairUsageQuota("employer_open_gigs", twoGigs, { verified: true }).allowed, true);
 
   const feeSum = buildGatewayPaymentSummary("fee_settlement", { gigsCount: 4, feePerGig: 20 });
   assert.equal(feeSum.amountPhp, 80);
   assert.equal(feeSum.supportsPayMongo, true);
   assert.equal(feeSum.refPrefix, "GIGFEE");
+  assert.equal(buildGatewayPaymentSummary("subscription", { amountPhp: 50 }).kind, "payout");
 
   const gigs = [
     { id: 1, st: "open", c: "Events & Ushering", m: "Koronadal City", r: 90, hr: 4 },
@@ -645,7 +582,7 @@ test("getSeoMetaForPath & applySeoToHtml render unique titles, canonicals, OpenG
   const plans = getSeoMetaForPath("/plans/");
   assert.equal(plans.route, "plans");
   assert.equal(plans.canonical, "https://giglet.site/plans");
-  assert.match(plans.title, /Plans/i);
+  assert.match(plans.title, /Fees & Free Platform Guide/i);
   assert.equal(plans.robots, "index, follow");
 
   const priv = getSeoMetaForPath("/student");
@@ -662,27 +599,24 @@ test("getSeoMetaForPath & applySeoToHtml render unique titles, canonicals, OpenG
 test("buildGigiSystemPrompt enforces South Cotabato spelling, free-forever core, and PayMongo/QR Ph rules", () => {
   const prompt = buildGigiSystemPrompt({ role: "student", town: "Koronadal City", lang: "en" });
   assert.match(prompt, /Always spell "South Cotabato"/);
-  assert.match(prompt, /100% FREE forever/);
-  assert.match(prompt, /PayMongo/);
+  assert.match(prompt, /NO subscriptions/i);
+  assert.match(prompt, /100% FREE/i);
 });
 
-test("distinct plan cycles, private venue masking, class schedule guard, Gmail typo helper, and Plus fee waiver work properly", () => {
-  assert.notEqual(PLUS_PLANS.student.cycles.weekly.perks[0], PLUS_PLANS.student.cycles.monthly.perks[0]);
-  assert.notEqual(PLUS_PLANS.employer.cycles.weekly.perks[0], PLUS_PLANS.employer.cycles.yearly.perks[0]);
-
+test("flat ₱20 fee policy, private venue masking, class schedule guard, and Gmail typo helper work properly", () => {
   assert.equal(checkGmailTypo("juan@gmail.com"), null);
   assert.equal(checkGmailTypo("usegiglet.ph+admin@gmial.com")?.suggestion, "usegiglet.ph+admin@gmail.com");
   assert.equal(checkGmailTypo("maria@gmal.com")?.hasTypo, true);
 
-  const unpaidApps = [{ fee_paid: false }, { fee_paid: false }, { fee_paid: true }];
-  const freeFees = computeEffectiveFeeDue(unpaidApps, { active: false }, 20);
-  assert.equal(freeFees.unpaidCount, 2);
-  assert.equal(freeFees.duePhp, 40);
-  assert.equal(freeFees.waivedByPlus, false);
-  const plusFees = computeEffectiveFeeDue(unpaidApps, { active: true }, 20);
-  assert.equal(plusFees.unpaidCount, 0);
-  assert.equal(plusFees.duePhp, 0);
-  assert.equal(plusFees.waivedByPlus, true);
+  const unpaidApps = [
+    { fee_paid: false },
+    { fee_paid: false, fee_waived: true },
+    { fee_paid: true },
+  ];
+  const fees = computeEffectiveFeeDue(unpaidApps, null, 20);
+  assert.equal(fees.unpaidCount, 1);
+  assert.equal(fees.duePhp, 20);
+  assert.equal(fees.waivedCount, 1);
 
   const storedPriv = buildLocationStorageValue("Purok Masagana House 12, Koronadal", true);
   assert.equal(parseVenuePrivacy(storedPriv).isPrivate, true);
@@ -691,15 +625,139 @@ test("distinct plan cycles, private venue masking, class schedule guard, Gmail t
   assert.equal(formatPublicLocation({ m: "Koronadal City", mode: "physical", loc: storedPriv }, true), "Purok Masagana House 12, Koronadal");
 
   const sched = { enabled: true, days: [1, 2, 3, 4, 5], start: "07:30", end: "15:30" };
-  // 2026-12-09 is a Wednesday (weekday)
   const conflictRes = checkClassScheduleConflict({ d: "2026-12-09", stt: "10:00", ett: "14:00" }, sched);
   assert.equal(conflictRes.conflict, true);
-  // After school 16:00-19:00 on Wednesday is safe
   const afterSchoolRes = checkClassScheduleConflict({ d: "2026-12-09", stt: "16:00", ett: "19:00" }, sched);
   assert.equal(afterSchoolRes.conflict, false);
-  // Saturday 2026-12-12 all day safe
   const weekendRes = checkClassScheduleConflict({ d: "2026-12-12", stt: "09:00", ett: "15:00" }, sched);
   assert.equal(weekendRes.conflict, false);
+});
+
+test("14-category governance protections and formal Giglet email templates enforce all rules", () => {
+  assert.ok(PROHIBITED_JOB_CATEGORIES.length >= 6);
+  assert.equal(checkProhibitedCategory("Need bartender for beer shot night").prohibited, true);
+  assert.equal(checkProhibitedCategory("Hand out flyers and manage booth at KCC").prohibited, false);
+
+  assert.equal(isGigExpired({ st: "open", d: "2026-12-01" }, "2026-12-10"), true);
+  assert.equal(isGigExpired({ st: "open", d: "2026-12-20", application_deadline: "2026-12-09" }, "2026-12-10"), true);
+  assert.equal(isGigExpired({ st: "open", d: "2026-12-20", application_deadline: "2026-12-19" }, "2026-12-10"), false);
+
+  const badGig = validateGigPostingInput({
+    title: "Help",
+    description: "helper needed",
+    requirements: "",
+    mode: "physical",
+    location_address: "here",
+    work_date: "2026-12-20",
+    start_time: "09:00",
+    end_time: "13:00",
+    rate: 100,
+    slots: 2,
+    affordability_confirmed: false,
+  }, { id: "e1", email_verified: false, verified: true }, [], "2026-12-10");
+  assert.equal(badGig.ok, false);
+  assert.ok(badGig.errors.length >= 5);
+
+  const goodGig = validateGigPostingInput({
+    title: "Hop & Shop Booth Helper",
+    description: "Greet booth visitors, hand out promo flyers, organize products, and help pack materials after shift.",
+    requirements: "Punctual, friendly communication, clean casual attire",
+    mode: "physical",
+    location_address: "KCC Mall of Marbel Main Atrium, Koronadal City",
+    work_date: "2026-12-20",
+    application_deadline: "2026-12-19",
+    start_time: "09:00",
+    end_time: "13:00",
+    rate: 100,
+    slots: 2,
+    affordability_confirmed: true,
+  }, { id: "e1", email_verified: true, verified: true }, [], "2026-12-10");
+  assert.equal(goodGig.ok, true);
+
+  const unverifiedBizGig = validateGigPostingInput({
+    title: "Hop & Shop Booth Helper",
+    description: "Greet booth visitors, hand out promo flyers, organize products, and help pack materials after shift.",
+    requirements: "Punctual, friendly communication, clean casual attire",
+    mode: "physical",
+    location_address: "KCC Mall of Marbel Main Atrium, Koronadal City",
+    work_date: "2026-12-20",
+    application_deadline: "2026-12-19",
+    start_time: "09:00",
+    end_time: "13:00",
+    rate: 100,
+    slots: 2,
+    affordability_confirmed: true,
+  }, { id: "e1", email_verified: true, verified: false }, [], "2026-12-10");
+  assert.equal(unverifiedBizGig.ok, false);
+  assert.match(unverifiedBizGig.errors.join(" "), /Business identity verification/i);
+
+  assert.equal(canEditGigCommercialTerms({ id: 5 }, [{ gig_id: 5, status: "Pending" }]).locked, false);
+  assert.equal(canEditGigCommercialTerms({ id: 5 }, [{ gig_id: 5, status: "Accepted" }]).locked, true);
+
+  const slotInfo = computeSlotAvailability({ id: 5, n: 2 }, [
+    { gig_id: 5, status: "Accepted" },
+    { gig_id: 5, status: "Accepted" },
+    { gig_id: 5, status: "Waitlisted" },
+  ]);
+  assert.equal(slotInfo.isFull, true);
+  assert.equal(slotInfo.shouldWaitlist, true);
+  assert.equal(slotInfo.remainingSlots, 0);
+
+  const earlyCheckIn = validateCheckInWindow(
+    { d: "2026-12-20", stt: "09:00", ett: "13:00" },
+    { status: "Accepted", checked_in: false },
+    new Date(2026, 11, 20, 7, 30, 0)
+  );
+  assert.equal(earlyCheckIn.ok, false);
+  assert.equal(earlyCheckIn.status, "too_early");
+
+  const validCheckIn = validateCheckInWindow(
+    { d: "2026-12-20", stt: "09:00", ett: "13:00" },
+    { status: "Accepted", checked_in: false },
+    new Date(2026, 11, 20, 8, 50, 0)
+  );
+  assert.equal(validCheckIn.ok, true);
+
+  assert.equal(canEmployerMarkCompleted({ status: "Accepted", checked_in: false }).allowed, false);
+  assert.equal(canEmployerMarkCompleted({ status: "Accepted", checked_in: "2026-12-20T09:00:00Z" }).allowed, true);
+  assert.equal(canEmployerMarkCompleted({ status: "Accepted", check_in_override_note: "Confirmed arrival in person" }).allowed, true);
+
+  const inv = computeInvoiceBillingSummary(
+    [
+      { id: 1, gig_id: 10, student_id: "s1", status: "Completed", fee_paid: false },
+      { id: 2, gig_id: 10, student_id: "s2", status: "Cancelled", no_show: true },
+    ],
+    [{ id: 10, eid: "e1", t: "Booth", d: "2026-12-01", r: 100, hr: 4, stt: "09:00", ett: "13:00" }],
+    "e1",
+    20,
+    { todayIso: "2026-12-20", pendingSettlementAppIds: [1] }
+  );
+  assert.equal(inv.completedWorkersCount, 1);
+  assert.equal(inv.studentWagesPhp, 400);
+  assert.equal(inv.waivedCount, 1);
+  assert.equal(inv.lineItems[0].billingStatus, "Verifying");
+
+  const nowMs = Date.now();
+  const fails = [nowMs - 1000, nowMs - 2000, nowMs - 3000, nowMs - 4000, nowMs - 5000];
+  assert.equal(computeLoginThrottle(fails, nowMs).locked, true);
+  assert.equal(computeLoginThrottle(fails.slice(0, 3), nowMs).locked, false);
+
+  assert.equal(hasCrossRoleConflict({ userId: "u1", targetUserId: "u1" }).conflict, true);
+  assert.equal(hasCrossRoleConflict({ userId: "u1", email: "a@gmail.com", targetUserId: "u2", existingProfiles: [{ id: "u2", email: "a@gmail.com" }] }).conflict, true);
+
+  const stamps = validatePassportStamps([{ id: 1, gig_id: 10, status: "Completed" }], { 10: { id: 10, t: "Booth", d: "2026-12-20", r: 100, stt: "09:00", ett: "13:00" } });
+  assert.equal(stamps.length, 1);
+  assert.equal(stamps[0].payPhp, 400);
+
+  assert.equal(formatTrustDisplay({ done: 0 }).isNewcomer, true);
+  assert.equal(formatTrustDisplay({ done: 3, avg_rating: 5 }).score, 100);
+
+  const mailTpls = buildAuthEmailTemplates("https://giglet.site");
+  assert.match(mailTpls.confirmSignup.subject, /Giglet Official/);
+  assert.match(mailTpls.confirmSignup.html, /https:\/\/giglet\.site\/assets\/gigi-logo\.png/);
+  assert.match(mailTpls.confirmSignup.html, /\{\{\s*\.ConfirmationURL\s*\}\}/);
+  assert.match(mailTpls.resetPassword.html, /\{\{\s*\.Email\s*\}\}/);
+  assert.match(mailTpls.emailChange.html, /\{\{\s*\.NewEmail\s*\}\}/);
 });
 
 test("SITE_THEME_PRESETS, normalizeSiteTheme, and computeReadableThemeVars support Plus theme studio with readable contrast", () => {

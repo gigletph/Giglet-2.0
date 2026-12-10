@@ -42,54 +42,23 @@ Once `giglet.site` is purchased on **Spaceship**:
 
 ---
 
-## 3. Supabase Auth Settings (Fix Signup Friction & Refresh Logouts)
+## 3. Supabase Auth Custom SMTP & Branded Official Emails
 
-### Option A: Instant Sign-In (Recommended while testing / smooth onboarding)
-By default, Supabase Auth requires clicking a confirmation email before returning a session:
-- Go to **Supabase Dashboard → Authentication → Providers → Email**.
-- Toggle **Confirm email** OFF if you want Giglers and employers to sign up and jump straight into their dashboard immediately without blocking on inbox verification.
-- *(With Confirm email ON, Giglet still signs users in seamlessly whenever Supabase returns a session and shows a non-blocking top banner with a **Resend email** button.)*
+By default, Supabase sends plain-text emails from `Supabase Auth <noreply@mail.app.supabase.io>`. Fix that completely so users receive official **Giglet Official** emails:
 
-### Option B: Branded Supabase Auth Email Templates
-Go to **Supabase Dashboard → Authentication → Emails (Templates)** and replace the default plain text with Giglet's sprout-frog theme:
+### Step A: Enable Custom SMTP via Brevo (Removes `Supabase Auth` Sender)
+1. In **Supabase Dashboard → Authentication → Email (SMTP Settings)**, toggle **Enable Custom SMTP** ON.
+2. Enter your **Brevo** credentials:
+   - **Sender email**: `hello@giglet.site` *(verified domain sender in Brevo)*
+   - **Sender name**: `Giglet Official`
+   - **Host**: `smtp-relay.brevo.com`
+   - **Port number**: `587`
+   - **Username**: your Brevo SMTP login email
+   - **Password**: your Brevo SMTP key (`BREVO_API_KEY` or SMTP password)
+3. Enable **Confirm email** under **Supabase → Authentication → Providers → Email** so unverified emails cannot apply for or publish gigs. Add `https://giglet.site/**` under **Redirect URLs**.
 
-#### Confirm Signup Template (`Confirm your signup`)
-```html
-<div style="background:#F7F5EE;padding:24px 12px;font-family:Arial,sans-serif;color:#1f2b1d;">
-  <div style="max-width:500px;margin:0 auto;background:#ffffff;border:2px solid #c7d3c1;border-radius:20px;overflow:hidden;">
-    <div style="background:#456B50;color:#ffffff;padding:18px 22px;font-size:20px;font-weight:bold;">
-      🐸 Giglet · Hop to your gig!
-    </div>
-    <div style="padding:22px;">
-      <h2 style="margin:0 0 10px;color:#2f4f38;">Welcome to the Pond! 🌱</h2>
-      <p style="font-size:15px;line-height:1.6;">Tap the button below to confirm your email and unlock your Giglet account in South Cotabato.</p>
-      <p style="margin:20px 0;">
-        <a href="{{ .ConfirmationURL }}" style="display:inline-block;background:#F6C453;color:#1f2b1d;border:2px solid #1f2b1d;padding:12px 24px;border-radius:99px;text-decoration:none;font-weight:bold;">
-          Confirm my email →
-        </a>
-      </p>
-      <p style="font-size:12px;color:#586953;">If you didn't sign up for Giglet, you can safely ignore this email.</p>
-    </div>
-  </div>
-</div>
-```
+### Step B: Paste Giglet Official HTML Templates (Available inside Admin Console!)
+1. Log in as Admin (`usegiglet.ph+admin@gmail.com` or `admin@giglet.site`) and open **Admin → Email Branding & SMTP Studio**.
+2. Click the **1-Click Copy** buttons for all 4 templates (**Confirm Signup**, **Reset Password**, **Magic Link**, **Email Change**) and paste each into **Supabase Dashboard → Authentication → Emails (Templates)**.
+3. Each template includes the dark-forest **Giglet Official** letterhead, Gigi crest (`https://giglet.site/assets/gigi-logo.png`), `{{ .ConfirmationURL }}`, fallback link box, and RA 10173 security footer.
 
-#### Reset Password Template (`Reset Password`)
-```html
-<div style="background:#F7F5EE;padding:24px 12px;font-family:Arial,sans-serif;color:#1f2b1d;">
-  <div style="max-width:500px;margin:0 auto;background:#ffffff;border:2px solid #c7d3c1;border-radius:20px;overflow:hidden;">
-    <div style="background:#456B50;color:#ffffff;padding:18px 22px;font-size:20px;font-weight:bold;">
-      🐸 Giglet · Password Reset
-    </div>
-    <div style="padding:22px;">
-      <p style="font-size:15px;line-height:1.6;">We got a request to reset your Giglet password. Tap below to choose a new one:</p>
-      <p style="margin:20px 0;">
-        <a href="{{ .ConfirmationURL }}" style="display:inline-block;background:#F6C453;color:#1f2b1d;border:2px solid #1f2b1d;padding:12px 24px;border-radius:99px;text-decoration:none;font-weight:bold;">
-          Reset Password →
-        </a>
-      </p>
-      <p style="font-size:12px;color:#586953;">If you didn't request this, no changes were made.</p>
-    </div>
-  </div>
-</div>
-```

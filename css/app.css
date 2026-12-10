@@ -4699,6 +4699,123 @@ body.vip-mode .passport-rank-pill {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
 }
 
+/* Maintenance Mode Banner, AI Safety Disclaimer, Waitlist, Disputes, Invoice Ledger & Email Studio */
+.maint-bar {
+  background: linear-gradient(90deg, #6b3d00, #8a5100);
+  color: #fff8e6;
+  padding: 10px 16px;
+  border-radius: 14px;
+  border: 1.5px solid #f6c453;
+  font: 700 0.88rem/1.4 "Plus Jakarta Sans", sans-serif;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ai-disclaimer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 12px;
+  background: var(--pale);
+  border-bottom: 1px solid var(--bd);
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--mute);
+}
+.ai-disclaimer a {
+  color: var(--forest);
+  font-weight: 700;
+}
+.ai-report-btn {
+  border: 1px solid var(--bd);
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 99px;
+  padding: 2px 9px;
+  font: 700 0.7rem "Plus Jakarta Sans", sans-serif;
+  cursor: pointer;
+}
+.ai-report-btn:hover {
+  border-color: var(--sun);
+  background: #fff7dc;
+  color: #1f2b1d;
+}
+.status-Waitlisted,
+.tag-waitlist {
+  background: #eef2ff;
+  color: #2f3e8c;
+  border-color: #c2cdfc;
+}
+.dispute-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid #e7b564;
+  background: rgba(246, 196, 83, 0.14);
+  font-size: 0.84rem;
+}
+.invoice-sheet {
+  border: 2px solid var(--bd);
+  border-radius: 18px;
+  padding: 16px;
+  background: var(--card);
+  margin-top: 12px;
+}
+.invoice-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  margin-top: 8px;
+}
+.invoice-table th,
+.invoice-table td {
+  text-align: left;
+  padding: 8px 6px;
+  border-bottom: 1px dashed var(--bd);
+}
+.invoice-table th {
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--mute);
+}
+.email-studio-pre {
+  background: #0f1b13;
+  color: #dcebd9;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1.5px solid #2b4733;
+  font: 400 0.74rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  max-height: 170px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.conduct-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  line-height: 1.6;
+  font-size: 0.9rem;
+}
+.conduct-list li {
+  margin-bottom: 6px;
+}
+@media print {
+  header, footer, .tb, .cb-wrap, #chat, .no-print {
+    display: none !important;
+  }
+  .invoice-sheet {
+    border: 1px solid #333;
+    box-shadow: none;
+  }
+}
+
+
 
 
 

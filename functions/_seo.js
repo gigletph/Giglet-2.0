@@ -43,10 +43,10 @@ export const ROUTE_SEO_META = {
     title: "For Employers – Hire Verified Student Help | Giglet",
     description:
       "Post verified one-day gigs in South Cotabato, compare trust-scored student Giglers, verify 4-digit check-ins, and pay directly via GCash or Cash.",
-    kicker: "For Local Businesses · Zero Commission",
+    kicker: "For Local Businesses · ₱0 Student Cut · ₱20 Employer Fee",
     h1: "Hire Verified Student Giglers",
     intro:
-      "Post flexible one-day gigs, review trust-scored student applicants, verify 4-digit check-in codes, and settle wages directly.",
+      "Post flexible one-day gigs, review trust-scored student applicants, verify 4-digit check-in codes, and pay only ₱20 per completed worker-gig.",
     robots: "index, follow",
   },
   learn: {
@@ -73,16 +73,28 @@ export const ROUTE_SEO_META = {
       "Hop across lilypads, collect Pond Coins, and unlock custom frog rewards for your Resume Passport.",
     robots: "index, follow",
   },
+  fees: {
+    route: "fees",
+    path: "/fees",
+    title: "Fees & Free Platform Guide – Giglet",
+    description:
+      "Giglet has zero subscriptions and zero paid tiers. Students keep 100% of wages (₱0 cut) with full Theme Studio free; employers pay ₱20 only per completed worker-gig.",
+    kicker: "100% Free Core & Theme Studio · ₱0 Student Cut",
+    h1: "How Pricing Works (Zero Subscriptions)",
+    intro:
+      "Every student and employer gets Theme Studio, pay insights, and fair access free. Employers only pay a flat ₱20 service fee per completed worker-gig.",
+    robots: "index, follow",
+  },
   plans: {
     route: "plans",
     path: "/plans",
-    title: "Plans & Pricing (Free Forever Core) – Giglet",
+    title: "Fees & Free Platform Guide – Giglet",
     description:
-      "Core student and employer features on Giglet stay 100% free forever with ₱0 taken from student wages. Compare optional Weekly, Monthly, and Yearly Plus passes.",
-    kicker: "Ethical Freemium · Free Forever Core",
-    h1: "Giglet Plans & Payment Gateway",
+      "Giglet has zero subscriptions and zero paid tiers. Students keep 100% of wages (₱0 cut) with full Theme Studio free; employers pay ₱20 only per completed worker-gig.",
+    kicker: "100% Free Core & Theme Studio · ₱0 Student Cut",
+    h1: "How Pricing Works (Zero Subscriptions)",
     intro:
-      "Students keep 100% of wages and core tools stay free forever. Optional Weekly, Monthly, and Yearly Plus passes support power-user perks.",
+      "Every student and employer gets Theme Studio, pay insights, and fair access free. Employers only pay a flat ₱20 service fee per completed worker-gig.",
     robots: "index, follow",
   },
   safety: {
@@ -114,11 +126,11 @@ export const ROUTE_SEO_META = {
     path: "/about",
     title: "About Giglet – Mission, Ethics & Model",
     description:
-      "Discover how Giglet connects South Cotabato students (15+) with verified local businesses safely and sustainably using an ethical freemium model.",
+      "Discover how Giglet connects South Cotabato students (15+) with verified local businesses safely and sustainably with zero subscriptions.",
     kicker: "About Giglet · South Cotabato",
     h1: "About Giglet",
     intro:
-      "A student-first micro-employment platform built for safe, flexible one-day gigs across South Cotabato.",
+      "A student-first micro-employment platform built for safe, flexible one-day gigs across South Cotabato with zero student deductions.",
     robots: "index, follow",
   },
   faq: {
@@ -126,7 +138,7 @@ export const ROUTE_SEO_META = {
     path: "/faq",
     title: "Frequently Asked Questions – Giglet",
     description:
-      "Answers about 15+ student eligibility, parent consent, 100% student pay, optional Plus passes, and employer verification on Giglet.",
+      "Answers about 15+ student eligibility, parent consent, 100% student pay, ₱20 completed-worker employer fee, and verification on Giglet.",
     kicker: "Help & Answers",
     h1: "Frequently Asked Questions",
     intro:
