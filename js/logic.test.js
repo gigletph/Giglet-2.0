@@ -856,6 +856,10 @@ test("normalizeEmailBranding, buildAuthEmailTemplates & buildBrandedNotification
       },
     },
   });
+  assert.equal(DEFAULT_EMAIL_BRANDING.layoutStyle, "lilypad");
+  assert.match(customized.confirmSignup.html, /#FDF8D8/);
+  assert.match(customized.confirmSignup.html, /border-radius:999px/);
+  assert.match(customized.confirmSignup.html, /🛡️/);
   assert.equal(customized.confirmSignup.subject, "Activate Your Giglet Official Profile");
   assert.match(customized.confirmSignup.html, /Giglet Official Desk/);
   assert.match(customized.confirmSignup.html, /https:\/\/giglet\.site\/icon-512\.png/);
@@ -863,6 +867,9 @@ test("normalizeEmailBranding, buildAuthEmailTemplates & buildBrandedNotification
   assert.match(customized.confirmSignup.html, /Giglet Compliance Desk/);
   assert.match(customized.confirmSignup.html, /Confirm Official Email/);
   assert.ok(customized.gigPostedAlert && customized.employerAppAlert);
+
+  const letterhead = buildAuthEmailTemplates("https://giglet.site", { layoutStyle: "letterhead" });
+  assert.match(letterhead.confirmSignup.html, /Verified Domain/);
 
   const notifHtml = buildBrandedNotificationEmailHtml(
     "A new gig in Koronadal City is open!",

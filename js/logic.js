@@ -2063,30 +2063,31 @@ function cleanLogoUrl(val, baseUrl) {
 }
 
 export const DEFAULT_EMAIL_BRANDING = {
+  layoutStyle: "lilypad",
   senderName: "Giglet Official",
-  senderEmail: "hello@giglet.site",
-  headerSubtitle: "Small Gigs. Big Opportunities. · South Cotabato, Philippines",
+  senderEmail: "noreply@giglet.site",
+  headerSubtitle: "Small gigs. Big opportunities.",
   logoUrl: "https://giglet.site/assets/gigi-logo.png",
-  primaryColor: "#1B462B",
+  primaryColor: "#1B7A2B",
   accentColor: "#F6C453",
-  greeting: "Dear Valued Giglet Member,",
+  greeting: "Hi there, Gigler!",
   signatureLine: "Respectfully yours,",
   signatureTeam: "The Giglet Verification & Safety Team",
-  footerNotice: "Sent officially by Giglet · Koronadal City, South Cotabato, Philippines · Protected under RA 10173 (Data Privacy Act of 2012).",
+  footerNotice: "Sent officially by Giglet · South Cotabato, Philippines · Protected under RA 10173 (Data Privacy Act of 2012).",
   templates: {
     confirmSignup: {
-      subject: "Giglet Official — Verify Your Email Address to Activate Your Account",
+      subject: "Giglet Official — Confirm your email address",
       badge: "Official Account Verification",
-      title: "Welcome to Giglet — Confirm Your Email Address",
-      intro: "Thank you for registering with Giglet. To protect students and local businesses across South Cotabato, please confirm your email address using the official button below to activate your account.",
-      ctaLabel: "Verify My Giglet Account",
-      safetyNote: "If you did not create a Giglet account, you may safely disregard this message—no profile is activated until verified.",
+      title: "Confirm your email address",
+      intro: "To start applying or posting verified gigs on Giglet, please confirm your email address by clicking the button below.",
+      ctaLabel: "Confirm Email Address",
+      safetyNote: "This link will expire in 24 hours. If you didn't create a Giglet account, you can safely ignore this email.",
     },
     resetPassword: {
       subject: "Giglet Official — Password Reset Authorization",
       badge: "Account Security Notice",
       title: "Reset Your Giglet Account Password",
-      intro: "We received a formal password reset request for {{ .Email }}. Select the secure button below to choose a new password and restore access to your Giglet dashboard.",
+      intro: "We received a password reset request for {{ .Email }}. Select the secure button below to choose a new password and restore access to your Giglet dashboard.",
       ctaLabel: "Reset My Password",
       safetyNote: "If you did not initiate this request, no changes have been made to your account and your existing password remains secure.",
     },
@@ -2129,6 +2130,7 @@ export function normalizeEmailBranding(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
   const baseUrl = cleanMailSiteUrl(src.siteUrl || "https://giglet.site");
   const out = {
+    layoutStyle: src.layoutStyle === "letterhead" ? "letterhead" : "lilypad",
     senderName: String(src.senderName || DEFAULT_EMAIL_BRANDING.senderName).trim().slice(0, 60) || DEFAULT_EMAIL_BRANDING.senderName,
     senderEmail: String(src.senderEmail || DEFAULT_EMAIL_BRANDING.senderEmail).trim().slice(0, 90) || DEFAULT_EMAIL_BRANDING.senderEmail,
     headerSubtitle: String(src.headerSubtitle || DEFAULT_EMAIL_BRANDING.headerSubtitle).trim().slice(0, 120) || DEFAULT_EMAIL_BRANDING.headerSubtitle,
@@ -2156,17 +2158,9 @@ export function normalizeEmailBranding(raw = {}) {
   return out;
 }
 
-function buildSupabaseAuthTemplate({ siteUrl, badge, title, intro, ctaLabel, safetyNote, actionVar = "{{ .ConfirmationURL }}", branding = null, refLabel = "" }) {
-  const baseUrl = cleanMailSiteUrl(siteUrl);
-  const b = normalizeEmailBranding({ ...(branding || {}), siteUrl: baseUrl });
-  const logoUrl = cleanLogoUrl(b.logoUrl, baseUrl);
-  const refText = refLabel || "GIGLET-AUTH-VERIFIED";
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:30px 14px;background:#EEF3EB;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#FFFFFF;border:2px solid #C8D7C4;border-radius:20px;overflow:hidden;box-shadow:0 12px 32px rgba(20,40,29,0.09);">
-    <tr>
+function renderEmailHeaderHtml(b, logoUrl, badgeText = "") {
+  if (b.layoutStyle === "letterhead") {
+    return `<tr>
       <td style="background:${escMail(b.primaryColor)};padding:24px 28px;color:#FFFFFF;border-bottom:4px solid ${escMail(b.accentColor)};">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
           <tr>
@@ -2175,15 +2169,92 @@ function buildSupabaseAuthTemplate({ siteUrl, badge, title, intro, ctaLabel, saf
             </td>
             <td style="padding-left:14px;vertical-align:middle;">
               <div style="font-size:22px;font-weight:800;letter-spacing:-0.3px;line-height:1.15;color:#FFFFFF;">${escMail(b.senderName)}</div>
-              <div style="font-size:12px;color:#D6E6D4;margin-top:3px;">${escMail(b.headerSubtitle)}</div>
+              <div style="font-size:12px;color:#E2F2E0;margin-top:3px;">${escMail(b.headerSubtitle)}</div>
             </td>
             <td align="right" style="vertical-align:middle;">
-              <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:${escMail(b.accentColor)};border:1px solid rgba(255,255,255,0.28);padding:4px 9px;border-radius:6px;white-space:nowrap;">Verified Domain</div>
+              <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:${escMail(b.accentColor)};border:1px solid rgba(255,255,255,0.34);padding:4px 9px;border-radius:6px;white-space:nowrap;">Verified Domain</div>
             </td>
           </tr>
         </table>
       </td>
+    </tr>`;
+  }
+  return `<tr>
+    <td style="background:#FDF8D8;background-image:linear-gradient(135deg,#FDF8D8 0%,#E8F5DD 55%,#CBEAC0 100%);padding:24px 28px 20px;border-bottom:3px solid ${escMail(b.accentColor)};">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+        <tr>
+          <td style="vertical-align:middle;">
+            <div style="font-size:10.5px;font-weight:800;letter-spacing:0.7px;text-transform:uppercase;color:${escMail(b.primaryColor)};margin-bottom:4px;">🌱 ${escMail(b.senderName)} · ${escMail(badgeText || "Official")}</div>
+            <div style="font-size:30px;font-weight:900;letter-spacing:-0.5px;line-height:1.08;color:${escMail(b.primaryColor)};">Giglet <span style="color:${escMail(b.accentColor)};">✨</span></div>
+            <div style="display:inline-block;margin-top:5px;font-size:13px;font-weight:700;color:#27442A;border-bottom:2.5px solid ${escMail(b.accentColor)};padding-bottom:2px;">${escMail(b.headerSubtitle)}</div>
+          </td>
+          <td align="right" style="width:90px;vertical-align:middle;">
+            <img src="${escMail(logoUrl)}" alt="${escMail(b.senderName)}" width="72" height="72" style="display:block;width:72px;height:72px;border-radius:50%;background:#FFFFFF;border:3px solid ${escMail(b.primaryColor)};box-shadow:0 4px 12px rgba(27,122,43,0.18);object-fit:cover;">
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>`;
+}
+
+function buildSupabaseAuthTemplate({ siteUrl, badge, title, intro, ctaLabel, safetyNote, actionVar = "{{ .ConfirmationURL }}", branding = null, refLabel = "" }) {
+  const baseUrl = cleanMailSiteUrl(siteUrl);
+  const b = normalizeEmailBranding({ ...(branding || {}), siteUrl: baseUrl });
+  const logoUrl = cleanLogoUrl(b.logoUrl, baseUrl);
+  const refText = refLabel || "GIGLET-AUTH-VERIFIED";
+  const isLily = b.layoutStyle !== "letterhead";
+
+  if (isLily) {
+    return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:30px 14px;background:#F1F6ED;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#FFFFFF;border:2px solid #D2E4CA;border-radius:24px;overflow:hidden;box-shadow:0 12px 32px rgba(27,122,43,0.10);">
+    ${renderEmailHeaderHtml(b, logoUrl, badge)}
+    <tr>
+      <td align="center" style="padding:28px 28px 24px;text-align:center;">
+        <div style="display:inline-block;background:#E8F5E3;border:1.5px solid #B7DDB0;border-radius:16px;padding:10px 16px;margin-bottom:14px;font-size:20px;line-height:1;">
+          ✉️ <span style="display:inline-block;background:${escMail(b.primaryColor)};color:#FFFFFF;font-size:12px;font-weight:800;padding:3px 9px;border-radius:999px;vertical-align:middle;margin-left:4px;">✔ ${escMail(badge)}</span>
+        </div>
+        <h1 style="margin:0 0 10px;font-size:24px;line-height:1.25;font-weight:800;color:#19351E;">${escMail(title)}</h1>
+        <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:${escMail(b.primaryColor)};">${escMail(b.greeting)}</p>
+        <p style="margin:0 auto 22px;max-width:460px;font-size:14.5px;line-height:1.65;color:#2E4632;">${escMail(intro)}</p>
+        <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto 20px;">
+          <tr>
+            <td align="center">
+              <a href="${actionVar}" style="display:inline-block;background:${escMail(b.primaryColor)};color:#FFFFFF;padding:14px 36px;border-radius:999px;text-decoration:none;font-weight:800;font-size:15.5px;box-shadow:0 4px 14px rgba(27,122,43,0.28);">${escMail(ctaLabel)}</a>
+            </td>
+          </tr>
+        </table>
+        <div style="font-size:12px;color:#6A7D6D;margin:0 0 8px;">— or —</div>
+        <div style="font-size:12.5px;line-height:1.55;color:#475D4B;margin:0 0 20px;word-break:break-all;">
+          Copy this link: <a href="${actionVar}" style="color:${escMail(b.primaryColor)};font-weight:700;text-decoration:underline;">${actionVar}</a>
+        </div>
+        <div style="background:#EEF7EA;border:1px solid #CEE3C6;border-radius:14px;padding:12px 16px;margin:0 0 18px;font-size:12.5px;line-height:1.5;color:#27472C;text-align:center;">
+          🛡️ ${escMail(safetyNote)}
+        </div>
+        <div style="font-size:13px;line-height:1.5;color:#475D4B;margin:0 0 14px;">
+          ${escMail(b.signatureLine)} <strong style="color:${escMail(b.primaryColor)};">${escMail(b.signatureTeam)}</strong><br>
+          <span style="font-size:11.5px;color:#6A7D6D;">${escMail(b.senderEmail)} · ${escMail(refText)}</span>
+        </div>
+        <hr style="border:0;border-top:1px solid #E2ECE0;margin:14px 0;">
+        <p style="margin:0;font-size:12px;line-height:1.55;color:#526A56;">
+          🌱 <strong style="color:${escMail(b.primaryColor)};">${escMail(b.senderName)}</strong> &nbsp;|&nbsp; <a href="${escMail(baseUrl)}" style="color:${escMail(b.primaryColor)};font-weight:700;text-decoration:none;">${escMail(baseUrl.replace(/^https?:\/\//, ""))}</a><br>
+          <span style="font-size:11px;color:#6E8271;">${escMail(b.footerNotice)}</span>
+        </p>
+      </td>
     </tr>
+  </table>
+</body>
+</html>`;
+  }
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:30px 14px;background:#EEF3EB;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#FFFFFF;border:2px solid #C8D7C4;border-radius:20px;overflow:hidden;box-shadow:0 12px 32px rgba(20,40,29,0.09);">
+    ${renderEmailHeaderHtml(b, logoUrl, badge)}
     <tr>
       <td style="padding:28px;">
         <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;color:${escMail(b.primaryColor)};margin-bottom:10px;">${escMail(badge)} · Official Dispatch</div>
@@ -2326,30 +2397,13 @@ export function buildBrandedNotificationEmailHtml(body, site = "https://giglet.s
   return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:28px 14px;background:#EEF3EB;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#FFFFFF;border:2px solid #C8D7C4;border-radius:20px;overflow:hidden;box-shadow:0 12px 32px rgba(20,40,29,0.09);">
-    <tr>
-      <td style="background:${escMail(b.primaryColor)};padding:24px 28px;color:#FFFFFF;border-bottom:4px solid ${escMail(b.accentColor)};">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-          <tr>
-            <td style="width:56px;vertical-align:middle;">
-              <img src="${escMail(logoUrl)}" alt="${escMail(b.senderName)}" width="50" height="50" style="display:block;width:50px;height:50px;border-radius:14px;background:#FFFFFF;border:2px solid ${escMail(b.accentColor)};object-fit:cover;">
-            </td>
-            <td style="padding-left:14px;vertical-align:middle;">
-              <div style="font-size:22px;font-weight:800;letter-spacing:-0.3px;line-height:1.15;color:#FFFFFF;">${escMail(b.senderName)}</div>
-              <div style="font-size:12px;color:#D6E6D4;margin-top:3px;">${escMail(b.headerSubtitle)}</div>
-            </td>
-            <td align="right" style="vertical-align:middle;">
-              <div style="font-size:10px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;color:${escMail(b.accentColor)};border:1px solid rgba(255,255,255,0.28);padding:4px 9px;border-radius:6px;white-space:nowrap;">Verified Domain</div>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
+<body style="margin:0;padding:28px 14px;background:#F1F6ED;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#14281D;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#FFFFFF;border:2px solid #D2E4CA;border-radius:24px;overflow:hidden;box-shadow:0 12px 32px rgba(27,122,43,0.10);">
+    ${renderEmailHeaderHtml(b, logoUrl, badge)}
     <tr>
       <td style="padding:28px;">
         <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;color:${escMail(b.primaryColor)};margin-bottom:10px;">${escMail(badge)}</div>
-        <h1 style="margin:0 0 12px;font-size:20px;line-height:1.3;color:#14281D;">${escMail(heading)}</h1>
+        <h1 style="margin:0 0 12px;font-size:21px;line-height:1.3;color:#14281D;">${escMail(heading)}</h1>
         <p style="margin:0 0 10px;font-size:14.5px;font-weight:700;color:#14281D;">${escMail(b.greeting)}</p>
         <div style="background:#F7FAF5;border:1.5px solid #D5E2D1;border-radius:14px;padding:16px 18px;margin:0 0 22px;font-size:15px;line-height:1.65;color:#1F3327;">
           ${escMail(body)}
@@ -2357,7 +2411,7 @@ export function buildBrandedNotificationEmailHtml(body, site = "https://giglet.s
         <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 22px;">
           <tr>
             <td>
-              <a href="${escMail(ctaUrl)}" style="display:inline-block;background:${escMail(b.accentColor)};color:#14281D;border:2px solid #14281D;padding:13px 26px;border-radius:14px;text-decoration:none;font-weight:800;font-size:15px;">${escMail(ctaText)} →</a>
+              <a href="${escMail(ctaUrl)}" style="display:inline-block;background:${escMail(b.primaryColor)};color:#FFFFFF;padding:13px 28px;border-radius:999px;text-decoration:none;font-weight:800;font-size:15px;box-shadow:0 4px 12px rgba(27,122,43,0.22);">${escMail(ctaText)} →</a>
             </td>
           </tr>
         </table>
@@ -2366,7 +2420,7 @@ export function buildBrandedNotificationEmailHtml(body, site = "https://giglet.s
           <div style="font-weight:800;color:${escMail(b.primaryColor)};margin-top:2px;">${escMail(b.signatureTeam)}</div>
           <div style="font-size:12px;color:#55695A;">${escMail(b.senderEmail)} · ${escMail(baseUrl)}</div>
         </div>
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F8F9F6;border-radius:12px;padding:12px 14px;margin-bottom:18px;font-size:12px;color:#4C6152;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#EEF7EA;border-radius:12px;padding:12px 14px;margin-bottom:18px;font-size:12px;color:#27472C;">
           <tr>
             <td><strong>Verification Reference:</strong> ${escMail(refCode)}</td>
             <td align="right"><strong>Official Domain:</strong> giglet.site</td>

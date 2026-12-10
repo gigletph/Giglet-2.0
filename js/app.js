@@ -3729,6 +3729,7 @@ const views = {
       </div>
       <div class="cmd-hero-actions">
         <button type="button" class="btn sm sun" onclick="TB.a='mprot';render()">🛡️ Minors Hub${openSafetyCnt ? ` (${openSafetyCnt})` : ""}</button>
+        <button type="button" class="btn sm alt" onclick="openEmailTemplatesModal()">📧 Email Studio</button>
         <button type="button" class="btn sm alt" onclick="profile()">⚙️ Admin Profile</button>
       </div>
     </div>`;
@@ -4505,6 +4506,7 @@ function verifyModal(em, again) {
     <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
       <button type="button" class="btn sun" onclick="resend('${escJsAttr(em)}')">📧 Resend Verification Email</button>
       ${S.user ? `<button type="button" class="btn alt" onclick="refreshEmailVerificationStatus()">🔄 I Verified — Check Now</button>` : `<button type="button" class="btn alt" onclick="closeM();go('login')">Go to Login</button>`}
+      ${role() === "admin" ? `<button type="button" class="btn alt" onclick="openEmailTemplatesModal()">🎨 Customize This Email</button>` : ""}
       <button type="button" class="btn alt" onclick="closeM()">Close</button>
     </p>`);
 }
@@ -10961,6 +10963,9 @@ function openEmailTemplatesModal(resetDraft = true) {
   const draft = getStudioDraft();
   const originUrl = getEmailSiteOrigin();
   const all = buildAuthEmailTemplates(originUrl, draft);
+  const sbRef = SB_URL.replace(/^https?:\/\//i, "").split(".")[0] || "hqyasaqcvmziooegipap";
+  const sbTemplatesUrl = `https://supabase.com/dashboard/project/${sbRef}/auth/templates`;
+  const sbSmtpUrl = `https://supabase.com/dashboard/project/${sbRef}/auth/smtp`;
   const items = [
     ["confirmSignup", "1. Confirm Signup"],
     ["resetPassword", "2. Reset Password"],
@@ -10977,13 +10982,36 @@ function openEmailTemplatesModal(resetDraft = true) {
       <div>
         <span class="chip sun" style="margin:0 0 6px">✉️ Formal Email Customizer Studio</span>
         <h2 style="margin:0">Customize Giglet Official Emails &amp; Logo</h2>
-        <p class="note" style="margin:4px 0 0">Personalize the letterhead, logo, colors, greeting, and formal wording below — then copy straight into <b>Supabase Auth → Email Templates</b> or send a live test.</p>
+        <p class="note" style="margin:4px 0 0">Personalize the Giglet banner, Gigi mascot logo, colors, greeting, and wording below — then copy straight into <b>Supabase Auth → Email Templates</b> so signup emails show <b>${esc(draft.senderName)}</b> instead of Supabase.</p>
+      </div>
+    </div>
+
+    <div class="card" style="box-shadow:none;background:#FDF8D8;border:2px solid #E3C96C;margin:12px 0">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <b>🚨 Why does Gmail still show “Supabase Auth &lt;noreply@mail.app.supabase.io&gt;”?</b>
+        <span class="chip sun" style="margin:0">2-Step Supabase Fix</span>
+      </div>
+      <p class="note" style="margin:0 0 8px;color:#27442A">Signup &amp; password-reset emails are sent directly by your Supabase project (<code>${esc(sbRef)}</code>). Browsers cannot override Supabase’s sender name in code — apply these 2 one-time steps in your Supabase Dashboard:</p>
+      <ol class="note" style="margin:0;padding-left:18px;line-height:1.6;color:#1E3521">
+        <li><b>Paste Branded Template:</b> Copy the Subject &amp; HTML below and paste into <b>Authentication → Email Templates</b> (Confirm Signup, Reset Password, Magic Link, Email Change).</li>
+        <li><b>Change Sender Name to “${esc(draft.senderName)}”:</b> In <b>Authentication → SMTP Settings</b>, turn on <b>Enable Custom SMTP</b> with <b>Sender Name</b> = <code>${esc(draft.senderName)}</code>, <b>Sender Email</b> = <code>${esc(draft.senderEmail)}</code> (via Brevo <code>smtp-relay.brevo.com:587</code>, or quickly via Gmail App Password <code>smtp.gmail.com:465</code>).</li>
+      </ol>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button type="button" class="btn sm sun" onclick="copyAuthTemplate('confirmSignup','html')">📋 1-Click Copy Confirm Signup HTML</button>
+        <button type="button" class="btn sm alt" onclick="copyAuthTemplate('confirmSignup','subject')">📋 Copy Confirm Subject</button>
+        <a class="btn sm alt" href="${esc(sbTemplatesUrl)}" target="_blank" rel="noopener">↗ Open Supabase Email Templates</a>
+        <a class="btn sm alt" href="${esc(sbSmtpUrl)}" target="_blank" rel="noopener">↗ Open Supabase SMTP Settings</a>
       </div>
     </div>
 
     <div class="email-studio-grid">
       <div class="card" style="box-shadow:none;background:var(--pale);margin:0">
-        <h3 style="margin-top:0">1. Brand Letterhead &amp; Logo</h3>
+        <h3 style="margin-top:0">1. Brand Layout &amp; Logo</h3>
+        <label>Email Design Style</label>
+        <select onchange="updateEmailBrandingField('layoutStyle',this.value);openEmailTemplatesModal(false)">
+          <option value="lilypad"${draft.layoutStyle !== "letterhead" ? " selected" : ""}>🐸 Giglet Lily Pad Card (Visual Brand)</option>
+          <option value="letterhead"${draft.layoutStyle === "letterhead" ? " selected" : ""}>🏛️ Formal Official Letterhead</option>
+        </select>
         <label>Sender Display Name</label>
         <input value="${esc(draft.senderName)}" maxlength="60" oninput="updateEmailBrandingField('senderName',this.value)">
         <label>Official Sender / Reply-To Email</label>
@@ -11031,15 +11059,6 @@ function openEmailTemplatesModal(resetDraft = true) {
         </div>
         <iframe id="email-studio-iframe" class="email-studio-preview" srcdoc="${esc(compiled.html)}" title="Live Giglet Official Email Preview"></iframe>
       </div>
-    </div>
-
-    <div class="card" style="box-shadow:none;background:var(--pale);margin-top:12px">
-      <b>🔧 Fix “Supabase Auth &lt;noreply@mail.app.supabase.io&gt;” Forever (Custom SMTP Setup):</b>
-      <ol class="note" style="margin:6px 0 0;padding-left:18px;line-height:1.55">
-        <li>In <b>Supabase Dashboard → Authentication → Emails → SMTP Settings</b>, enable <b>Custom SMTP</b>.</li>
-        <li>Set <b>Sender Name</b> = <code>${esc(draft.senderName)}</code>, <b>Sender Email</b> = <code>${esc(draft.senderEmail)}</code>, Host = <code>smtp-relay.brevo.com</code>, Port = <code>587</code> (with your Brevo SMTP key).</li>
-        <li>Open <b>Authentication → Email Templates</b>, select Confirm Signup / Reset Password / Magic Link / Change Email, and paste your copied Subject &amp; Branded HTML above.</li>
-      </ol>
     </div>
 
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">
