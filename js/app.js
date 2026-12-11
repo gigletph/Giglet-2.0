@@ -145,14 +145,14 @@ import {
   normalizePhMobileE164,
   buildStudentTransactionHistory,
   buildEmployerAnalyticsSeries,
-} from "./logic.js?v=36";
-import { LANGUAGES, getTX } from "./i18n.js?v=36";
-import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=36";
-import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=36";
-import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=36";
-import { mountPondGame, destroyPondGame } from "./game.js?v=36";
-import { encodeQrMatrix, renderQrSvg, drawQrToCanvas } from "./qr.js?v=36";
-import { mountEmployerAnalyticsChart, unmountEmployerAnalyticsChart } from "./employer-analytics.js?v=36";
+} from "./logic.js?v=37";
+import { LANGUAGES, getTX } from "./i18n.js?v=37";
+import { COURSES, DEFAULT_TIPS, readStore, writeStore } from "./learn.js?v=37";
+import { SPRITE_SVG, ic, gigi, heroScene } from "./mascot.js?v=37";
+import { initAnimations, runViewAnimations, triggerFrogHop, confetti, scrollTopSmooth } from "./animations.js?v=37";
+import { mountPondGame, destroyPondGame } from "./game.js?v=37";
+import { encodeQrMatrix, renderQrSvg, drawQrToCanvas } from "./qr.js?v=37";
+import { mountEmployerAnalyticsChart, unmountEmployerAnalyticsChart } from "./employer-analytics.js?v=37";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const SB_KEY = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
@@ -187,17 +187,17 @@ const ss = (k, v) => {
   try { localStorage.setItem("g_" + k, v); } catch {}
 };
 const isStaticFirebaseHost = () => /(^|\.)(web\.app|firebaseapp\.com)$/i.test(location.hostname);
+const isLocalDevHost = () => /^(localhost|127\.0\.0\.1)$/i.test(location.hostname);
 const isAllowedApiOrigin = (raw) => {
   const clean = String(raw || "").trim().replace(/\/+$/, "");
   if (!clean) return false;
-  if (/^(localhost|127\.0\.0\.1)$/i.test(location.hostname) && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) {
-    return true;
-  }
-  return /^https:\/\/([a-z0-9-]+\.)?(giglet\.site|giglet-2\.pages\.dev|gigletph\.(web\.app|firebaseapp\.com))$/i.test(clean);
+  return isLocalDevHost() && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean);
 };
 const apiOrigin = () => {
-  const custom = String(ls("api_base", "") || "").trim().replace(/\/+$/, "");
-  if (custom && isAllowedApiOrigin(custom)) return custom;
+  if (isLocalDevHost()) {
+    const custom = String(ls("api_base", "") || "").trim().replace(/\/+$/, "");
+    if (custom && isAllowedApiOrigin(custom)) return custom;
+  }
   return isStaticFirebaseHost() ? DEFAULT_CF_API_ORIGIN : "";
 };
 const apiUrl = (path) => `${apiOrigin()}${path}`;
@@ -1533,15 +1533,22 @@ const route = () => {
   return "notFound";
 };
 const go = (r) => {
-  const clean = String(r || "home").replace(/^#/, "").split("?")[0] || "home";
+  const raw = String(r || "home").replace(/^#/, "");
+  const [rawPath, rawQuery] = raw.split("?");
+  const clean = rawPath || "home";
   if (clean === "home" || CLEAN_PATH_ROUTES.has(clean)) {
-    const target = clean === "home" ? "/" : `/${clean}`;
+    const base = clean === "home" ? "/" : `/${clean}`;
+    const target = rawQuery ? `${base}?${rawQuery}` : base;
     try {
-      if (location.pathname !== target || location.hash) {
+      if (location.pathname + location.search !== target || location.hash) {
         history.pushState(null, "", target);
       }
       render();
       scrollTopSmooth();
+      if (clean === "parents") {
+        const pt = new URLSearchParams(rawQuery ? `?${rawQuery}` : location.search).get("token");
+        if (pt && GUARDIAN_PORTAL_DATA?.token !== pt) lookupGuardianPortal(null, pt);
+      }
       return;
     } catch {}
   }
@@ -2550,7 +2557,7 @@ function chrome() {
   $("#nav").innerHTML = `
     <div class="logo-wrap" style="display:flex;align-items:center;gap:6px;margin-right:auto">
       <a class="logo" style="margin-right:0" href="/" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('home');}">
-        <img class="logo-img" src="/assets/gigi-logo.png?v=36" alt="Giglet frog logo" width="38" height="38">
+        <img class="logo-img" src="/assets/gigi-logo.png?v=37" alt="Giglet frog logo" width="38" height="38">
         <span>Giglet</span>
       </a>
       <button type="button" class="age" onclick="ageInfo()" aria-label="Age requirements 15+">15+</button>
@@ -2626,7 +2633,7 @@ function chrome() {
     ft.className = "foot";
     ft.innerHTML = `<div class="wrap"><div class="cols">
       <div>
-        <h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=36" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4>
+        <h4 style="display:flex;align-items:center;gap:8px"><img class="logo-img" src="/assets/gigi-logo.png?v=37" alt="" width="28" height="28" style="width:28px;height:28px"><span>Giglet</span></h4>
         <p class="note">${esc(tx.footer.desc)}</p>
         <button type="button" class="foot-qr-card" onclick="openShareQrModal()">
           <span class="foot-qr-mini">${miniQrSvg}</span>
@@ -2741,7 +2748,7 @@ function renderShareQrModal() {
     <div class="qr-share-stage" id="qr-poster-area">
       <div class="qr-frame">${svgHtml}</div>
       <div class="qr-crest">
-        <img src="/assets/gigi-logo.png?v=36" alt="" width="22" height="22" style="border-radius:6px">
+        <img src="/assets/gigi-logo.png?v=37" alt="" width="22" height="22" style="border-radius:6px">
         <span>Giglet · South Cotabato 15+</span>
       </div>
       <div class="qr-url-pill">${esc(url)}</div>
@@ -3385,29 +3392,30 @@ const views = {
   },
 
   about() {
+    const ax = T().about;
     return `<section>
-      <h2>About Giglet</h2>
+      <h2>${esc(ax.title)}</h2>
       <div class="card">
-        <p><b>What is Giglet?</b> A hyperlocal micro-employment platform built first for South Cotabato students (<b>Giglers</b>) aged 15+ — and open to non-student adult Giglers aged 18+ — connecting workers with Admin-checked local businesses for flexible, short-term physical and remote online gigs.</p>
-        <p><b>The social problem we solve:</b> Students dealing with tight finances need legitimate free-time income and real work experience without skipping school, while local shops need dependable short-term help without risky, unmoderated social-media job posts.</p>
-        <p><b>Mission:</b> Help youth and community Giglers step into safety-focused work, build verified activity records in their Giglet Passport, and keep 100% of their wages.</p>
+        <p><b>${esc(ax.whatTitle)}</b> ${esc(ax.whatBody)}</p>
+        <p><b>${esc(ax.probTitle)}</b> ${esc(ax.probBody)}</p>
+        <p><b>${esc(ax.missionTitle)}</b> ${esc(ax.missionBody)}</p>
       </div>
-      <h2 style="margin-top:22px">Safety and Philippine Laws</h2>
+      <h2 style="margin-top:22px">${esc(ax.lawsTitle)}</h2>
       <div class="card">
-        <p class="note" style="margin:0 0 8px">Giglet's technical safeguards supplement — and never replace — parental, school, and employer supervision under:</p>
+        <p class="note" style="margin:0 0 8px">${esc(ax.lawsNote)}</p>
         <ul>
           <li><b>${lawLink("10173", "RA 10173 (Data Privacy Act of 2012)")}:</b> minimal collection, private guardian records, and deletion requests.</li>
           <li><b>${lawLink("9231", "RA 9231 (Child Labor Protections)")}:</b> under 15 cannot register; ages 15–17 are restricted to light, daytime (6 AM–8 PM), non-hazardous work up to 8 hrs/day with 3-doc guardian consent.</li>
           <li><b>${lawLink("11930", "RA 11930 (Anti-OSAEC &amp; Anti-CSAEM)")}:</b> in-app chat screening, hidden personal contact details, and one-tap incident reporting.</li>
         </ul>
       </div>
-      <h2 style="margin-top:22px">How Giglet Sustains Operations</h2>
+      <h2 style="margin-top:22px">${esc(ax.opsTitle)}</h2>
       <div class="card">
         <p><b>Zero-Subscription, Zero-Student-Cut Model:</b> Accounts, applications, Dispatch check-ins, and 100% direct wages cost ₱0 for Giglers (subject to daily fair-use limits of 15 applications/day).</p>
         <p>Employers pay a flat <b>₱${FEE} service fee only per completed worker-gig</b> (₱0 to post, ₱0 if cancelled or worker absent/no-show).</p>
         <p>Minimum pay is set at <b>₱${MIN_RATE}/hr</b> to align with Region XII daily minimum wage benchmarks; statutory wage orders always apply.</p>
       </div>
-      <h2 style="margin-top:22px">Platform Sustainability &amp; Break-Even Calculator</h2>
+      <h2 style="margin-top:22px">${esc(ax.calcTitle)}</h2>
       <div class="card">
         <p class="note" style="margin-top:0">Serverless hosting baseline runs ~₱1,500/mo, funded sustainably by the ₱${FEE} completed worker-gig fee without touching student wages.</p>
         <div class="g4">
@@ -3424,8 +3432,8 @@ const views = {
           <div class="card stat">3% percentage tax / year<b id="bo4"></b></div>
         </div>
         <p style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn sun" onclick="calc()">🧮 Open Gigler pay calculator</button>
-          <a class="btn alt" href="/fees" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('fees');}">💳 Fees &amp; Pricing Guide</a>
+          <button class="btn sun" onclick="calc()">${esc(ax.openCalc)}</button>
+          <a class="btn alt" href="/fees" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('fees');}">${esc(ax.pricingBtn)}</a>
         </p>
       </div>
     </section>`;
@@ -5127,11 +5135,12 @@ const views = {
   },
 
   faq() {
-    return `<section><h2>Help &amp; FAQ</h2>
-      <input id="fqs" placeholder="Search questions…" aria-label="Search FAQ" oninput="faqF(this.value)">
+    const fx = T().faq;
+    return `<section><h2>${esc(fx.title)}</h2>
+      <input id="fqs" placeholder="${esc(fx.searchPh)}" aria-label="${esc(fx.searchPh)}" oninput="faqF(this.value)">
       ${Object.keys(FG).map((g) => `<div class="fg"><h3 style="margin-top:18px">${FG[g]}</h3>${FAQ.filter((f) => f[0] === g).map((f) => `<details><summary>${f[1]}</summary><p>${f[2]}</p></details>`).join("")}</div>`).join("")}
       ${schoolRegistrarComplianceCard()}
-      <div class="card" style="margin-top:18px"><b>Still need help?</b> <button class="btn sm sun" onclick="go('contact')">Contact us</button></div>
+      <div class="card" style="margin-top:18px"><b>${esc(fx.stillNeed)}</b> <button class="btn sm sun" onclick="go('contact')">${esc(fx.contactBtn)}</button></div>
     </section>`;
   },
 
@@ -5238,20 +5247,20 @@ const views = {
         </form>
         ${portalResultHtml}
       </div>
-      <div class="card" style="margin-top:18px"><h2>How verified parent consent works (4 steps)</h2>
+      <div class="card" style="margin-top:18px"><h2>${esc(px.stepsTitle)}</h2>
         <div class="g4">
           ${[
-            ["Student generates private token link", "Created inside Minor Safety with emergency & guardian contact details."],
-            ["Guardian opens link on phone", "No separate login needed; unique token validates the student."],
-            ["3-Document Identity Proof", "Guardian submits full details + Valid Gov ID photo + live selfie + signature."],
-            ["Manual Admin Verification", "Moderators inspect matching ID/selfie/signature before unlocking minor applications."],
+            [px.step1T, px.step1D],
+            [px.step2T, px.step2D],
+            [px.step3T, px.step3D],
+            [px.step4T, px.step4D],
           ]
-            .map(([a, b], k) => `<div class="card step"><span class="n">${k + 1}</span><h3>${a}</h3><p class="note">${b}</p></div>`)
+            .map(([a, b], k) => `<div class="card step"><span class="n">${k + 1}</span><h3>${esc(a)}</h3><p class="note">${esc(b)}</p></div>`)
             .join("")}
         </div>
       </div>
       ${schoolRegistrarComplianceCard()}
-      <div class="card" style="margin-top:18px"><h2>Safety rules &amp; legal scope</h2><ul><li><b>No 1-on-1 private meetups:</b> minors (15–17) may never meet adults alone in isolated/private rooms; home tutoring requires a parent/guardian present.</li><li>Light, non-hazardous daytime physical or safe online gigs — strictly outside declared school class hours (6:00 AM – 8:00 PM, max 8 hrs/day).</li><li>Guardian documents stay in a private encrypted bucket with short-lived (120s) Admin-only signed URLs under ${lawLink("10173", "RA 10173")}.</li><li>All wages go 100% directly to your child (₱0 worker deduction).</li></ul><p class="note">${esc(px.helpPrompt)}</p><p style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sun" onclick="go('contact')">${esc(px.helpBtn)}</button><button type="button" class="btn alt" onclick="go('privacy')">${esc(T().safety.viewPrivacy)}</button></p></div>`
+      <div class="card" style="margin-top:18px"><h2>${esc(px.rulesTitle)}</h2><ul><li><b>No 1-on-1 private meetups:</b> minors (15–17) may never meet adults alone in isolated/private rooms; home tutoring requires a parent/guardian present.</li><li>Light, non-hazardous daytime physical or safe online gigs — strictly outside declared school class hours (6:00 AM – 8:00 PM, max 8 hrs/day).</li><li>Guardian documents stay in a private encrypted bucket with short-lived (120s) Admin-only signed URLs under ${lawLink("10173", "RA 10173")}.</li><li>All wages go 100% directly to your child (₱0 worker deduction).</li></ul><p class="note">${esc(px.helpPrompt)}</p><p style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sun" onclick="go('contact')">${esc(px.helpBtn)}</button><button type="button" class="btn alt" onclick="go('privacy')">${esc(T().safety.viewPrivacy)}</button></p></div>`
     );
   },
 
@@ -5263,39 +5272,40 @@ const views = {
       `<p class="note" style="font-size:1rem;margin:4px 0 12px">${esc(hx.sub)}</p>
       <div class="g4" style="margin-top:18px">
         ${[
-          ["Verify business first", "Upload DTI, Business/Mayor's Permit, Barangay Clearance, or Gov ID for manual Admin approval."],
-          ["See who you're hiring", "Trust score breakdown, completed shifts, skills, and endorsements (newcomers start neutral)."],
-          ["Safe and compliant", "Verified guardian consent for minors, ₱65+/hr Region XII floor (statutory wage orders apply), and locked terms."],
-          ["Clear fixed pricing", `Flat ₱${FEE} service fee per completed worker-gig (e.g. 2 workers = ₱${FEE * 2}). ₱0 if cancelled/no-show.`],
+          [hx.c1T, hx.c1D],
+          [hx.c2T, hx.c2D],
+          [hx.c3T, hx.c3D],
+          [hx.c4T, `Flat ₱${FEE} service fee per completed worker-gig (e.g. 2 workers = ₱${FEE * 2}). ₱0 if cancelled/no-show.`],
         ]
-          .map(([a, b], k) => `<div class="card"><span class="ibox ${ICOL[k]}">${ic(["shield", "users", "clock", "wallet"][k])}</span><h3>${a}</h3><p class="note">${b}</p></div>`)
+          .map(([a, b], k) => `<div class="card"><span class="ibox ${ICOL[k]}">${ic(["shield", "users", "clock", "wallet"][k])}</span><h3>${esc(a)}</h3><p class="note">${esc(b)}</p></div>`)
           .join("")}
       </div>
-      <div class="card" style="margin-top:18px"><h2>How to start in 4 steps</h2><ol><li>Sign up as an employer, verify your email &amp; phone, and upload proof of business operation for human Admin review.</li><li>Publish clear shifts (exact location, duties, requirements, start/end time, ₱${MIN_RATE}+/hr, workers needed, deadline, and affordability confirmation).</li><li>Review applicants, share the 4-digit check-in PIN only when the worker arrives at the venue, and confirm completion promptly.</li><li>Pay each worker 100% directly via GCash, Maya, MariBank, or Cash (or lock wages in Digital Escrow first), then settle the flat ₱${FEE} fee per completed worker-gig.</li></ol><p style="display:flex;gap:8px;flex-wrap:wrap">${S.user ? `<button type="button" class="btn sun" onclick="go('${dash()}')">${esc(hx.ctaPost)}</button>` : `<button type="button" class="btn sun" onclick="go('signup')">${esc(hx.ctaSignup)}</button>`} <button type="button" class="btn alt" onclick="go('fees')">${esc(hx.ctaFees)}</button></p></div>`
+      <div class="card" style="margin-top:18px"><h2>${esc(hx.stepsTitle)}</h2><ol><li>Sign up as an employer, verify your email &amp; phone, and upload proof of business operation for human Admin review.</li><li>Publish clear shifts (exact location, duties, requirements, start/end time, ₱${MIN_RATE}+/hr, workers needed, deadline, and affordability confirmation).</li><li>Review applicants, share the 4-digit check-in PIN only when the worker arrives at the venue, and confirm completion promptly.</li><li>Pay each worker 100% directly via GCash, Maya, MariBank, or Cash (or lock wages in Digital Escrow first), then settle the flat ₱${FEE} fee per completed worker-gig.</li></ol><p style="display:flex;gap:8px;flex-wrap:wrap">${S.user ? `<button type="button" class="btn sun" onclick="go('${dash()}')">${esc(hx.ctaPost)}</button>` : `<button type="button" class="btn sun" onclick="go('signup')">${esc(hx.ctaSignup)}</button>`} <button type="button" class="btn alt" onclick="go('fees')">${esc(hx.ctaFees)}</button></p></div>`
     );
   },
 
   contact() {
     const cx = T().contact;
+    const topicOpts = Array.isArray(cx.topics) && cx.topics.length ? cx.topics : ["Question", "Report a concern", "Revoke parent consent", "Feedback or idea", "Delete my data"];
     return page(
       cx.title,
       gigi("wow", "", 90),
       `<p class="note" style="font-size:1rem;margin:4px 0 12px">${esc(cx.sub)}</p>
       <div class="g4" style="margin-top:18px">
-        <div class="card"><h3>Operator &amp; Support</h3><p class="note"><b>Giglet Philippines</b><br>Koronadal City, South Cotabato, Philippines<br>General Support: <a href="mailto:support@giglet.site">support@giglet.site</a><br>Safety urgent SLA: &lt;2 hours · Standard: 24–48h</p></div>
-        <div class="card"><h3>Data Protection Officer (RA 10173)</h3><p class="note">For privacy requests, minor consent revocation, or data deletion:<br><b>Data Protection Officer</b><br><a href="mailto:dpo@giglet.site">dpo@giglet.site</a> · <a href="/privacy" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('privacy');}">Read Privacy &amp; Retention Notice</a></p></div>
+        <div class="card"><h3>${esc(cx.opTitle)}</h3><p class="note"><b>Giglet Philippines</b><br>Koronadal City, South Cotabato, Philippines<br>General Support: <a href="mailto:support@giglet.site">support@giglet.site</a><br>Safety urgent SLA: &lt;2 hours · Standard: 24–48h</p></div>
+        <div class="card"><h3>${esc(cx.dpoTitle)}</h3><p class="note">For privacy requests, minor consent revocation, or data deletion:<br><b>Data Protection Officer</b><br><a href="mailto:dpo@giglet.site">dpo@giglet.site</a> · <a href="/privacy" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('privacy');}">${esc(T().safety.viewPrivacy)}</a></p></div>
       </div>
       <div class="card" style="margin-top:18px;max-width:640px">
-        <h2>Send a message to Moderation &amp; Support</h2>
+        <h2>${esc(cx.formTitle)}</h2>
         <form onsubmit="sendFB(event)">
           <label>${esc(cx.nameLabel)}</label><input name="name" required maxlength="120" value="${esc(S.p?.full_name || "")}">
           <label>${esc(cx.emailLabel)}</label><input type="email" name="email" required maxlength="200" value="${esc(S.user?.email || "")}">
-          <label>${esc(cx.topicLabel)}</label><select name="topic"><option>Question</option><option>Report a concern</option><option>Revoke parent consent</option><option>Feedback or idea</option><option>Delete my data</option></select>
+          <label>${esc(cx.topicLabel)}</label><select name="topic">${topicOpts.map((op) => `<option>${esc(op)}</option>`).join("")}</select>
           <label>${esc(cx.msgLabel)}</label><textarea name="message" required minlength="5" maxlength="2000"></textarea>
           <input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
           <p><button type="submit" class="btn sun">${esc(cx.sendBtn)}</button></p>
         </form>
-        <p class="note"><b>In an immediate physical emergency, call 911 or your local PNP/Barangay hotline first.</b></p>
+        <p class="note"><b>${esc(cx.emergencyNote)}</b></p>
       </div>`
     );
   },
@@ -5307,8 +5317,8 @@ const views = {
       gigi("happy", "shield", 90),
       `<p class="note" style="font-size:1rem;margin:4px 0 12px">${esc(tx.sub)}</p>
       <div class="card" style="margin-top:18px">
-        <h2>Giglet Terms of Use (South Cotabato, Philippines)</h2>
-        <p class="note">Effective December 2026 · Operated by Giglet Philippines (Koronadal City, South Cotabato)</p>
+        <h2>${esc(tx.cardTitle)}</h2>
+        <p class="note">${esc(tx.effective)}</p>
         <ul>
           <li><b>1. Eligibility &amp; Age Rules:</b> Users under 15 are strictly prohibited under ${lawLink("9231", "RA 9231")}. Users aged 15–17 require Admin-verified 3-document guardian consent and are restricted to non-hazardous, daytime shifts (6:00 AM–8:00 PM, max 8 hours/day) outside declared school hours.</li>
           <li><b>2. Ban on Isolated 1-on-1 Meetups:</b> Minors aged 15–17 may never meet adults alone in private rooms, hotels, or isolated locations. Home tutoring requires a parent/guardian present.</li>
@@ -5327,7 +5337,7 @@ const views = {
       gigi("happy", "shield", 90),
       `<p class="note" style="font-size:1rem;margin:4px 0 12px">${esc(prx.sub)}</p>
       <div class="card" style="margin-top:18px">
-        <h2>Data Privacy Notice (${lawLink("10173", "Republic Act No. 10173")})</h2>
+        <h2>${esc(prx.cardTitle)} (${lawLink("10173", "Republic Act No. 10173")})</h2>
         <p class="note"><b>Data Protection Officer (DPO):</b> <a href="mailto:dpo@giglet.site">dpo@giglet.site</a> · Koronadal City, South Cotabato, Philippines</p>
         <ul>
           <li><b>Personal Data Collected:</b> Name, email, mobile number, birthdate, school, municipality, emergency contact, in-app gig chats/attendance timestamps, and—for verification—Student/Gov IDs, employer permits, and 3-document guardian consent files (Gov ID, live photo, e-signature).</li>
@@ -5336,7 +5346,7 @@ const views = {
           <li><b>Breach Notification SLA:</b> Any confirmed personal data breach is reported to affected users and the National Privacy Commission (NPC) within <b>72 hours</b>.</li>
           <li><b>Your Data Subject Rights:</b> You may access, correct, export, revoke guardian consent, or request permanent deletion anytime via Dashboard, <a href="/contact" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('contact');}">Support</a>, or <a href="mailto:dpo@giglet.site">dpo@giglet.site</a>.</li>
         </ul>
-        <p style="display:flex;gap:8px;flex-wrap:wrap">${S.user ? `<button type="button" class="btn sm bad" onclick="requestAccountDeletion()">🗑️ Request Account Deletion</button>` : ""}<button type="button" class="btn sm alt" onclick="go('contact')">Contact DPO</button></p>
+        <p style="display:flex;gap:8px;flex-wrap:wrap">${S.user ? `<button type="button" class="btn sm bad" onclick="requestAccountDeletion()">${esc(prx.deleteBtn)}</button>` : ""}<button type="button" class="btn sm alt" onclick="go('contact')">${esc(prx.dpoBtn)}</button></p>
       </div>`
     );
   },
@@ -5488,7 +5498,7 @@ function openSchoolCompliancePacket() {
     <div class="packet-sheet">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid #1E4427;padding-bottom:12px;margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="/assets/gigi-logo.png?v=36" alt="Giglet" width="44" height="44" style="border-radius:12px">
+          <img src="/assets/gigi-logo.png?v=37" alt="Giglet" width="44" height="44" style="border-radius:12px">
           <div>
             <h2 style="margin:0">Giglet Student Employment &amp; School Coordination Certificate</h2>
             <p class="note" style="margin:2px 0 0">South Cotabato Micro-Employment Platform · DOLE DO 149-16 · RA 9231 · RA 11930 · RA 10173</p>
@@ -5551,7 +5561,7 @@ function auth(su) {
   return `<section class="auth-shell">
     <div class="card auth-card">
       <div class="auth-brand">
-        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=36" alt="Giglet frog logo" width="44" height="44">
+        <img class="auth-brand-img" src="/assets/gigi-logo.png?v=37" alt="Giglet frog logo" width="44" height="44">
         <span>Giglet</span>
       </div>
       <div class="auth-seg" role="tablist" aria-label="Authentication mode">
@@ -5803,7 +5813,7 @@ async function doAuth(e, su) {
         password: f.pw,
         redirectTo: location.origin,
         userMetadata,
-        turnstileToken: CAPTCHA_ST.token || "",
+        turnstileToken: CAPTCHA_CFG?.turnstileSiteKey ? (CAPTCHA_ST.token || "") : "",
         branding: getEmailBranding(),
       });
 
@@ -5861,7 +5871,7 @@ async function doAuth(e, su) {
         toast("Welcome to Giglet!");
       }
     } else {
-      if (CAPTCHA_CFG?.turnstileSiteKey || CAPTCHA_ST.token) {
+      if (CAPTCHA_CFG?.turnstileSiteKey) {
         const tsVer = await postAuthEmailRecovery({
           action: "verify_turnstile",
           turnstileToken: CAPTCHA_ST.token || "",
@@ -6054,7 +6064,7 @@ async function sendReset(e) {
       action: "reset_password",
       email: em,
       redirectTo: location.origin,
-      turnstileToken: CAPTCHA_ST.token || "",
+      turnstileToken: CAPTCHA_CFG?.turnstileSiteKey ? (CAPTCHA_ST.token || "") : "",
       branding: getEmailBranding(),
     });
     if (srvReset.ok) {
@@ -6693,7 +6703,7 @@ async function apply(id, btn) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "apply", gigId: id, startTime: sel.startTime, endTime: sel.endTime }),
       });
-      if (vr.status === 403 || vr.status === 409 || vr.status === 400) {
+      if (!vr.ok && vr.status < 500) {
         const vj = await vr.json().catch(() => ({}));
         return toast(vj.error || "Selected hours conflict or are no longer available.");
       }
@@ -7272,7 +7282,7 @@ async function postGig(e) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "validate_post", gig: gigPostDraft }),
       });
-      if (vr.status === 400 || vr.status === 409) {
+      if (!vr.ok && vr.status < 500) {
         const vj = await vr.json().catch(() => ({}));
         return toast(vj.error || "Invalid staffing settings.");
       }
@@ -7961,7 +7971,7 @@ async function setApp(id, s) {
               endTime: fit.window.endTime,
             }),
           });
-          if (vr.status === 409 || vr.status === 400) {
+          if (!vr.ok && vr.status < 500) {
             const vj = await vr.json().catch(() => ({}));
             toast(vj.error || "Cannot accept: interval capacity or overlap rule failed.");
             await load();
@@ -8622,7 +8632,7 @@ function setGigiHeadMood(mood = "happy", pop = false) {
   const el = $("#gigi-head-ava");
   if (!el) return;
   el.innerHTML = mood === "happy"
-    ? '<img src="/assets/gigi-logo.png?v=36" alt="Gigi" class="logo-img" width="28" height="28">'
+    ? '<img src="/assets/gigi-logo.png?v=37" alt="Gigi" class="logo-img" width="28" height="28">'
     : gigi(mood, "", 26);
   if (pop) {
     el.classList.remove("pop");
@@ -9867,7 +9877,7 @@ function openEscrowFundModal(appId) {
       <div style="display:flex;justify-content:space-between;margin-top:8px;padding-top:8px;border-top:1px solid var(--bd)"><b>Total Escrow Hold</b><b>₱${q.totalPhp.toLocaleString()}</b></div>
     </div>
     <div id="escrow-online-wrap" style="margin-bottom:12px"></div>
-    ${renderGatewayQrCard(q.totalPhp, `Escrow Hold #${appId} (${stuName})`, autoRef)}
+    <div id="escrow-gw-card">${renderGatewayQrCard(q.totalPhp, `Escrow Hold #${appId} (${stuName})`, autoRef)}</div>
     <form onsubmit="submitManualEscrowHold(event,${appId})">
       <label>Channel used</label>
       <select name="channel" required>
@@ -9884,12 +9894,17 @@ function openEscrowFundModal(appId) {
       </p>
     </form>`);
   checkPayMongoStatus().then((hasOnline) => {
+    const gwCard = $("#escrow-gw-card");
+    if (gwCard) gwCard.innerHTML = renderGatewayQrCard(q.totalPhp, `Escrow Hold #${appId} (${stuName})`, autoRef, null, { hasOnline });
     const wrap = $("#escrow-online-wrap");
     if (!wrap) return;
+    const gwReady = !!(PAYOUT_GW_CFG && PAYOUT_GW_CFG.configured && PAYOUT_GW_CFG.account_number);
     if (hasOnline && q.totalPhp >= 20) {
       wrap.innerHTML = `<button type="button" id="escrow-checkout-btn" class="btn sun" style="width:100%" onclick="startEscrowCheckout(${appId},'escrow_fund')">⚡ Lock ₱${q.totalPhp} via PayMongo (GCash · Maya · QR Ph)</button>`;
+    } else if (gwReady) {
+      wrap.innerHTML = `<p class="note" style="margin:0">💡 Copy the official e-wallet account below in GCash / Maya / MariBank, then enter your Reference No. to lock escrow for Admin review.</p>`;
     } else {
-      wrap.innerHTML = `<p class="note" style="margin:0">💡 Transfer via the QR or e-wallet card above, then enter the real transaction Reference No. below for Admin verification.</p>`;
+      wrap.innerHTML = `<p class="note" style="margin:0">💡 Settle via the Admin Counter or coordinate an approved transfer via <a href="/contact" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();closeM();go('contact');}">Support</a>, then submit your Reference No. below for Admin verification.</p>`;
     }
   });
 }
@@ -10290,17 +10305,22 @@ function printEarningsReceipt() {
     </div>`);
 }
 
-function renderGatewayQrCard(amountPhp, label, ref, customWallet = null) {
+function renderGatewayQrCard(amountPhp, label, ref, customWallet = null, opts = {}) {
   const hasCustom = !!(customWallet && customWallet.number);
   const gwConfigured = !hasCustom && !!(PAYOUT_GW_CFG && PAYOUT_GW_CFG.configured && PAYOUT_GW_CFG.account_number);
+  const onlineCheckoutOn = !!(opts && "hasOnline" in opts ? opts.hasOnline : HAS_PAYMONGO);
   if (!hasCustom && !gwConfigured) {
     return `<div class="qr-gw-card">
       <div class="qr-gw-meta" style="width:100%">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-          <span class="chip sun" style="margin:0">🇵🇭 Online Checkout &amp; Admin Counter</span>
+          <span class="chip sun" style="margin:0">${onlineCheckoutOn ? "🇵🇭 Online Checkout &amp; Admin Counter" : "🛡️ Manual Verification &amp; Admin Counter"}</span>
           <b>₱${Number(amountPhp || 0).toLocaleString()}</b>
         </div>
-        <p class="note" style="margin:6px 0 0">${esc(label)} · Ref: <code>${esc(ref)}</code><br>Pay instantly via PayMongo Checkout above (GCash · Maya · QR Ph), or submit your official GCash / Maya / MariBank / Admin Counter reference below.</p>
+        <p class="note" style="margin:6px 0 0">${esc(label)} · Ref: <code>${esc(ref)}</code><br>${
+      onlineCheckoutOn
+        ? "Pay instantly via PayMongo Checkout above (GCash · Maya · QR Ph), or submit your official GCash / Maya / MariBank / Admin Counter reference below."
+        : "Online gateway checkout is not enabled right now. Settle at the Admin Counter (or coordinate an approved transfer via Support), then submit your official receipt or transaction Ref # below for Admin review."
+    }</p>
       </div>
     </div>`;
   }
@@ -10314,21 +10334,22 @@ function renderGatewayQrCard(amountPhp, label, ref, customWallet = null) {
     : `GIGLET-GATEWAY|${walletLabel}|${accName}|${accNumber}|PHP:${Number(amountPhp || 0)}|REF:${ref}|${label}`;
   const qrSvg = renderQrSvg(qrPayload, { size: 108, quiet: 2, dark: "#152C14", light: "#FFFFFF" });
   return `<div class="qr-gw-card">
-    <div aria-label="${esc(walletLabel)} scannable QR code">${qrSvg}</div>
+    <div aria-label="${esc(walletLabel)} Giglet summary QR code">${qrSvg}</div>
     <div class="qr-gw-meta">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
         <span class="chip sun" style="margin:0">🇵🇭 ${esc(walletLabel)}</span>
         <b>₱${Number(amountPhp || 0).toLocaleString()}</b>
       </div>
-      <div class="note" style="margin:5px 0">${esc(label)} · Ref: <code>${esc(ref)}</code></div>
+      <div class="note" style="margin:4px 0">${esc(label)} · Ref: <code>${esc(ref)}</code></div>
       <div class="gw-method-chips">
         <span class="gw-method-chip">👤 ${esc(accName)}</span>
         <span class="gw-method-chip">📱 ${esc(accNumber)}</span>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-        <button type="button" class="btn sm alt" onclick="copyTxt('${escJsAttr(accNumber)}','Account number copied!')">📋 Copy Wallet</button>
+        <button type="button" class="btn sm sun" onclick="copyTxt('${escJsAttr(accNumber)}','Account number copied!')">📋 Copy Account Number</button>
         <button type="button" class="btn sm alt" onclick="copyTxt('${Number(amountPhp || 0)}','Amount ₱${Number(amountPhp || 0)} copied!')">📋 Copy ₱${Number(amountPhp || 0)}</button>
       </div>
+      <p class="note" style="margin:6px 0 0;font-size:.76rem">Paste the copied account number in GCash, Maya, or MariBank (the QR above stores a Giglet summary receipt code, not a bank EMVCo QR Ph payload).</p>
     </div>
   </div>`;
 }
@@ -10405,18 +10426,18 @@ function openFeeSettleModal(dueCount = 0, amountPhp = 0) {
   modal(`<h2>💳 Settle Platform Fee (₱${total})</h2>
     <p class="note">Settling <b>${due} completed worker-gig(s)</b> × ₱${FEE} platform service fee. Giglers always receive 100% of their wages.</p>
     <div id="fee-gw-online" style="margin-bottom:10px"></div>
-    ${renderGatewayQrCard(total, summary.label, autoRef)}
+    <div id="fee-gw-card">${renderGatewayQrCard(total, summary.label, autoRef)}</div>
     <form onsubmit="submitFeeSettle(event,${due},${total})">
       <label>Mode of Payment used</label>
       <select name="channel" required>
-        <option value="QR Ph (GCash / Maya / MariBank)">🇵🇭 QR Ph (GCash / Maya / MariBank)</option>
         <option value="GCash">💙 GCash</option>
         <option value="Maya (PayMaya)">💚 Maya (PayMaya)</option>
         <option value="MariBank / InstaPay">🧡 MariBank / InstaPay</option>
+        <option value="QR Ph (GCash / Maya / MariBank)">🇵🇭 QR Ph (GCash / Maya / MariBank)</option>
         <option value="Cash (Verified Meetup)">💵 Cash (Admin Counter)</option>
       </select>
       <label>Payment Reference No. / Transaction ID</label>
-      <input name="ref" id="fee-settle-ref" required minlength="4" maxlength="60" value="" placeholder="Enter exact GCash / Maya / QR Ph Ref #">
+      <input name="ref" id="fee-settle-ref" required minlength="4" maxlength="60" value="" placeholder="Enter exact receipt or transfer Ref #">
       <label>Notes for Admin (optional)</label>
       <input name="note" maxlength="160" placeholder="e.g. Settled for ${esc(myName())} (${due} worker-gigs)">
       <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
@@ -10425,12 +10446,17 @@ function openFeeSettleModal(dueCount = 0, amountPhp = 0) {
       </p>
     </form>`);
   checkPayMongoStatus().then((hasOnline) => {
+    const gwCard = $("#fee-gw-card");
+    if (gwCard) gwCard.innerHTML = renderGatewayQrCard(total, summary.label, autoRef, null, { hasOnline });
     const wrap = $("#fee-gw-online");
     if (!wrap) return;
+    const gwReady = !!(PAYOUT_GW_CFG && PAYOUT_GW_CFG.configured && PAYOUT_GW_CFG.account_number);
     if (hasOnline && total >= 20) {
       wrap.innerHTML = `<button type="button" id="fee-online-btn" class="btn sun" style="width:100%" onclick="startGatewayFeeSettlement(${due},${total})">⚡ Pay ₱${total} Instantly via PayMongo</button>`;
+    } else if (gwReady) {
+      wrap.innerHTML = `<p class="note" style="margin:0">💡 Tap <b>Copy Account Number</b> below to send via GCash / Maya / MariBank, then enter your real transfer Ref #.</p>`;
     } else {
-      wrap.innerHTML = `<p class="note" style="margin:0">💡 Scan the <b>QR Ph card</b> or transfer directly below, then enter your transaction Ref #.</p>`;
+      wrap.innerHTML = `<p class="note" style="margin:0">💡 Settle via the <b>Admin Counter</b> (Cash / approved direct channel) and enter your official receipt or transaction Ref # below for Admin verification.</p>`;
     }
   });
 }
@@ -10577,7 +10603,9 @@ async function payModal(id, opts = {}) {
     if (oWrap) {
       oWrap.innerHTML = hasOnline
         ? `<button type="button" id="pm-online-btn" class="btn sun" style="width:100%" onclick="startPayMongoCheckout(${id})">⚡ Pay Online Now (GCash · Maya · QR Ph / MariBank)</button>`
-        : `<p class="note" style="margin:0">💡 <b>Direct Transfer = ₱0 fees</b> via GCash, Maya, MariBank (free InstaPay/QR Ph), or Cash. Send directly using the QR or wallet above, then tap <b>Record Payment</b> below.</p>`;
+        : d?.number
+          ? `<p class="note" style="margin:0">💡 <b>Direct Transfer = ₱0 fees</b>. Tap <b>Copy Account Number</b> above to send via GCash, Maya, or MariBank, then click <b>Record Payment</b> below.</p>`
+          : `<p class="note" style="margin:0">💡 <b>Direct Payment = ₱0 fees</b>. Pay the Gigler in Cash or via their e-wallet in chat, then record the Ref # below.</p>`;
     }
   }
 }
@@ -11506,7 +11534,8 @@ async function prepareConsentFilePayload(file) {
 
 async function lookupGuardianPortal(e, explicitTok = "") {
   if (e?.preventDefault) e.preventDefault();
-  const tok = String(explicitTok || $("#guardian-portal-tok")?.value || new FormData(e?.target || undefined)?.get("token") || "").trim();
+  const fd = e?.target instanceof HTMLFormElement ? new FormData(e.target) : null;
+  const tok = String(explicitTok || $("#guardian-portal-tok")?.value || fd?.get("token") || "").trim();
   if (!/^[a-fA-Z0-9_-]{12,64}$/.test(tok)) {
     return toast("Enter a valid 32-character guardian consent token.");
   }
@@ -11608,7 +11637,12 @@ async function guardianPage(t) {
   GUARDIAN_CONSENT_META = null;
   const [r, metaRes] = await Promise.all([
     sb.rpc("consent_info", { t }),
-    fetch(apiUrl(`/api/guardian-consent?token=${encodeURIComponent(t)}`)).then((res) => (res.ok ? res.json().catch(() => null) : null)).catch(() => null),
+    fetch(apiUrl(`/api/guardian-consent?token=${encodeURIComponent(t)}`))
+      .then(async (res) => {
+        const j = await res.json().catch(() => null);
+        return j && typeof j === "object" ? { ...j, _httpOk: res.ok, _status: res.status } : null;
+      })
+      .catch(() => null),
   ]);
   GUARDIAN_CONSENT_META = metaRes || null;
   const i = r.data;
@@ -11620,7 +11654,11 @@ async function guardianPage(t) {
     $("#app").innerHTML = `<section class="card"><h2>${i.status === "approved" ? "✔ Already completed" : "Link expired"}</h2><p><a class="btn sm sun" href="/parents?token=${encodeURIComponent(t)}" onclick="if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();go('parents');lookupGuardianPortal(null,'${escJsAttr(t)}');}">Open Parent Portal</a> <button type="button" class="btn sm alt" onclick="go(S.user?dash():'home')">Back to Giglet</button></p></section>`;
     return;
   }
-  const smsRequired = !!GUARDIAN_CONSENT_META?.smsConfigured;
+  if (!GUARDIAN_CONSENT_META) {
+    $("#app").innerHTML = `<section class="card" style="max-width:580px;margin:auto"><h2>⚠️ Consent Verification Server Unreachable</h2><p class="note">We could not verify guardian security requirements with Giglet right now. Please disable blockers for this page and try again.</p><p><button type="button" class="btn sun" onclick="guardianPage('${escJsAttr(t)}')">Retry Verification</button></p></section>`;
+    return;
+  }
+  const smsRequired = !!GUARDIAN_CONSENT_META.smsConfigured;
   $("#app").innerHTML = `<section style="max-width:580px;margin:auto"><div class="card"><h2>👪 Parental Consent &amp; Document Upload</h2>
     <p>Approving <b>${esc(i.student)}</b> for light, non-hazardous, daytime gigs (6:00 AM – 8:00 PM, max 8 hrs/day).</p>
     <p class="note">Attach clear photos or PDFs (max 5 MB each) for: <b>Guardian Valid ID</b>, <b>Guardian Picture</b>, and <b>Guardian Signature</b>.</p>
@@ -11655,6 +11693,10 @@ async function guardianPage(t) {
 
 async function subG(e, t) {
   e.preventDefault();
+  if (!GUARDIAN_CONSENT_META) {
+    toast("Verification service unreachable — reload and try again.");
+    return;
+  }
   const f = Object.fromEntries(new FormData(e.target));
   const b = e.target.querySelector("button.sun");
   const idf = $("#gid")?.files[0];
@@ -11664,7 +11706,7 @@ async function subG(e, t) {
   if (!phf) return toast("Please attach a picture/selfie of the guardian.");
   if (!isPH(f.gphone)) return toast("Mobile number must be 11 digits starting with 09.");
   if (!SIGN && !sigf) return toast("Please draw the guardian signature or attach a signature file.");
-  const smsRequired = !!GUARDIAN_CONSENT_META?.smsConfigured;
+  const smsRequired = !!GUARDIAN_CONSENT_META.smsConfigured;
   if (smsRequired && (!GUARDIAN_SMS_CHALLENGE?.challengeToken || String(f.otpCode || "").replace(/\D/g, "").length !== 6)) {
     return toast("Tap Send Verification SMS and enter the 6-digit code sent to the guardian's phone.");
   }
@@ -11679,39 +11721,32 @@ async function subG(e, t) {
 
     let submitted = false;
     let fallbackToDirect = false;
-    try {
-      const apiRes = await fetch(apiUrl("/api/guardian-consent"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "submit_consent",
-          token: t,
-          gname: f.gname,
-          rel: f.rel,
-          gphone: f.gphone,
-          gemail: f.gemail || null,
-          gaddr: f.gaddr,
-          notes: f.notes || null,
-          otpCode: f.otpCode || "",
-          otpChallengeToken: GUARDIAN_SMS_CHALLENGE?.challengeToken || "",
-          idFile: idPayload,
-          photoFile: photoPayload,
-          sigFile: sigPayload,
-        }),
-      });
-      const j = await apiRes.json().catch(() => ({}));
-      if (apiRes.ok && j.ok) {
-        submitted = true;
-      } else if (apiRes.status === 503 && !j.configured) {
-        fallbackToDirect = true;
-      } else {
-        throw Error(j.error || "Could not submit guardian consent.");
-      }
-    } catch (apiErr) {
-      if (!fallbackToDirect && !/Failed to fetch|NetworkError/i.test(String(apiErr?.message || ""))) {
-        throw apiErr;
-      }
+    const apiRes = await fetch(apiUrl("/api/guardian-consent"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "submit_consent",
+        token: t,
+        gname: f.gname,
+        rel: f.rel,
+        gphone: f.gphone,
+        gemail: f.gemail || null,
+        gaddr: f.gaddr,
+        notes: f.notes || null,
+        otpCode: f.otpCode || "",
+        otpChallengeToken: GUARDIAN_SMS_CHALLENGE?.challengeToken || "",
+        idFile: idPayload,
+        photoFile: photoPayload,
+        sigFile: sigPayload,
+      }),
+    });
+    const j = await apiRes.json().catch(() => ({}));
+    if (apiRes.ok && j.ok) {
+      submitted = true;
+    } else if (apiRes.status === 503 && j.configured === false && !j.smsConfigured && !smsRequired) {
       fallbackToDirect = true;
+    } else {
+      throw Error(j.error || "Could not submit guardian consent.");
     }
 
     if (!submitted && fallbackToDirect) {
@@ -14573,7 +14608,7 @@ async function submitIncreaseLimit(e, gigId) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "increase_limit", gigId, newLimit, approvedExplicitly }),
       });
-      if (!vr.ok) {
+      if (!vr.ok && vr.status < 500) {
         const vj = await vr.json().catch(() => ({}));
         return toast(vj.error || "Could not validate worker limit increase.");
       }
@@ -14647,7 +14682,7 @@ async function submitAcceptPartial(e, gigId) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "accept_partial", gigId }),
       });
-      if (!vr.ok) {
+      if (!vr.ok && vr.status < 500) {
         const vj = await vr.json().catch(() => ({}));
         return toast(vj.error || check.reason);
       }
@@ -14733,7 +14768,7 @@ async function submitAdjustSchedule(e, appId) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "adjust_schedule", gigId: g.id, appId, startTime: v.startTime, endTime: v.endTime }),
       });
-      if (!vr.ok) {
+      if (!vr.ok && vr.status < 500) {
         const vj = await vr.json().catch(() => ({}));
         return toast(vj.error || "Cannot adjust worker schedule.");
       }
@@ -14794,7 +14829,7 @@ async function markGigFilled(gigId) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "mark_filled", gigId }),
       });
-      if (vr.status === 409 || vr.status === 400) {
+      if (!vr.ok && vr.status < 500) {
         const vj = await vr.json().catch(() => ({}));
         toast(vj.error || check.reason);
         await load();
@@ -14893,7 +14928,7 @@ async function submitScheduleModification(e, appId) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "modify_schedule", gigId: g.id, appId, startTime: v.startTime, endTime: v.endTime }),
       });
-      if (vr.status === 409 || vr.status === 400) {
+      if (!vr.ok && vr.status < 500) {
         const vj = await vr.json().catch(() => ({}));
         return toast(vj.error || "Requested hours conflict or exceed staffing limits.");
       }

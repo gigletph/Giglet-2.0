@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 21
-**Issues Resolved**: 21
+**Reviewed Files**: 22
+**Issues Resolved**: 25
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -26,7 +26,10 @@
 | Exposed Client Internals, Silent Fallbacks & Config Probe Leak | `js/app.js`, `functions/api/sms-verify.js` | 1 | Public JS exposed hardcoded `ADMIN_EMAILS`, raw SQL snippets, env var names, pre-filled fake payment refs, and silent column/Waitlist-stripping fallbacks; `GET /api/sms-verify` leaked `hasSecret`, `hasServiceRole`, and gateway provider names. | Medium | Fixed | Removed hardcoded admin email lists, SQL migrations, env names, fake payment refs, and schema-stripping fallbacks from `js/app.js`; enforced 8h minor shift hour cap and `check_cross_role_conflict` RPC; sanitized `GET /api/sms-verify` to return `{ ok, configured }` only. |
 | Unpinned CDN Scripts Missing SRI & Uncompressed Static Assets | `index.html`, `server.js` | 1, 1015 | Third-party CDN scripts lacked Subresource Integrity (`integrity`) hashes, `@supabase/supabase-js@2` floated unpinned, and `js/app.js` / `css/app.css` served unminified/uncompressed. | Low | Fixed | Pinned `@supabase/supabase-js@2.49.4`, added `integrity` + `crossorigin="anonymous"` across Leaflet, Supabase, GSAP, ScrollTrigger, and Lenis scripts, and added `esbuild` cached minification + `zlib` gzip compression in `server.js`. |
 | Manual Escrow Reference Acceptance Without Gateway Verification | `js/app.js`, `supabase/giglet-supabase-complete.sql` | 1 | Employers could submit arbitrary strings when gateway checkout was unavailable to lock escrow without gateway verification. | Medium | Fixed | Removed pre-filled dummy references in escrow/fee settlement modals and surfaced explicit Admin verification status while backend settlement remains gated behind verified PayMongo checkout sessions. |
-| Keyboard Navigation, Interactive Landmark & Bilingual Contrast Deficits | `index.html`, `js/app.js`, `css/app.css`, `js/i18n.js` | 1 | Skip links rendered only inside `<div id="app">`, nested interactive buttons caused invalid DOM, status color contrast fell below AA, and several pages lacked `T()` keys. | Low | Fixed | Added `<a class="skip" href="#app">` in `index.html`, added dialog `aria-labelledby`, form label association, Tab focus trapping, non-nested `.logo-wrap`/`.nrow-main` buttons, WCAG AA `.txt-ok`/`.txt-err`/`.txt-warn` contrast tokens, and localized static routes. |
+| Keyboard Navigation, Interactive Landmark & Bilingual Contrast Deficits | `index.html`, `js/app.js`, `css/app.css`, `js/i18n.js` | 1 | Skip links rendered only inside `<div id="app">`, nested interactive buttons caused invalid DOM, status color contrast fell below AA, and several pages lacked `T()` keys. | Low | Fixed | Added `<a class="skip" href="#app">` in `index.html`, added dialog `aria-labelledby`, form label association, Tab focus trapping, non-nested `.logo-wrap`/`.nrow-main` buttons, WCAG AA `.txt-ok`/`.txt-err`/`.txt-warn` contrast tokens, and expanded 4-language `T()` localization (`about`, `faq`, `parents`, `hire`, `contact`, `terms`, `privacy`). |
+| Guardian SMS OTP Client Fallback, `g_api_base` Production Override & Turnstile Empty-Key Probe | `js/app.js` | 1 | `localStorage.g_api_base` could redirect API calls on production, blocking `/api/guardian-consent` hid minor SMS OTP and triggered direct upload fallback, and unconfigured Turnstile sent dummy `"local-human-check"` tokens to `verify_turnstile`. | High | Fixed | Restricted `localStorage.g_api_base` to `localhost`/`127.0.0.1` only, blocked OTP-less consent fallback on network failures, skipped `verify_turnstile` when `turnstileSiteKey === ""`, and enforced strict `< 500` error rejection on all `/api/shift-validate` calls. |
+| Inline Script CSP Allowance & HTML Wildcard CORS Header | `functions/_middleware.js`, `server.js` | 1 | CSP `script-src` included `'unsafe-inline'` and Cloudflare HTML responses inherited `Access-Control-Allow-Origin: *`. | Medium | Fixed | Replaced `'unsafe-inline'` in `script-src`/`script-src-elem` with `script-src-attr 'unsafe-inline'` for inline handlers and stripped `Access-Control-Allow-Origin` from HTML responses. |
+| PayMongo-Free Settlement UX, Guardian Portal Query Routing & Cache Parity | `js/app.js`, `index.html`, `sw.js` | 1 | Fee/Escrow modals instructed users to scan EMVCo QR Ph / pay online when PayMongo and gateway configs were off, `/parents?token=` failed during SPA navigation (`FormData(undefined)`), and `?v=36` module imports lagged behind `v=37`. | Low | Fixed | Dynamic Admin Counter / manual transfer copy when online checkout is unconfigured, clarified Transfer Summary QR vs EMVCo QR Ph, fixed `FormData` guard + `/parents?token=` SPA lookup, and synced `?v=37` across `index.html`, `js/app.js`, and `sw.js`. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
@@ -343,4 +346,48 @@ Pinned `@supabase/supabase-js@2.49.4` and added `integrity` + `crossorigin="anon
 
 #### Conclusion
 **Fix Verified** - External scripts are integrity-pinned, static bundles deliver minified/gzipped, and modal/landmark semantics meet WCAG 2.1 AA targets.
+
+### 15. Guardian SMS OTP Fail-Closed Enforcement, Production `g_api_base` Lock & Uniform `/api/shift-validate` Checks
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Client Fallback Bypass & Origin Override |
+| Impact | High |
+| Affected File | `js/app.js` |
+| Test Scenario | User sets `localStorage.g_api_base` on production `giglet.site`, blocks `/api/guardian-consent` in DevTools to hide minor SMS OTP, submits dummy `"local-human-check"` tokens when Turnstile is unconfigured, or triggers `4xx` responses on `/api/shift-validate`. |
+
+#### How It Was Fixed
+Restricted `localStorage.g_api_base` overrides exclusively to `localhost`/`127.0.0.1`. Removed silent fallback submission on `/api/guardian-consent` network failure (`guardianPage()` renders retry state instead of hiding `smsRequired`, and `subG()` only falls back when HTTP `503` explicitly reports both email/SMS unconfigured and `!smsRequired`). Updated `doAuth()`/`sendReset()` to skip `verify_turnstile` when `turnstileSiteKey === ""`, and standardized all `/api/shift-validate` callers (`apply`, `postGig`, `setApp`, `submitIncreaseLimit`, `submitAcceptPartial`, `submitAdjustSchedule`, `markGigFilled`, `submitScheduleModification`) to reject any `4xx` response (`!vr.ok && vr.status < 500`).
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Production user sets `localStorage.setItem("g_api_base", "https://invalid.local")` | `isLocalDevHost()` returns `false`; `apiOrigin()` ignores override and routes to trusted origin. |
+| 2 | Minor blocks `/api/guardian-consent` GET/POST during consent submission | `guardianPage()` refuses to hide OTP requirement; `subG()` aborts instead of calling direct `submit_guardian_consent` RPC | **Handled Safely** |
+| 3 | Employer/student action hits `400`/`403` on `/api/shift-validate` | Caller reads server error and blocks mutation before touching Supabase. |
+
+#### Conclusion
+**Fix Verified** - Production API routing cannot be hijacked via `localStorage`, minor guardian SMS OTP cannot be skipped via network blocking, and shift mutations fail cleanly on server `4xx` rejections.
+
+### 16. CSP `script-src-elem` Hardening, HTML CORS Removal & PayMongo-Free Portal Parity
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | CSP Script Execution Policy, HTML Header Hygiene & PayMongo-Free UX |
+| Impact | Medium |
+| Affected File | `functions/_middleware.js`, `server.js`, `js/app.js`, `index.html`, `sw.js` |
+| Test Scenario | HTML responses evaluated for `script-src` `'unsafe-inline'` and wildcard `Access-Control-Allow-Origin`, `/parents?token=...` SPA transitions triggering `FormData(undefined)`, and Fee/Escrow modals shown with `hasPayMongo: false`. |
+
+#### How It Was Fixed
+Updated `Content-Security-Policy` in `functions/_middleware.js` and `server.js` so `script-src` and `script-src-elem` allow `'self'` and pinned CDN/Turnstile hosts without `'unsafe-inline'`, confining inline handler compatibility to `script-src-attr 'unsafe-inline'`, and stripped `Access-Control-Allow-Origin` on HTML responses. Updated Fee Settlement, Digital Escrow, and Payout modals (`renderGatewayQrCard`) to display Admin Counter / manual transfer instructions when online checkout and gateway accounts are unconfigured and label Transfer Summary QRs accurately. Fixed `lookupGuardianPortal()` `FormData` guard, `/parents?token=` SPA lookup, and `?v=37` cache parity across `index.html`, `js/app.js`, and `sw.js`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Browser requests `/` or `/parents?token=bad` | Server responds `200` with hardened `Content-Security-Policy` (`script-src-elem` without `'unsafe-inline'`) and no wildcard `Access-Control-Allow-Origin`. |
+| 2 | Employer opens Fee Settlement or Escrow modal while `hasOnline === false` and `!PAYOUT_GW_CFG?.configured` | Modal displays Admin Counter settlement/escrow verification details without false EMVCo QR Ph or PayMongo button copy | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Inline `<script>` injection surface is restricted, PayMongo-free workflows match actual payment capabilities, and cache-busted `v=37` assets align across HTML, JS, and Service Worker.
+
 

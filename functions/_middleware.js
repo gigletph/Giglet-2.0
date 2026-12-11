@@ -10,7 +10,7 @@ const SECURITY_HEADERS = {
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "geolocation=(self), camera=(self), microphone=()",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; frame-src 'self' https://hqyasaqcvmziooegipap.supabase.co https://challenges.cloudflare.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self';",
+    "default-src 'self'; script-src 'self' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; script-src-elem 'self' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; frame-src 'self' https://hqyasaqcvmziooegipap.supabase.co https://challenges.cloudflare.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self';",
 };
 
 function applySecurityHeaders(headers) {
@@ -40,6 +40,7 @@ export async function onRequest(context) {
     const target = `${url.origin}/fees${url.search}`;
     const res = Response.redirect(target, 301);
     const out = new Response(null, { status: 301, headers: res.headers });
+    out.headers.delete("Access-Control-Allow-Origin");
     applySecurityHeaders(out.headers);
     return out;
   }
@@ -80,6 +81,7 @@ export async function onRequest(context) {
     status: meta.route === "notFound" ? 404 : response.status,
     headers: response.headers,
   });
+  out.headers.delete("Access-Control-Allow-Origin");
   out.headers.set("Content-Type", "text/html; charset=utf-8");
   out.headers.set("X-Robots-Tag", meta.robots);
   out.headers.set("Cache-Control", "public, max-age=0, must-revalidate");
