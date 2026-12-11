@@ -1,29 +1,6 @@
 // Giglet service worker: network-first, so deploys always show immediately; cached copy only when offline.
-const V = "giglet-v36";
-const CORE = [
-  "/",
-  "/index.html",
-  "/css/app.css?v=36",
-  "/js/app.js?v=36",
-  "/js/logic.js?v=36",
-  "/js/learn.js?v=36",
-  "/js/i18n.js?v=36",
-  "/js/mascot.js?v=36",
-  "/js/animations.js?v=36",
-  "/js/game.js?v=36",
-  "/js/qr.js?v=36",
-  "/js/employer-analytics.js?v=36",
-  "/assets/gigi-logo.png?v=36",
-  "/favicon.ico",
-  "/favicon-48x48.png",
-  "/favicon-96x96.png",
-  "/apple-touch-icon.png",
-  "/favicon.svg",
-  "/icon-192.png",
-  "/icon-512.png",
-  "/og-image.png?v=36",
-  "/manifest.webmanifest",
-];
+const V = "giglet-v29";
+const CORE = ["/", "/index.html", "/css/app.css?v=29", "/js/app.js?v=29", "/js/logic.js?v=29", "/js/learn.js?v=29", "/js/i18n.js?v=29", "/js/mascot.js?v=29", "/js/animations.js?v=29", "/js/game.js?v=29", "/assets/gigi-logo.png?v=29", "/favicon.ico?v=29", "/favicon-48x48.png?v=29", "/favicon-96x96.png?v=29", "/apple-touch-icon.png?v=29", "/favicon.svg?v=29", "/icon-192.png?v=29", "/icon-512.png?v=29", "/og-image.png?v=29", "/manifest.webmanifest?v=29"];
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();
