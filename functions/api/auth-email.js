@@ -2,6 +2,7 @@
 // Generates single-use auth links via Supabase Admin Auth API (SUPABASE_SERVICE_ROLE_KEY)
 // and delivers branded Giglet emails through Brevo / Resend, bypassing Supabase default 2/hr SMTP 429 limits.
 import {
+  ageOf,
   buildAuthEmailTemplates,
   escapeHtmlText,
   normalizeEmailBranding,
@@ -13,6 +14,34 @@ import { sendEmailViaProvider } from "./notify.js";
 
 const SB_URL = "https://hqyasaqcvmziooegipap.supabase.co";
 const AUTH_EMAIL_RL = new Map();
+const U15_SIGNUP_LOCK = new Map();
+
+async function verifyTurnstileToken(token, ip, secret) {
+  if (!secret) return { ok: true };
+  const clean = String(token || "").trim();
+  if (!clean) {
+    return { ok: false, error: "Please complete the Cloudflare Turnstile verification check." };
+  }
+  try {
+    const body = new URLSearchParams({
+      secret,
+      response: clean,
+    });
+    if (ip && ip !== "anon") body.set("remoteip", String(ip).split(",")[0].trim());
+    const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok || !out?.success) {
+      return { ok: false, error: "Human verification failed or expired. Please try the Turnstile check again." };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Could not verify Turnstile token right now. Please try again." };
+  }
+}
 
 function sanitizeRedirectUrl(rawUrl, fallbackOrigin) {
   const fallback = String(fallbackOrigin || "https://giglet.site").replace(/\/+$/, "");
@@ -68,6 +97,28 @@ export async function handleAuthEmailRequest(request, env, bodyOverride = null) 
     return { status: 400, body: { ok: false, error: "Invalid request payload." } };
   }
   const action = String(b.action || "").trim();
+  const ip = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "anon";
+  const tsSecret = String(env.TURNSTILE_SECRET_KEY || "").trim();
+
+  if (action === "verify_turnstile") {
+    const rlTs = checkSimpleRateLimit(AUTH_EMAIL_RL, `${ip}:turnstile`, 20, 600000);
+    if (!rlTs.allowed) {
+      return {
+        status: 429,
+        headers: { "Retry-After": String(rlTs.retryAfterSec) },
+        body: { ok: false, error: `Too many verification checks. Try again in ${Math.ceil(rlTs.retryAfterSec / 60)} min.` },
+      };
+    }
+    if (!tsSecret) {
+      return { status: 200, body: { ok: true, enforced: false } };
+    }
+    const tsCheck = await verifyTurnstileToken(b.turnstileToken, ip, tsSecret);
+    if (!tsCheck.ok) {
+      return { status: 403, body: { ok: false, enforced: true, error: tsCheck.error } };
+    }
+    return { status: 200, body: { ok: true, enforced: true } };
+  }
+
   if (!["signup_confirm", "resend_confirm", "reset_password"].includes(action)) {
     return { status: 400, body: { ok: false, error: "Unsupported auth email action." } };
   }
@@ -77,7 +128,13 @@ export async function handleAuthEmailRequest(request, env, bodyOverride = null) 
     return { status: 400, body: { ok: false, error: "Please enter a valid email address." } };
   }
 
-  const ip = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "anon";
+  if (tsSecret) {
+    const tsCheck = await verifyTurnstileToken(b.turnstileToken, ip, tsSecret);
+    if (!tsCheck.ok) {
+      return { status: 403, body: { ok: false, error: tsCheck.error } };
+    }
+  }
+
   const rl = checkSimpleRateLimit(AUTH_EMAIL_RL, `${ip}:${email}:${action}`, 5, 600000);
   if (!rl.allowed) {
     return {
@@ -85,6 +142,27 @@ export async function handleAuthEmailRequest(request, env, bodyOverride = null) 
       headers: { "Retry-After": String(rl.retryAfterSec) },
       body: { ok: false, error: `Too many verification email requests. Try again in ${Math.ceil(rl.retryAfterSec / 60)} min.` },
     };
+  }
+
+  if (action === "signup_confirm") {
+    const u15Until = Number(U15_SIGNUP_LOCK.get(ip) || 0);
+    if (u15Until > Date.now()) {
+      return {
+        status: 403,
+        body: { ok: false, error: "Registration from this network is temporarily blocked under RA 9231 (minimum age 15)." },
+      };
+    }
+    const rawMetaCheck = b.userMetadata && typeof b.userMetadata === "object" ? b.userMetadata : {};
+    if (rawMetaCheck.role !== "employer" && rawMetaCheck.birthdate) {
+      const birthAge = ageOf(String(rawMetaCheck.birthdate));
+      if (birthAge != null && birthAge < 15) {
+        U15_SIGNUP_LOCK.set(ip, Date.now() + 24 * 60 * 60 * 1000);
+        return {
+          status: 403,
+          body: { ok: false, error: "Giglet is strictly for ages 15 and up (RA 9231)." },
+        };
+      }
+    }
   }
 
   const serviceKey = String(env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
@@ -97,7 +175,7 @@ export async function handleAuthEmailRequest(request, env, bodyOverride = null) 
         ok: false,
         configured: false,
         fallbackRequired: true,
-        error: "Dedicated email recovery is not configured on this host yet (requires SUPABASE_SERVICE_ROLE_KEY, MAIL_FROM, and BREVO_API_KEY or RESEND_API_KEY).",
+        error: "Dedicated email recovery is not configured on this host yet.",
       },
     };
   }
@@ -315,8 +393,7 @@ export async function onRequestGet({ env }) {
   return Response.json({
     ok: true,
     configured: hasMailer && hasServiceRole,
-    hasMailer,
-    hasServiceRole,
+    turnstileSiteKey: String(env.TURNSTILE_SITE_KEY || "").trim() || "",
   });
 }
 

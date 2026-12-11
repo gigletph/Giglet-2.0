@@ -10,7 +10,7 @@ const SECURITY_HEADERS = {
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "geolocation=(self), camera=(self), microphone=()",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net; frame-ancestors https: http:; base-uri 'self'; form-action 'self';",
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; frame-src 'self' https://hqyasaqcvmziooegipap.supabase.co https://challenges.cloudflare.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self';",
 };
 
 function applySecurityHeaders(headers) {

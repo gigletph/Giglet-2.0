@@ -282,9 +282,6 @@ export async function onRequestGet({ env }) {
   return Response.json({
     ok: true,
     configured,
-    hasFrom,
-    hasServiceRole: Boolean(String(env.SUPABASE_SERVICE_ROLE_KEY || "").trim()),
-    providers: { brevo, resend },
   });
 }
 

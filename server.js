@@ -2,13 +2,20 @@ import express from "express";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
+import esbuild from "esbuild";
 import { fileURLToPath } from "url";
 import {
   buildNotifyEmailHtml,
   onRequestGet as notifyWorkerGet,
   onRequestPost as notifyWorkerPost,
 } from "./functions/api/notify.js";
-import { handleAuthEmailRequest } from "./functions/api/auth-email.js";
+import {
+  onRequestGet as authEmailWorkerGet,
+  handleAuthEmailRequest,
+} from "./functions/api/auth-email.js";
+import { handleGuardianConsentRequest } from "./functions/api/guardian-consent.js";
+import { handleShiftValidateRequest } from "./functions/api/shift-validate.js";
 import { handleSmsVerifyRequest } from "./functions/api/sms-verify.js";
 import { buildGigiSystemPrompt, checkSimpleRateLimit } from "./functions/api/gigi.js";
 import { parseSafetyAiVerdict } from "./functions/api/safety-monitor.js";
@@ -22,23 +29,8 @@ import {
   buildShiftCoverageTimeline,
   calculateApplicationPay,
   calculateEscrowQuote,
-  calculatePay,
-  canAcceptPartialCoverage,
-  canMarkGigFullyStaffed,
-  classifyAccountAge,
-  computePinAttemptThrottle,
-  evaluateApplicantCoverageFit,
-  generateCheckInCode,
-  getGigAgePolicy,
-  getGigStaffingSettings,
   hydrateGigStaffingForCalc,
-  normalizeEmailBranding,
-  parseAppTimeWindow,
   sanitizeCoverageForPublic,
-  validateGigPostingInput,
-  validateScheduleModificationRequest,
-  validateStudentShiftSelection,
-  validateTotalWorkerLimitIncrease,
   verifyPayMongoCheckoutSessionResult,
 } from "./js/logic.js";
 
@@ -53,7 +45,10 @@ const PORT =
 
 const EXPRESS_GIGI_RL = new Map();
 const EXPRESS_SAFETY_RL = new Map();
-const EXPRESS_PIN_FAILS = new Map();
+
+const frameAncestorsDirective = isDevNginxProxy
+  ? ""
+  : "frame-ancestors 'self';";
 
 app.use((req, res, next) => {
   res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
@@ -62,12 +57,17 @@ app.use((req, res, next) => {
   res.setHeader("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()");
   res.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net; frame-ancestors https: http:; base-uri 'self'; form-action 'self';"
+    `default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; frame-src 'self' https://hqyasaqcvmziooegipap.supabase.co https://challenges.cloudflare.com; ${frameAncestorsDirective} base-uri 'self'; form-action 'self';`
   );
   next();
 });
 
-app.use(express.json({ limit: "1mb" }));
+const defaultJsonParser = express.json({ limit: "1mb" });
+const guardianJsonParser = express.json({ limit: "22mb" });
+app.use((req, res, next) => {
+  if (req.path === "/api/guardian-consent") return guardianJsonParser(req, res, next);
+  return defaultJsonParser(req, res, next);
+});
 app.use("/api", (req, res, next) => {
   const origin = req.headers.origin || "";
   if (isTrustedGigletOrigin(origin)) {
@@ -331,10 +331,14 @@ app.post("/api/notify", async (req, res) => {
 
 // Reliable branded verification/reset email delivery via Brevo / Resend + Supabase Admin Auth
 app.get("/api/auth-email", async (req, res) => {
-  const { MAIL_FROM, BREVO_API_KEY, RESEND_API_KEY, SUPABASE_SERVICE_ROLE_KEY } = process.env;
-  const hasMailer = Boolean(MAIL_FROM && (BREVO_API_KEY || RESEND_API_KEY));
-  const hasServiceRole = Boolean(SUPABASE_SERVICE_ROLE_KEY);
-  return res.json({ ok: true, configured: hasMailer && hasServiceRole, hasMailer, hasServiceRole });
+  try {
+    const out = await authEmailWorkerGet({ env: process.env });
+    const data = await out.json().catch(() => ({ ok: false }));
+    return res.status(out.status || 200).json(data);
+  } catch (err) {
+    console.error("Auth email status error:", err);
+    return res.status(500).json({ ok: false, configured: false, turnstileSiteKey: "" });
+  }
 });
 
 app.post("/api/auth-email", async (req, res) => {
@@ -348,6 +352,32 @@ app.post("/api/auth-email", async (req, res) => {
   } catch (err) {
     console.error("Auth email error:", err);
     return res.status(502).json({ ok: false, error: err?.message || "Auth email delivery failed" });
+  }
+});
+
+// Server-validated guardian consent uploads, optional SMS OTP & Parent Portal lookup/revoke
+app.get("/api/guardian-consent", async (req, res) => {
+  try {
+    const webReq = buildExpressWebRequest(req, "GET");
+    const result = await handleGuardianConsentRequest(webReq, process.env);
+    return res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error("Guardian consent GET error:", err);
+    return res.status(502).json({ ok: false, error: "Could not load guardian consent portal." });
+  }
+});
+
+app.post("/api/guardian-consent", async (req, res) => {
+  try {
+    const webReq = buildExpressWebRequest(req, "POST");
+    const result = await handleGuardianConsentRequest(webReq, process.env, req.body || {});
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+    }
+    return res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error("Guardian consent POST error:", err);
+    return res.status(502).json({ ok: false, error: "Guardian consent request failed." });
   }
 });
 
@@ -482,234 +512,13 @@ app.post("/api/shift-coverage", (req, res) => {
 });
 
 app.post("/api/shift-validate", async (req, res) => {
-  const auth = String(req.headers.authorization || "");
-  if (!auth.startsWith("Bearer ")) {
-    return res.status(401).json({ ok: false, error: "Sign in required" });
-  }
-  const token = auth.slice(7).trim();
-  if (!token) return res.status(401).json({ ok: false, error: "Sign in required" });
-
-  const action = String(req.body?.action || "");
-  const allowedActions = [
-    "validate_post",
-    "apply",
-    "accept",
-    "mark_filled",
-    "modify_schedule",
-    "increase_limit",
-    "accept_partial",
-    "adjust_schedule",
-    "verify_pin",
-  ];
-  const gigId = Number(req.body?.gigId);
-  if (!allowedActions.includes(action) || (action !== "validate_post" && (!Number.isInteger(gigId) || gigId <= 0))) {
-    return res.status(400).json({ ok: false, error: "Invalid validation request" });
-  }
-
   try {
-    const uRes = await fetch(`${SB_URL}/auth/v1/user`, {
-      headers: { apikey: SB_PK, Authorization: `Bearer ${token}` },
-    });
-    if (!uRes.ok) return res.status(401).json({ ok: false, error: "Invalid session" });
-    const user = await uRes.json();
-    if (!user?.id) return res.status(401).json({ ok: false, error: "Invalid session" });
-
-    if (action === "validate_post") {
-      const check = validateGigPostingInput(req.body?.gig || {}, null, []);
-      return res.status(check.ok ? 200 : 400).json({
-        ok: check.ok,
-        error: check.errors[0] || "",
-        errors: check.errors,
-        agePolicy: check.agePolicy,
-        schedulingMode: check.schedulingMode,
-        simultaneousStaff: check.simultaneousStaff,
-        totalWorkerLimit: check.totalWorkerLimit,
-        feePerCompletedWorker: check.feePerCompletedWorker,
-        estimatedMaxFeePhp: check.estimatedMaxFeePhp,
-        capacitySummary: check.capacitySummary,
-      });
+    const webReq = buildExpressWebRequest(req, "POST");
+    const result = await handleShiftValidateRequest(webReq, process.env, req.body || {});
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
     }
-
-    const gig = await fetchSupabaseGigById(gigId, token);
-    if (!gig) return res.status(404).json({ ok: false, error: "Gig not found" });
-
-    const headers = { apikey: SB_PK, Authorization: `Bearer ${token}` };
-
-    if (action === "apply") {
-      let timeline = null;
-      const rpcRes = await fetch(`${SB_URL}/rest/v1/rpc/get_gig_coverage`, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ p_gig_id: gigId }),
-      });
-      if (rpcRes.ok) {
-        const rows = await rpcRes.json().catch(() => []);
-        if (Array.isArray(rows) && rows.length) timeline = buildCoverageTimelineFromPublicRows(gig, rows);
-      }
-      let stuAppsRes = await fetch(
-        `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,avail_start,avail_end,assigned_start,assigned_end,gigs(id,title,mode,work_date,hours,hours_text,start_time,end_time,scheduling_mode,age_policy)`,
-        { headers }
-      );
-      if (!stuAppsRes.ok) {
-        stuAppsRes = await fetch(
-          `${SB_URL}/rest/v1/applications?student_id=eq.${encodeURIComponent(user.id)}&select=id,gig_id,student_id,status,availability,gigs(id,title,mode,work_date,hours,hours_text,start_time,end_time)`,
-          { headers }
-        );
-      }
-      const stuApps = stuAppsRes.ok ? await stuAppsRes.json().catch(() => []) : [];
-      const studentProfile = await fetchProfileAgeContext(user.id, token);
-      const gigLookup = {};
-      for (const sa of Array.isArray(stuApps) ? stuApps : []) {
-        if (sa?.gigs?.id) gigLookup[sa.gigs.id] = { ...sa.gigs, d: sa.gigs.work_date, t: sa.gigs.title };
-      }
-      const check = validateStudentShiftSelection(
-        gig,
-        { startTime: req.body?.startTime, endTime: req.body?.endTime, workDate: gig.work_date },
-        {
-          timeline: timeline || buildShiftCoverageTimeline(gig, []),
-          studentApps: Array.isArray(stuApps) ? stuApps : [],
-          gigLookup,
-          studentProfile,
-        }
-      );
-      return res.status(check.ok ? 200 : 409).json({
-        ok: check.ok,
-        error: check.errors[0] || "",
-        validation: check,
-        coverage: sanitizeCoverageForPublic(timeline),
-      });
-    }
-
-    if (action === "verify_pin") {
-      const appId = Number(req.body?.applicationId ?? req.body?.appId);
-      const pin = String(req.body?.pin || "").replace(/\D/g, "").slice(0, 4);
-      if (!Number.isInteger(appId) || appId <= 0 || pin.length !== 4) {
-        return res.status(400).json({ ok: false, error: "Valid 4-digit PIN and application ID required" });
-      }
-      const key = `${user.id}:${appId}`;
-      const existing = EXPRESS_PIN_FAILS.get(key) || [];
-      const preLock = computePinAttemptThrottle(existing, Date.now());
-      if (preLock.locked) {
-        return res.status(429).json({ ok: false, error: `Too many wrong check-in PIN attempts. Try again in ${preLock.remainingMinutes} min.` });
-      }
-      const appRes = await fetch(
-        `${SB_URL}/rest/v1/applications?id=eq.${appId}&gig_id=eq.${gigId}&student_id=eq.${encodeURIComponent(user.id)}&select=id,status`,
-        { headers }
-      );
-      const appRows = appRes.ok ? await appRes.json().catch(() => []) : [];
-      const stuApp = Array.isArray(appRows) ? appRows[0] : null;
-      if (!stuApp || stuApp.status !== "Accepted") {
-        return res.status(403).json({ ok: false, error: "Only accepted applicants can verify a shift check-in PIN." });
-      }
-      const expectedDated = generateCheckInCode(gig.id, user.id, appId, gig.work_date);
-      const expectedLegacy = generateCheckInCode(gig.id, user.id, appId);
-      if (pin !== expectedDated && pin !== expectedLegacy) {
-        const nextFails = [...existing.filter((t) => Date.now() - t < 900000), Date.now()];
-        EXPRESS_PIN_FAILS.set(key, nextFails);
-        const postLock = computePinAttemptThrottle(nextFails, Date.now());
-        return res.status(postLock.locked ? 429 : 403).json({
-          ok: false,
-          error: postLock.locked
-            ? `Too many wrong PIN attempts. Locked for ${postLock.remainingMinutes} min.`
-            : `Check-in PIN doesn't match (${postLock.attemptsRemaining} tries left).`,
-        });
-      }
-      EXPRESS_PIN_FAILS.delete(key);
-      return res.json({ ok: true });
-    }
-
-    if (gig.employer_id !== user.id) {
-      if (action !== "modify_schedule") {
-        return res.status(403).json({ ok: false, error: "Only the gig employer can validate staffing actions" });
-      }
-    }
-
-    const gigApps = await fetchSupabaseAppsForGig(gigId, token);
-
-    if (action === "mark_filled") {
-      const verdict = canMarkGigFullyStaffed(gig, gigApps);
-      return res.status(verdict.allowed ? 200 : 409).json({
-        ok: verdict.allowed,
-        error: verdict.reason,
-        uncoveredGaps: verdict.uncoveredGaps,
-        coverage: sanitizeCoverageForPublic(verdict.timeline),
-      });
-    }
-
-    if (action === "increase_limit") {
-      const verdict = validateTotalWorkerLimitIncrease(
-        gig,
-        req.body?.newLimit,
-        gigApps,
-        req.body?.explicitApproval === true || req.body?.approvedExplicitly === true
-      );
-      return res.status(verdict.ok ? 200 : 409).json({
-        ok: verdict.ok,
-        error: verdict.reason,
-        verdict,
-      });
-    }
-
-    if (action === "accept_partial") {
-      const verdict = canAcceptPartialCoverage(gig, gigApps);
-      return res.status(verdict.allowed ? 200 : 409).json({
-        ok: verdict.allowed,
-        error: verdict.reason,
-        estimatedServiceFeePhp: verdict.estimatedServiceFeePhp || 0,
-        uncoveredGaps: verdict.uncoveredGaps || [],
-        coverage: sanitizeCoverageForPublic(verdict.timeline),
-      });
-    }
-
-    const appId = Number(req.body?.applicationId ?? req.body?.appId);
-    const targetApp = gigApps.find((a) => Number(a.id) === appId);
-    if (!targetApp) {
-      return res.status(404).json({ ok: false, error: "Application not found" });
-    }
-
-    if (action === "accept") {
-      const candidate = {
-        ...targetApp,
-        assigned_start: req.body?.startTime || targetApp.assigned_start || targetApp.avail_start,
-        assigned_end: req.body?.endTime || targetApp.assigned_end || targetApp.avail_end,
-      };
-      const ap = getGigAgePolicy(gig);
-      const stuProf = await fetchProfileAgeContext(targetApp.student_id, token);
-      if (stuProf) {
-        const ageInfo = classifyAccountAge(stuProf);
-        const win = parseAppTimeWindow(candidate, gig);
-        if (ap === "adults_18_plus" && !ageInfo.isAdult) {
-          return res.status(409).json({ ok: false, error: "This 18+ night/adult shift can only accept verified 18+ workers." });
-        }
-        if (ageInfo.isMinor && (win.startMin < 6 * 60 || win.endMin > 20 * 60)) {
-          return res.status(409).json({ ok: false, error: "Minors (15–17) may only be assigned daytime hours before 8:00 PM." });
-        }
-      }
-      const fit = evaluateApplicantCoverageFit(candidate, gig, gigApps, [], {});
-      return res.status(fit.canAccept ? 200 : 409).json({
-        ok: fit.canAccept,
-        error: fit.blockReason,
-        fit,
-        settings: getGigStaffingSettings(gig),
-      });
-    }
-
-    if (action === "modify_schedule" || action === "adjust_schedule") {
-      const check = validateScheduleModificationRequest(
-        targetApp,
-        gig,
-        req.body?.newStart ?? req.body?.startTime,
-        req.body?.newEnd ?? req.body?.endTime,
-        { checkCapacity: action === "adjust_schedule" ? true : !!req.body?.checkCapacity, gigApps }
-      );
-      return res.status(check.ok ? 200 : 409).json({
-        ok: check.ok,
-        error: check.reason,
-        modification: check,
-      });
-    }
-
-    return res.json({ ok: true });
+    return res.status(result.status).json(result.body);
   } catch (err) {
     console.error("Shift validate error:", err);
     return res.status(502).json({ ok: false, error: "Validation service unavailable" });
@@ -1030,7 +839,57 @@ app.post("/api/payout-checkout", async (req, res) => {
   }
 });
 
-// Serve modular static directories safely (/css, /js, /assets) without exposing server/env/package files
+// Serve modular static directories safely (/css, /js, /assets) with cached minification + gzip for JS/CSS
+const ASSET_BUILD_CACHE = new Map();
+app.use(["/js", "/css"], (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return next();
+  const baseDir = req.baseUrl === "/css" ? path.join(__dirname, "css") : path.join(__dirname, "js");
+  const relPath = String(req.path || "").replace(/^\/+/, "");
+  if (!relPath || relPath.includes("..") || relPath.startsWith(".")) return next();
+  const isJs = relPath.endsWith(".js") && !relPath.endsWith(".min.js");
+  const isCss = relPath.endsWith(".css") && !relPath.endsWith(".min.css");
+  if (!isJs && !isCss) return next();
+
+  const fullPath = path.resolve(baseDir, relPath);
+  if (!fullPath.startsWith(baseDir + path.sep)) return res.status(403).end();
+
+  try {
+    const stat = fs.statSync(fullPath);
+    if (!stat.isFile()) return next();
+    const cached = ASSET_BUILD_CACHE.get(fullPath);
+    let entry = cached;
+    if (!entry || entry.mtimeMs !== stat.mtimeMs) {
+      const source = fs.readFileSync(fullPath, "utf8");
+      const out = esbuild.transformSync(source, {
+        loader: isCss ? "css" : "js",
+        minify: true,
+        target: "es2020",
+        legalComments: "none",
+      });
+      const rawBytes = Buffer.from(out.code, "utf8");
+      const gzipBytes = zlib.gzipSync(rawBytes, { level: 6 });
+      entry = {
+        mtimeMs: stat.mtimeMs,
+        rawBytes,
+        gzipBytes,
+        contentType: isCss ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8",
+      };
+      ASSET_BUILD_CACHE.set(fullPath, entry);
+    }
+    res.setHeader("Content-Type", entry.contentType);
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Vary", "Accept-Encoding");
+    const ae = String(req.headers["accept-encoding"] || "");
+    if (/\bgzip\b/i.test(ae)) {
+      res.setHeader("Content-Encoding", "gzip");
+      return res.send(req.method === "HEAD" ? undefined : entry.gzipBytes);
+    }
+    return res.send(req.method === "HEAD" ? undefined : entry.rawBytes);
+  } catch {
+    return next();
+  }
+});
+
 const PUBLIC_DIRS = ["css", "js", "assets"];
 for (const dir of PUBLIC_DIRS) {
   const full = path.join(__dirname, dir);
@@ -1123,3 +982,11 @@ server.on("error", (err) => {
   }
   throw err;
 });
+
+function shutdownServer() {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+process.on("SIGTERM", shutdownServer);
+process.on("SIGINT", shutdownServer);
+

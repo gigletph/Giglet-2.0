@@ -1,12 +1,34 @@
-// Giglet service worker: network-first, so deploys always show immediately; cached copy only when offline.
-const V = "giglet-v29";
-const CORE = ["/", "/index.html", "/css/app.css?v=29", "/js/app.js?v=29", "/js/logic.js?v=29", "/js/learn.js?v=29", "/js/i18n.js?v=29", "/js/mascot.js?v=29", "/js/animations.js?v=29", "/js/game.js?v=29", "/assets/gigi-logo.png?v=29", "/favicon.ico?v=29", "/favicon-48x48.png?v=29", "/favicon-96x96.png?v=29", "/apple-touch-icon.png?v=29", "/favicon.svg?v=29", "/icon-192.png?v=29", "/icon-512.png?v=29", "/og-image.png?v=29", "/manifest.webmanifest?v=29"];
+// Giglet service worker: network-first with respectful HTTP cache and safe non-HTML asset offline fallback.
+const V = "giglet-v37";
+const CORE = [
+  "/",
+  "/index.html",
+  "/css/app.css?v=37",
+  "/js/app.js?v=37",
+  "/js/logic.js?v=37",
+  "/js/learn.js?v=37",
+  "/js/i18n.js?v=37",
+  "/js/mascot.js?v=37",
+  "/js/animations.js?v=37",
+  "/js/game.js?v=37",
+  "/js/qr.js?v=37",
+  "/assets/gigi-logo.png?v=37",
+  "/favicon.ico",
+  "/favicon-48x48.png",
+  "/favicon-96x96.png",
+  "/apple-touch-icon.png",
+  "/favicon.svg",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/og-image.png?v=37",
+  "/manifest.webmanifest",
+];
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();
   e.waitUntil(
     caches.open(V).then((c) =>
-      Promise.all(CORE.map((u) => fetch(u, { cache: "no-store" }).then((r) => (r.ok ? c.put(u, r) : null)).catch(() => null)))
+      Promise.all(CORE.map((u) => fetch(u).then((r) => (r.ok ? c.put(u, r) : null)).catch(() => null)))
     )
   );
 });
@@ -22,7 +44,7 @@ self.addEventListener("fetch", (e) => {
   const u = new URL(r.url);
   if (r.method !== "GET" || u.origin !== location.origin || u.pathname.startsWith("/api/")) return;
   e.respondWith(
-    fetch(r, { cache: "no-store" })
+    fetch(r)
       .then((res) => {
         if (res.ok) {
           const c = res.clone();
@@ -30,6 +52,8 @@ self.addEventListener("fetch", (e) => {
         }
         return res;
       })
-      .catch(() => caches.match(r).then((m) => m || caches.match("/")))
+      .catch(() =>
+        caches.match(r).then((m) => m || (r.mode === "navigate" ? caches.match("/") : Response.error()))
+      )
   );
 });

@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 15
-**Issues Resolved**: 15
+**Reviewed Files**: 21
+**Issues Resolved**: 21
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -15,17 +15,27 @@
 | Active SVG Data-URL Injection | `js/app.js`, `js/logic.js` | 10052, 4015 | `safeAvatarUrl()` accepted base64 `data:image/svg+xml` strings without inspecting decoded XML content for embedded scripts or event handlers. | Medium | Fixed | Added `isSafeSvgBase64Payload()` to require an `<svg>` root and reject `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, and inline event/script URI handlers. |
 | Missing Server Shift Validation on Cloudflare Pages | `functions/api/shift-coverage.js`, `functions/api/shift-coverage/[gigId].js`, `functions/api/shift-validate.js` | 1 | Shift coverage timelines and booking validation routes existed only on the Express server, leaving Cloudflare Pages without server-side validation parity. | Medium | Fixed | Added matching Cloudflare Pages Functions using shared `hydrateGigStaffingForCalc`, `buildShiftCoverageTimeline`, and `validateStudentShiftSelection` logic with bearer-token verification for `/api/shift-validate`. |
 | Gig Deletion Integrity, Row Locking & Clock/Consent Bypass | `supabase/giglet-supabase-complete.sql`, `js/logic.js`, `js/app.js` | 907, 987, 1306, 2567 | Gig removal could fail silently on FK constraints or allow deleting gigs with completed/paid work; concurrent worker approvals lacked `FOR UPDATE` locks; check-in timestamps, early completion, and revoked consent docs were insufficiently enforced at DB trigger level. | High | Fixed | Added transactional `remove_gig()` RPC with `ON DELETE CASCADE`/`SET NULL` FK repair and sealed-record guard, added `FOR UPDATE` row locks, enforced `Asia/Manila` server timestamps, 15-min early completion guard, non-revoked 3-doc minor consent, immutable `Completed` rows, same-gig duplicate phone block, and 30-min physical travel buffer. |
-| Client-Side Fake SMS OTP & `phone_verified_at` Spoofing | `js/app.js`, `functions/api/sms-verify.js`, `server.js`, `supabase/giglet-supabase-complete.sql` | 13819, 1, 355, 742 | Phone verification generated a deterministic OTP in browser memory without sending an SMS, and clients could patch `profiles.app_state.phone_verified_at` directly. | High | Fixed | Replaced fake client OTP with `/api/sms-verify` HMAC-SHA256 challenge tokens, real SMS delivery (Semaphore, Twilio, TextBee), rate limiting, and `profile_guard()` protection that strips `phone_verified_at` from direct client updates and clears it on phone change. |
-| Auth Email Rate Limits, Relay Parsing & Unscoped Member Notices | `functions/api/auth-email.js`, `functions/api/notify.js`, `js/logic.js`, `js/app.js` | 1, 1, 4817, 5494 | Supabase built-in auth emails hit `429` rate limits, `MAIL_FROM` without display names broke Brevo JSON payloads, and non-admin users lacked scoped transactional email notifications (`support_ack`, `app_status`, `payout_notice`, `escrow_notice`). | Medium | Fixed | Added `/api/auth-email` using Supabase Admin `generate_link` + Brevo/Resend with trusted redirect allowlisting, IP/email rate limiting, and non-enumerating responses; upgraded `/api/notify` with `parseMailFrom()`, Resend fallback, and bearer-verified ownership checks for member transactional notices. |
+| Client-Side Fake SMS OTP & `phone_verified_at` Spoofing | `js/app.js`, `functions/api/sms-verify.js`, `server.js`, `supabase/giglet-supabase-complete.sql` | 1, 355, 742 | Phone verification generated a deterministic OTP in browser memory without sending an SMS, and clients could patch `profiles.app_state.phone_verified_at` directly. | High | Fixed | Replaced fake client OTP with `/api/sms-verify` HMAC-SHA256 challenge tokens, real SMS delivery (Semaphore, Twilio, TextBee), rate limiting, and `profile_guard()` protection that strips `phone_verified_at` from direct client updates and clears it on phone change. |
+| Auth Email Rate Limits, Relay Parsing & Unscoped Member Notices | `functions/api/auth-email.js`, `functions/api/notify.js`, `js/logic.js`, `js/app.js` | 1, 4817 | Supabase built-in auth emails hit `429` rate limits, `MAIL_FROM` without display names broke Brevo JSON payloads, and non-admin users lacked scoped transactional email notifications (`support_ack`, `app_status`, `payout_notice`, `escrow_notice`). | Medium | Fixed | Added `/api/auth-email` using Supabase Admin `generate_link` + Brevo/Resend with trusted redirect allowlisting, IP/email rate limiting, and non-enumerating responses; upgraded `/api/notify` with `parseMailFrom()`, Resend fallback, and bearer-verified ownership checks for member transactional notices. |
 | UTC Deadline Skew & Chat Notification Link Mismatch | `supabase/giglet-supabase-complete.sql` | 1100, 1757 | `app_insert_guard()` compared `application_deadline` against UTC `current_date`, rejecting PH applications early, while `notify_msg()` stored `link = 'chat'` with `'info'` kind instead of deep-linkable chat keys. | Medium | Fixed | Switched `app_insert_guard()` to `(now() at time zone 'Asia/Manila')::date` and updated `notify_msg()` to emit `kind = 'msg'` with `'chat:' || new.gig_id || '|' || new.student_id`. |
+| Fake Client Captcha & Bot Signup Bypass | `js/app.js`, `functions/api/auth-email.js`, `server.js` | 1, 560 | Signup/login rendered a cosmetic 360ms client checkbox with no server-side token check. | High | Fixed | Replaced cosmetic widget with Cloudflare Turnstile explicit verification (`verifyTurnstileToken` on `/api/auth-email`) + honeypot (`hp_check`) and `"Giglet Shield"` dev fallback when unconfigured. |
+| Computable Client Check-In PIN & `api_base` Override | `js/app.js`, `functions/api/shift-validate.js`, `supabase/giglet-supabase-complete.sql` | 1, 25 | Browser JS computed deterministic DJB2 Check-In PINs locally, accepted local clock fallback on catch, and allowed arbitrary `localStorage.g_api_base` redirects. | High | Fixed | Removed `generateCheckInCode` from `js/app.js`; PIN generation (`get_pin` / `get_employer_application_pins`) and validation (`verify_pin` / `verify_application_checkin_pin`) run strictly server-side with `Asia/Manila` windows and throttle lockouts, and `isAllowedApiOrigin()` allowlists API origins. |
+| Private Residence Address & Exact GPS Leak | `js/app.js`, `js/logic.js`, `supabase/giglet-supabase-complete.sql` | 1 | `gigs.location_address` stored `[PRIVATE_VENUE] <exact street>` and exact `lat`/`lng` in public anonymous REST rows. | High | Fixed | `postGig` and `saveGigLoc` store only `[PRIVATE_VENUE]` and 2-decimal rounded map coords on `gigs`, moving exact street + coords into restricted `gig_private` rows readable only by assigned workers, the owner, and admins. |
+| Unauthenticated `feedback` Financial/Dispute Tag Spoofing | `js/app.js`, `supabase/giglet-supabase-complete.sql` | 1 | Public `/contact` inserts into `feedback` could spoof `[FEE_SETTLEMENT]`, `[WAGE_DISPUTE]`, `[SUSPENSION_APPEAL]`, or `[ATTENDANCE_OVERRIDE]` tags parsed by Admin moderation. | High | Fixed | Added `sanitizePublicContactMessage()` to strip bracket tags from public `/contact` and guest reports, and routed authenticated financial, dispute, appeal, and deletion tickets through `submit_structured_ticket` RPC (`SUPPORT_MESSAGE` triggers lock direct inserts). |
+| Missing Parent Portal Token Lookup, Revoke & Unvalidated Consent Uploads | `functions/api/guardian-consent.js`, `js/app.js` | 1 | Guardians had no `/parents` token lookup or 1-tap revoke flow, and guardian document uploads lacked server-side byte/magic-header validation and optional SMS OTP. | High | Fixed | Added `/api/guardian-consent` (magic-byte file verification, optional guardian SMS OTP, token lookup returning active shifts, and 1-tap server revoke) wired to `/parents` (`?token=` auto-lookup). |
+| Exposed Client Internals, Silent Fallbacks & Config Probe Leak | `js/app.js`, `functions/api/sms-verify.js` | 1 | Public JS exposed hardcoded `ADMIN_EMAILS`, raw SQL snippets, env var names, pre-filled fake payment refs, and silent column/Waitlist-stripping fallbacks; `GET /api/sms-verify` leaked `hasSecret`, `hasServiceRole`, and gateway provider names. | Medium | Fixed | Removed hardcoded admin email lists, SQL migrations, env names, fake payment refs, and schema-stripping fallbacks from `js/app.js`; enforced 8h minor shift hour cap and `check_cross_role_conflict` RPC; sanitized `GET /api/sms-verify` to return `{ ok, configured }` only. |
+| Unpinned CDN Scripts Missing SRI & Uncompressed Static Assets | `index.html`, `server.js` | 1, 1015 | Third-party CDN scripts lacked Subresource Integrity (`integrity`) hashes, `@supabase/supabase-js@2` floated unpinned, and `js/app.js` / `css/app.css` served unminified/uncompressed. | Low | Fixed | Pinned `@supabase/supabase-js@2.49.4`, added `integrity` + `crossorigin="anonymous"` across Leaflet, Supabase, GSAP, ScrollTrigger, and Lenis scripts, and added `esbuild` cached minification + `zlib` gzip compression in `server.js`. |
+| Manual Escrow Reference Acceptance Without Gateway Verification | `js/app.js`, `supabase/giglet-supabase-complete.sql` | 1 | Employers could submit arbitrary strings when gateway checkout was unavailable to lock escrow without gateway verification. | Medium | Fixed | Removed pre-filled dummy references in escrow/fee settlement modals and surfaced explicit Admin verification status while backend settlement remains gated behind verified PayMongo checkout sessions. |
+| Keyboard Navigation, Interactive Landmark & Bilingual Contrast Deficits | `index.html`, `js/app.js`, `css/app.css`, `js/i18n.js` | 1 | Skip links rendered only inside `<div id="app">`, nested interactive buttons caused invalid DOM, status color contrast fell below AA, and several pages lacked `T()` keys. | Low | Fixed | Added `<a class="skip" href="#app">` in `index.html`, added dialog `aria-labelledby`, form label association, Tab focus trapping, non-nested `.logo-wrap`/`.nrow-main` buttons, WCAG AA `.txt-ok`/`.txt-err`/`.txt-warn` contrast tokens, and localized static routes. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| API Keys & Secrets | `server.js`, `functions/api/payout-checkout.js`, `functions/api/gigi.js`, `functions/api/auth-email.js`, `functions/api/sms-verify.js` | Private keys (`PAYMONGO_SECRET_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, `BREVO_API_KEY`, `RESEND_API_KEY`, `SMS_OTP_SECRET`, `SEMAPHORE_API_KEY`/`TWILIO_*`/`TEXTBEE_*`) are read only from server environment bindings and never shipped to browser code. |
-| Authenticated Shift, SMS & Payment Mutations | `server.js`, `functions/api/payout-checkout.js`, `functions/api/shift-validate.js`, `functions/api/sms-verify.js`, `functions/api/notify.js` | Bearer JWT tokens are validated via Supabase `/auth/v1/user` before creating checkout sessions, verifying payments, issuing/checking SMS OTP challenges, sending scoped transactional emails, or running student shift validation. |
-| Smart Shift Coverage Privacy | `functions/api/shift-coverage/[gigId].js`, `js/logic.js` | Public shift coverage responses pass through `sanitizeCoverageForPublic()`, stripping applicant IDs, names, and private notes before leaving the server. |
-| Database Row-Level Security | `supabase/giglet-supabase-complete.sql` | Triggers and RLS policies isolate student consent docs, private messages, `phone_verified_at`, and employer fee flags; updated SQL must be applied in the Supabase SQL Editor (`Needs Follow-Up` for live production DB). |
+| API Keys & Secrets | `server.js`, `functions/api/payout-checkout.js`, `functions/api/gigi.js`, `functions/api/auth-email.js`, `functions/api/sms-verify.js`, `functions/api/guardian-consent.js` | Private keys (payment, Supabase service role, Gemini, email relays, SMS OTP signing secret, gateway credentials, Turnstile secret) are read solely from server environment bindings and never shipped to browser code. |
+| Authenticated Shift, SMS, Guardian & Payment Mutations | `server.js`, `functions/api/payout-checkout.js`, `functions/api/shift-validate.js`, `functions/api/sms-verify.js`, `functions/api/notify.js`, `functions/api/guardian-consent.js` | Bearer JWT tokens are validated via Supabase `/auth/v1/user` before creating checkout sessions, verifying payments, issuing/checking SMS OTP challenges, generating/verifying shift Check-In PINs, sending scoped transactional emails, or submitting guardian documents. |
+| Private Venue & Shift Coverage Privacy | `functions/api/shift-coverage/[gigId].js`, `js/logic.js`, `js/app.js`, `supabase/giglet-supabase-complete.sql` | Public shift coverage responses strip applicant IDs and notes; `[PRIVATE_VENUE]` gigs expose only rounded coordinates and generic venue tags publicly while isolating exact addresses in `gig_private`. |
+| CDN Script Integrity & Compressed Asset Delivery | `index.html`, `server.js` | External CDN scripts use pinned versions with SHA-384 `integrity` attributes, while Express serves `esbuild`-minified and gzip-compressed CSS/JS bundles with `Vary: Accept-Encoding`. |
+| Database Row-Level Security | `supabase/giglet-supabase-complete.sql` | Triggers and RLS policies isolate `gig_private`, student consent docs, private messages, `phone_verified_at`, structured moderation tickets, and employer fee flags; updated SQL must be applied in the Supabase SQL Editor (`Needs Follow-Up` for live production DB). |
 
 ## PoC Verification
 
@@ -204,4 +214,133 @@ Updated `app_insert_guard()` (`supabase/giglet-supabase-complete.sql:1100`) to e
 #### Conclusion
 **Fix Verified** - Deadline checks align with Philippine Standard Time and chat notifications open the matching thread (pending SQL deployment to Supabase).
 
+### 9. Fake Client Bot Widget vs. Server-Verified Turnstile & Honeypot
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Client-Only Bot Verification Bypass |
+| Impact | High |
+| Affected File | `js/app.js`, `functions/api/auth-email.js`, `server.js` |
+| Test Scenario | Automated client submits login or signup without executing browser bot verification or after manipulating local JS state. |
+
+#### How It Was Fixed
+Removed the decorative client reCAPTCHA box and replaced it with `loadAuthCaptchaConfig()` (`GET /api/auth-email`) + explicit Cloudflare Turnstile widget mounting (`mountTurnstileIfNeeded`) plus hidden honeypot `hp_check`, validated server-side via `verifyTurnstileToken()` (`verify_turnstile`, `signup_confirm`, `reset_password`).
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Auth screen mounts and requests `GET /api/auth-email` | Server returns `{ turnstileSiteKey }` without exposing secret keys. |
+| 2 | Client submits login/signup with missing or invalid `turnstileToken` | `handleAuthEmailRequest` invokes `verifyTurnstileToken()` against Cloudflare `siteverify`. |
+| 3 | Verification fails or honeypot field is populated | Server returns HTTP `403` and aborts auth action | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Automated auth attempts without a valid Turnstile token are rejected on the backend when Turnstile is configured.
+
+### 10. Deterministic Client Check-In PIN & Overridable `api_base`
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Client-Side Secret Computation & Clock/Origin Tampering |
+| Impact | High |
+| Affected File | `js/app.js`, `functions/api/shift-validate.js`, `supabase/giglet-supabase-complete.sql` |
+| Test Scenario | Student inspects bundle code to derive `generateCheckInCode(...)`, shifts device clock, or redirects `localStorage.g_api_base` to a rogue endpoint. |
+
+#### How It Was Fixed
+Deleted `generateCheckInCode` from `js/app.js` and removed the offline client fallback inside `confirmCheckIn()`. Check-In PINs are retrieved only by employers via `/api/shift-validate` (`get_pin`) / `get_employer_application_pins` RPC and validated exclusively on the server/database (`verify_pin` / `verify_application_checkin_pin` RPC) against server `Asia/Manila` windows with persistent throttle lockouts. `apiOrigin()` enforces `isAllowedApiOrigin()`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Tampered `localStorage.g_api_base` points to an untrusted host | `isAllowedApiOrigin()` rejects untrusted domains and falls back to same-origin. |
+| 2 | Student submits PIN in `confirmCheckIn()` | Client sends bearer token + `{ action: "verify_pin", gigId, applicationId, pin }` to `/api/shift-validate` (with database RPC `verify_application_checkin_pin` as fallback). |
+| 3 | Employer tries `verify_pin` without valid PIN or outside server PHT window | Server returns HTTP `403` / `429` without revealing or computing PINs in browser code | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Students cannot derive Check-In PINs from browser source, spoof their device clock, or hijack API routing.
+
+### 11. Private Residence Address & Exact GPS Coordinate Leak
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Sensitive Location Disclosure in Public Catalog |
+| Impact | High |
+| Affected File | `js/app.js`, `js/logic.js`, `supabase/giglet-supabase-complete.sql` |
+| Test Scenario | Anonymous visitor queries `SELECT * FROM gigs` via Supabase REST for a Private Residence gig. |
+
+#### How It Was Fixed
+`postGig` and `saveGigLoc` store only `[PRIVATE_VENUE]` in `gigs.location_address` and 2-decimal rounded coordinates in `gigs.lat`/`gigs.lng` when Private Residence is enabled. Exact `exact_address`, `exact_lat`, and `exact_lng` are written to `gig_private`, whose RLS policy limits reads to the gig owner, accepted/checked-in/completed workers on that gig, and admins.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Employer saves a Private Residence gig (`is_private_venue = true`) | `buildPublicLocationValue()` writes `"[PRIVATE_VENUE]"` and rounds `gigs.lat`/`gigs.lng` to 2 decimals. |
+| 2 | Exact street and coordinates upsert into `gig_private` | Protected behind RLS (`owner OR Accepted/Completed/Checked-in worker OR admin`). |
+| 3 | Unassigned/anonymous REST query fetches `gigs` | Receives only anonymized zone label and coarse coordinates | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Private home addresses and precise coordinates remain hidden from public catalogs and network payloads.
+
+### 12. Forged Moderation/Billing Tags via Public `/contact` & Config Probe Exposure
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Unauthenticated Message Prefix Spoofing & Server Config Disclosure |
+| Impact | High |
+| Affected File | `js/app.js`, `js/logic.js`, `functions/api/sms-verify.js`, `supabase/giglet-supabase-complete.sql` |
+| Test Scenario | Unauthenticated caller submits `[FEE_SETTLEMENT]` or `[ATTENDANCE_OVERRIDE]` through `/contact`, or polls `GET /api/sms-verify` for gateway metadata. |
+
+#### How It Was Fixed
+Public `/contact` messages and guest AI reports strip bracket prefixes via `sanitizePublicContactMessage()`. Authenticated moderation, billing settlement, wage dispute, appeal, and account deletion actions submit via `submit_structured_ticket` RPC (`SUPPORT_MESSAGE` triggers also restrict direct client escalation). `GET /api/sms-verify` returns only `{ ok: true, configured: boolean }`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Guest submits `[FEE_SETTLEMENT] Paid` in `/contact` | `sanitizePublicContactMessage()` strips `[FEE_SETTLEMENT]` before insert. |
+| 2 | Caller probes `GET /api/sms-verify` | Response omits internal secret flags and SMS gateway vendor fields | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Structured financial/dispute tags cannot be forged anonymously and public SMS configuration probes leak no backend topology.
+
+### 13. Parent/Guardian Portal Token Lookup, 1-Tap Revoke & File Verification
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Missing Consent Oversight Flow & Direct Unvalidated Storage Uploads |
+| Impact | High |
+| Affected File | `functions/api/guardian-consent.js`, `js/app.js`, `css/app.css` |
+| Test Scenario | Guardian attempts to verify upcoming minor shifts or revoke consent with a token, or submits an invalid file/non-matching extension during guardian approval. |
+
+#### How It Was Fixed
+Added `/api/guardian-consent` supporting signed guardian SMS OTP verification, strict 5MB size + JPEG/PNG/PDF magic-byte verification for uploads, parent portal `lookup` (`?token=` auto-query on `/parents`), and 1-tap `revoke` that deletes consent confirmation and notifies student/employers.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Guardian opens `/parents?token=<token>` or pastes token | `lookupGuardianPortal()` queries `/api/guardian-consent`, rendering student status and approved shift schedule. |
+| 2 | Guardian clicks 1-Tap Revoke | `/api/guardian-consent` validates token and clears active guardian approval server-side. |
+| 3 | Forged non-PDF/image payload or malformed token hits `/api/guardian-consent` | Returns HTTP `400` (`404` for unknown token) | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Guardians can inspect approved shifts, verify documents/OTP securely, and revoke consent in one tap.
+
+### 14. Third-Party Script Integrity (SRI), Version Pinning, Asset Delivery & WCAG 2.1 AA
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Supply-Chain SRI Hardening, Payload Compression & Accessibility Compliance |
+| Impact | Low |
+| Affected File | `index.html`, `server.js`, `js/app.js`, `css/app.css`, `js/i18n.js` |
+| Test Scenario | Unpinned `@supabase/supabase-js@2` CDN load without SRI hash, unminified JS/CSS responses, nested interactive elements, or missing keyboard focus containment inside modals. |
+
+#### How It Was Fixed
+Pinned `@supabase/supabase-js@2.49.4` and added `integrity` + `crossorigin="anonymous"` attributes to all external CDN scripts in `index.html`; added `esbuild` cached minification + `zlib` gzip compression for `/js/*.js` and `/css/*.css` in `server.js`; added body-level skip link, modal `aria-labelledby` + label binding + Tab trap, non-nested interactive controls, AA contrast classes, and `T()` localization.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Browser parses `index.html` script tags | Enforces SHA-384 `integrity` hashes against pinned CDN URLs. |
+| 2 | Client requests `/js/app.js` or `/css/app.css` with `Accept-Encoding: gzip` | Express responds with `Content-Encoding: gzip`, `Vary: Accept-Encoding`, and minified payload | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - External scripts are integrity-pinned, static bundles deliver minified/gzipped, and modal/landmark semantics meet WCAG 2.1 AA targets.
 

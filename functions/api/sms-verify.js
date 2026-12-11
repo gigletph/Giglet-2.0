@@ -10,13 +10,13 @@ const SB_PK = "sb_publishable_Pl1BXfn2IXsx3pQD3Ognqg_Ezx8ZApQ";
 const SMS_SEND_RL = new Map();
 const SMS_VERIFY_FAILS = new Map();
 
-function b64urlEncodeBytes(bytes) {
+export function b64urlEncodeBytes(bytes) {
   let bin = "";
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function b64urlDecodeBytes(str) {
+export function b64urlDecodeBytes(str) {
   const norm = String(str || "").replace(/-/g, "+").replace(/_/g, "/");
   const pad = norm + "=".repeat((4 - (norm.length % 4)) % 4);
   const bin = atob(pad);
@@ -30,32 +30,32 @@ async function importHmacKey(secret) {
   return crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
-async function hmacSha256Hex(secret, text) {
+export async function hmacSha256Hex(secret, text) {
   const key = await importHmacKey(secret);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(text || "")));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function timingSafeHexEqual(a, b) {
+export function timingSafeHexEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length || !a) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
 
-function generateSixDigitOtp() {
+export function generateSixDigitOtp() {
   const buf = new Uint32Array(1);
   crypto.getRandomValues(buf);
   return String(buf[0] % 1000000).padStart(6, "0");
 }
 
-function generateNonceHex() {
+export function generateNonceHex() {
   const buf = new Uint8Array(12);
   crypto.getRandomValues(buf);
   return [...buf].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function getSmsConfigStatus(env = {}) {
+export function getSmsConfigStatus(env = {}) {
   const semaphore = Boolean(String(env.SEMAPHORE_API_KEY || "").trim());
   const twilio = Boolean(
     String(env.TWILIO_ACCOUNT_SID || "").trim() &&
@@ -67,14 +67,10 @@ function getSmsConfigStatus(env = {}) {
   const hasServiceRole = Boolean(String(env.SUPABASE_SERVICE_ROLE_KEY || "").trim());
   return {
     configured: (semaphore || twilio || textbee) && hasSecret && hasServiceRole,
-    hasProvider: semaphore || twilio || textbee,
-    hasSecret,
-    hasServiceRole,
-    providers: { semaphore, twilio, textbee },
   };
 }
 
-async function sendRealSms({ local, e164, message, env }) {
+export async function sendRealSms({ local, e164, message, env }) {
   const errors = [];
 
   if (String(env.SEMAPHORE_API_KEY || "").trim()) {
@@ -197,16 +193,12 @@ export async function handleSmsVerifyRequest(request, env, bodyOverride = null) 
   }
 
   if (!status.configured) {
-    const missing = [];
-    if (!status.hasProvider) missing.push("SEMAPHORE_API_KEY (or TWILIO_* / TEXTBEE_*)");
-    if (!status.hasSecret) missing.push("SMS_OTP_SECRET");
-    if (!status.hasServiceRole) missing.push("SUPABASE_SERVICE_ROLE_KEY");
     return {
       status: 503,
       body: {
         ok: false,
         configured: false,
-        error: `Real SMS OTP is not yet configured on this server (missing ${missing.join(", ")}).`,
+        error: "SMS verification gateway is not configured on this server.",
       },
     };
   }
