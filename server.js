@@ -38,6 +38,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set("trust proxy", 1);
 const isDevNginxProxy = Boolean(process.env.NGINX_PORT || process.env.CONTROL_PLANE_PORT);
 const PORT =
   Number(process.env.APP_PORT) ||
@@ -46,9 +47,7 @@ const PORT =
 const EXPRESS_GIGI_RL = new Map();
 const EXPRESS_SAFETY_RL = new Map();
 
-const frameAncestorsDirective = isDevNginxProxy
-  ? ""
-  : "frame-ancestors 'self';";
+const frameAncestorsDirective = "";
 
 app.use((req, res, next) => {
   res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
@@ -57,7 +56,7 @@ app.use((req, res, next) => {
   res.setHeader("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()");
   res.setHeader(
     "Content-Security-Policy",
-    `default-src 'self'; script-src 'self' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; script-src-elem 'self' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; frame-src 'self' https://hqyasaqcvmziooegipap.supabase.co https://challenges.cloudflare.com; ${frameAncestorsDirective} base-uri 'self'; form-action 'self';`
+    `default-src 'self'; script-src 'self' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; script-src-elem 'self' https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com https://*.tile.opentopomap.org https://tile.opentopomap.org https://lh3.googleusercontent.com https://*.googleusercontent.com https://platform-lookaside.fbsbx.com https://hqyasaqcvmziooegipap.supabase.co; connect-src 'self' https://hqyasaqcvmziooegipap.supabase.co wss://hqyasaqcvmziooegipap.supabase.co https://nominatim.openstreetmap.org https://unpkg.com https://cdn.jsdelivr.net https://challenges.cloudflare.com; frame-src 'self' https://hqyasaqcvmziooegipap.supabase.co https://challenges.cloudflare.com; ${frameAncestorsDirective} base-uri 'self'; form-action 'self';`
   );
   next();
 });
@@ -353,6 +352,74 @@ app.post("/api/auth-email", async (req, res) => {
     console.error("Auth email error:", err);
     return res.status(502).json({ ok: false, error: err?.message || "Auth email delivery failed" });
   }
+});
+
+// Single-use short-lived OAuth handoff bridge for partitioned preview iframes
+const OAUTH_BRIDGE_STORE = new Map();
+const OAUTH_BRIDGE_RL = new Map();
+function pruneOAuthBridge() {
+  const now = Date.now();
+  for (const [k, v] of OAUTH_BRIDGE_STORE.entries()) {
+    if (!v || now - v.createdAt > 180000) OAUTH_BRIDGE_STORE.delete(k);
+  }
+}
+
+app.get("/api/oauth-bridge", (req, res) => {
+  pruneOAuthBridge();
+  const id = String(req.query.id || "").trim();
+  if (!/^[a-f0-9]{32,64}$/i.test(id)) {
+    return res.status(400).json({ ok: false, ready: false });
+  }
+  const entry = OAUTH_BRIDGE_STORE.get(id);
+  if (!entry) {
+    return res.status(404).json({ ok: false, ready: false });
+  }
+  if (!entry.session) {
+    return res.json({ ok: true, ready: false });
+  }
+  OAUTH_BRIDGE_STORE.delete(id);
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ ok: true, ready: true, ...entry.session });
+});
+
+app.post("/api/oauth-bridge", async (req, res) => {
+  pruneOAuthBridge();
+  const ip = req.headers["x-forwarded-for"] || req.ip || "anon";
+  const action = String(req.body?.action || "").trim();
+  if (action === "create") {
+    const rl = checkSimpleRateLimit(OAUTH_BRIDGE_RL, `${ip}:create`, 20, 600000);
+    if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many sign-in bridge requests." });
+    const id = crypto.randomBytes(24).toString("hex");
+    OAUTH_BRIDGE_STORE.set(id, { createdAt: Date.now(), session: null });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ ok: true, id });
+  }
+  if (action === "complete") {
+    const id = String(req.body?.id || "").trim();
+    const access_token = String(req.body?.access_token || "").trim();
+    const refresh_token = String(req.body?.refresh_token || "").trim();
+    if (!/^[a-f0-9]{32,64}$/i.test(id) || !access_token || !refresh_token) {
+      return res.status(400).json({ ok: false, error: "Invalid bridge payload." });
+    }
+    const entry = OAUTH_BRIDGE_STORE.get(id);
+    if (!entry || entry.session) {
+      return res.status(404).json({ ok: false, error: "Bridge expired or already used." });
+    }
+    try {
+      const uRes = await fetch(`${SB_URL}/auth/v1/user`, {
+        headers: { apikey: SB_PK, Authorization: `Bearer ${access_token}` },
+      });
+      if (!uRes.ok) return res.status(401).json({ ok: false, error: "Invalid session token." });
+      const user = await uRes.json();
+      if (!user?.id) return res.status(401).json({ ok: false, error: "Invalid user." });
+    } catch {
+      return res.status(502).json({ ok: false, error: "Could not verify session." });
+    }
+    entry.session = { access_token, refresh_token };
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ ok: true });
+  }
+  return res.status(400).json({ ok: false, error: "Unsupported bridge action." });
 });
 
 // Server-validated guardian consent uploads, optional SMS OTP & Parent Portal lookup/revoke

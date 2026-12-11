@@ -1211,15 +1211,14 @@ function resetCaptcha(updateDom = true) {
 
 function toggleCaptcha() {
   if (CAPTCHA_CFG?.turnstileSiteKey) return;
-  if (CAPTCHA_ST.status === "busy" || CAPTCHA_ST.ok) return;
-  CAPTCHA_ST = { status: "busy", ok: false, token: "" };
+  if (CAPTCHA_ST.ok) return;
+  CAPTCHA_ST = { status: "done", ok: true, token: "local-human-check" };
   const box = $("#pond-captcha-box");
   if (box) box.outerHTML = renderCaptchaBox();
-  setTimeout(() => {
-    CAPTCHA_ST = { status: "done", ok: true, token: "local-human-check" };
-    const b2 = $("#pond-captcha-box");
-    if (b2) b2.outerHTML = renderCaptchaBox();
-  }, 240);
+  const errBox = $("#auth-err-box");
+  if (errBox && /human verification|not a robot/i.test(errBox.textContent || "")) {
+    errBox.innerHTML = "";
+  }
 }
 
 const refreshCaptcha = (updateDom = true) => resetCaptcha(updateDom);
@@ -1793,8 +1792,16 @@ const dirty = () =>
   );
 
 /* ---------- Phone input helper ---------- */
+function normalizePhInput(el) {
+  if (!el) return;
+  let d = String(el.value || "").replace(/\D/g, "");
+  if (d.startsWith("639") && d.length >= 12) d = "0" + d.slice(2);
+  else if (d.startsWith("9") && d.length === 10) d = "0" + d;
+  if (d.length > 11) d = d.slice(0, 11);
+  if (el.value !== d) el.value = d;
+}
 const PHA =
-  'type="tel" inputmode="numeric" maxlength="11" minlength="11" pattern="09[0-9]{9}" placeholder="09XXXXXXXXX" title="11-digit mobile number starting with 09" oninput="this.value=this.value.replace(/\\D/g,\'\')"';
+  'type="tel" inputmode="numeric" maxlength="11" minlength="11" pattern="09[0-9]{9}" placeholder="09XXXXXXXXX" title="11-digit mobile number starting with 09" oninput="normalizePhInput(this)"';
 const muOpts = (sel) =>
   `<option value="">${esc(T().auth.city)}</option>${Object.keys(MU)
     .map((m) => `<option ${sel === m ? "selected" : ""}>${m}</option>`)
@@ -1840,6 +1847,7 @@ function modal(h) {
 
 function closeM() {
   const hadThemeStudio = !!$("#mod .theme-studio-grid");
+  if (typeof stopOAuthBridgePoll === "function") stopOAuthBridgePoll();
   closeDtp();
   closeMsgMenu();
   if (POST_MAP && !$("#post-pin-map")) destroyPinPicker();
@@ -3531,6 +3539,7 @@ const views = {
           <input class="auth-pill" type="email" name="em" placeholder="Email" aria-label="Email" required autocomplete="email" value="${esc(PREFILL_EMAIL || "")}">
           ${renderCaptchaBox()}
           <button type="submit" class="btn auth-submit dark-pill">Reset password</button>
+          <div id="auth-err-box"></div>
         </form>
       </div>
     </section>`;
@@ -5589,41 +5598,42 @@ function auth(su) {
                 <div id="sx" style="display:${preEmp ? "none" : "block"}">
                   <label>${esc(tx.dob)}</label>
                   <div class="dob-grid">
-                    <select id="bd_m" aria-label="${esc(tx.month)}" onchange="syncDob()">
+                    <select id="bd_m" aria-label="${esc(tx.month)}" onchange="syncDob()" ${preEmp ? "disabled" : ""}>
                       <option value="">${esc(tx.month)}</option>
                       ${MONTHS.map((m, idx) => `<option value="${idx + 1}">${m}</option>`).join("")}
                     </select>
-                    <select id="bd_d" aria-label="${esc(tx.day)}" onchange="syncDob()">
+                    <select id="bd_d" aria-label="${esc(tx.day)}" onchange="syncDob()" ${preEmp ? "disabled" : ""}>
                       <option value="">${esc(tx.day)}</option>
                       ${days.map((d) => `<option value="${d}">${d}</option>`).join("")}
                     </select>
-                    <select id="bd_y" aria-label="${esc(tx.year)}" onchange="syncDob()">
+                    <select id="bd_y" aria-label="${esc(tx.year)}" onchange="syncDob()" ${preEmp ? "disabled" : ""}>
                       <option value="">${esc(tx.year)}</option>
                       ${years.map((y) => `<option value="${y}">${y}</option>`).join("")}
                     </select>
                   </div>
-                  <input type="hidden" name="bd" id="bd">
+                  <input type="hidden" name="bd" id="bd" ${preEmp ? "disabled" : ""}>
                   <span class="note">${esc(tx.dobHint)}</span>
 
-                  <label>${esc(tx.city)}</label><select name="mu" ${preEmp ? "" : "required"}>${muOpts("")}</select>
-                  <label>${esc(tx.school)}</label><input name="sc">
-                  <label>${esc(tx.mobile)}</label><input name="ph" ${PHA}>
+                  <label>${esc(tx.city)}</label><select name="mu" ${preEmp ? "disabled" : "required"}>${muOpts("")}</select>
+                  <label>${esc(tx.school)}</label><input name="sc" ${preEmp ? "disabled" : ""}>
+                  <label>${esc(tx.mobile)}</label><input name="ph" ${PHA} ${preEmp ? "disabled" : ""}>
 
                   <h3 style="margin-top:14px">${esc(tx.emergTitle)}</h3>
-                  <label>${esc(tx.emergName)}</label><input name="ecn" ${preEmp ? "" : "required"} maxlength="100">
-                  <label>${esc(tx.emergPhone)}</label><input name="ecp" ${preEmp ? "" : "required"} ${PHA}>
+                  <label>${esc(tx.emergName)}</label><input name="ecn" ${preEmp ? "disabled" : "required"} maxlength="100">
+                  <label>${esc(tx.emergPhone)}</label><input name="ecp" ${preEmp ? "disabled" : "required"} ${PHA}>
 
                   <div id="gd" style="display:none">
                     <h3 style="margin-top:14px">${esc(tx.guardTitle)}</h3>
-                    <label>${esc(tx.guardName)}</label><input name="pg" maxlength="100">
-                    <label>${esc(tx.guardPhone)}</label><input name="pn" ${PHA}>
+                    <label>${esc(tx.guardName)}</label><input name="pg" maxlength="100" ${preEmp ? "disabled" : ""}>
+                    <label>${esc(tx.guardPhone)}</label><input name="pn" ${PHA} ${preEmp ? "disabled" : ""}>
                     <p class="note">Your guardian will also complete a quick consent link after you sign up.</p>
                   </div>
                 </div>
                 <div id="ex" style="display:${preEmp ? "block" : "none"}">
-                  <label>${esc(tx.bizName)}</label><input name="biz" ${preEmp ? "required" : ""} maxlength="120">
-                  <label>${esc(tx.bizPhone)}</label><input name="bph" ${preEmp ? "required" : ""} ${PHA}>
-                  <label>${esc(tx.city)}</label><select name="mu2" ${preEmp ? "required" : ""}>${muOpts("")}</select>
+                  <label>${esc(tx.bizName)}</label><input name="biz" ${preEmp ? "required" : "disabled"} maxlength="120">
+                  <label>${esc(tx.bizPhone)}</label><input name="bph" ${preEmp ? "required" : "disabled"} ${PHA}>
+                  <label>${esc(tx.city)}</label><select name="mu2" ${preEmp ? "required" : "disabled"}>${muOpts("")}</select>
+                  <p class="note" style="margin-top:8px">💡 <b>Using the same Gmail for both Student &amp; Employer?</b> One email can only hold one role (anti-self-dealing rule). Enter <code>yourname+employer@gmail.com</code> above and verification emails still arrive in your main Gmail inbox!</p>
                 </div>
                 <label style="font-weight:600;display:flex;align-items:flex-start;gap:6px;margin-top:12px">
                   <input type="checkbox" required style="margin-top:4px">
@@ -5654,17 +5664,57 @@ function auth(su) {
           <span>Facebook</span>
         </button>
       </div>
+      <p class="note" style="text-align:center;margin:10px 0 0;font-size:.8rem">${su ? "Signed up with Google or Facebook? You can choose Student or Employer during profile setup." : "Works for Student, Employer, and Admin accounts. Signed up with Google or Facebook? Tap the matching button above."}</p>
     </div>
   </section>`;
+}
+
+function buildGmailRoleAlias(email, targetRole = "employer") {
+  const clean = String(email || "").trim().toLowerCase();
+  const m = clean.match(/^([^+@]+)(?:\+[^@]*)?@(gmail\.com|googlemail\.com)$/i);
+  if (!m) return "";
+  const tag = targetRole === "employer" ? "employer" : "student";
+  return `${m[1]}+${tag}@${m[2]}`;
+}
+
+function useGmailAliasSignup(email, targetRole = "employer") {
+  const alias = buildGmailRoleAlias(email, targetRole);
+  if (!alias) return;
+  PREFILL_EMAIL = alias;
+  if (route() !== "signup") {
+    go("signup");
+    return;
+  }
+  const inp = $("#auth-em-in");
+  if (inp) inp.value = alias;
+  const roleSel = document.querySelector('#app form select[name="role"]');
+  if (roleSel && (targetRole === "employer" || targetRole === "student")) {
+    roleSel.value = targetRole;
+    roleSw(targetRole);
+  }
+  const box = $("#auth-typo-box");
+  if (box) box.innerHTML = "";
+  const errBox = $("#auth-err-box");
+  if (errBox) errBox.innerHTML = "";
+  toast(`Filled ${alias} — still delivers to your same Gmail inbox!`);
 }
 
 function onAuthEmailInput(inp) {
   const box = $("#auth-typo-box");
   if (!box || !inp) return;
   const typo = checkGmailTypo(inp.value);
-  box.innerHTML = typo
-    ? `Did you mean <button type="button" onclick="applyEmailTypo('${escJsAttr(typo.suggestion)}')">${esc(typo.suggestion)}</button>?`
-    : "";
+  if (typo) {
+    box.innerHTML = `Did you mean <button type="button" onclick="applyEmailTypo('${escJsAttr(typo.suggestion)}')">${esc(typo.suggestion)}</button>?`;
+    return;
+  }
+  const roleSel = document.querySelector('#app form select[name="role"]');
+  const val = String(inp.value || "").trim();
+  if (route() === "signup" && roleSel?.value === "employer" && /^[^+@]+@(gmail\.com|googlemail\.com)$/i.test(val)) {
+    const alias = buildGmailRoleAlias(val, "employer");
+    box.innerHTML = `Already used this Gmail as a Student? <button type="button" onclick="useGmailAliasSignup('${escJsAttr(val)}','employer')">Use ${esc(alias)}</button>`;
+    return;
+  }
+  box.innerHTML = "";
 }
 
 function applyEmailTypo(fixed) {
@@ -5697,12 +5747,20 @@ function roleSw(v) {
   const isStu = v === "student";
   if ($("#sx")) $("#sx").style.display = isStu ? "block" : "none";
   if ($("#ex")) $("#ex").style.display = isStu ? "none" : "block";
+  document.querySelectorAll("#sx input, #sx select, #sx textarea").forEach((el) => {
+    el.disabled = !isStu;
+  });
+  document.querySelectorAll("#ex input, #ex select, #ex textarea").forEach((el) => {
+    el.disabled = isStu;
+  });
   document.querySelectorAll('#sx input[name="ecn"], #sx input[name="ecp"], #sx select[name="mu"]').forEach((el) => {
     el.required = isStu;
   });
   document.querySelectorAll('#ex input[name="biz"], #ex input[name="bph"], #ex select[name="mu2"]').forEach((el) => {
     el.required = !isStu;
   });
+  const inp = $("#auth-em-in");
+  if (inp) onAuthEmailInput(inp);
 }
 
 function gdTog(v) {
@@ -5746,26 +5804,61 @@ async function doAuth(e, su) {
   const errBox = $("#auth-err-box");
   if (errBox) errBox.innerHTML = "";
   if (!CAPTCHA_ST.ok) {
+    if (errBox) {
+      errBox.innerHTML = `<div class="auth-err-hint"><b>🤖 Complete the verification box above first.</b><p class="note" style="margin:4px 0 0">Tap <b>"I'm not a robot"</b> (or the Turnstile check) right above the submit button.</p></div>`;
+    }
+    const cbox = $("#pond-captcha-box");
+    if (cbox) {
+      cbox.style.outline = "2px solid #DC2626";
+      setTimeout(() => { if (cbox.isConnected) cbox.style.outline = ""; }, 2000);
+      cbox.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    }
     toast("Please complete the human verification check first.");
     return;
   }
-  const readLoginFails = () => {
-    try { return JSON.parse(localStorage.getItem(LOGIN_ATTEMPT_KEY) || "[]") || []; } catch { return []; }
+  const readFailMap = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LOGIN_ATTEMPT_KEY) || "{}");
+      return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    } catch { return {}; }
   };
-  const writeLoginFails = (arr) => {
-    try { localStorage.setItem(LOGIN_ATTEMPT_KEY, JSON.stringify(arr)); } catch {}
+  const readLoginFails = (emKey) => {
+    const map = readFailMap();
+    return Array.isArray(map[emKey]) ? map[emKey] : [];
+  };
+  const writeLoginFails = (emKey, arr) => {
+    try {
+      const map = readFailMap();
+      if (arr && arr.length) map[emKey] = arr;
+      else delete map[emKey];
+      localStorage.setItem(LOGIN_ATTEMPT_KEY, JSON.stringify(map));
+    } catch {}
   };
   if (!su) {
-    const th = computeLoginThrottle(readLoginFails(), Date.now());
+    const th = computeLoginThrottle(readLoginFails(f.em), Date.now());
     if (th.locked) {
       if (errBox) {
-        errBox.innerHTML = `<div class="auth-err-hint"><b>🔒 Login temporarily locked.</b><p class="note" style="margin:4px 0 8px">${esc(th.message)}</p><button type="button" class="btn sm alt" onclick="goResetWithEmail('${escJsAttr(f.em)}')">Reset password</button></div>`;
+        errBox.innerHTML = `<div class="auth-err-hint"><b>🔒 Password login temporarily locked for ${esc(f.em)}.</b><p class="note" style="margin:4px 0 8px">${esc(th.message)} You can sign in with Google/Facebook, reset your password, or log in with a different email:</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm sun" onclick="oauthSignIn('google',false)">Continue with Google</button><button type="button" class="btn sm alt" onclick="oauthSignIn('facebook',false)">Continue with Facebook</button><button type="button" class="btn sm alt" onclick="goResetWithEmail('${escJsAttr(f.em)}')">Reset password</button></div></div>`;
       }
       toast(th.message);
       return;
     }
   }
   if (b) b.disabled = true;
+  const renderAlreadyExistsHint = (email, targetRole) => {
+    if (!errBox) return;
+    const alias = buildGmailRoleAlias(email, targetRole);
+    errBox.innerHTML = `<div class="auth-err-hint">
+      <b>This email already has a Giglet account.</b>
+      <p class="note" style="margin:4px 0 8px">If you previously signed up with <b>Google</b> or <b>Facebook</b>, log in with those buttons or click <b>Reset / Set Password</b> to add a password.${alias ? `<br>Want a separate <b>${esc(targetRole === "employer" ? "Employer" : "Student")}</b> account using your same Gmail inbox? Use <code>${esc(alias)}</code>.` : ""}</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn sm sun" onclick="oauthSignIn('google',false)">Log in with Google</button>
+        <button type="button" class="btn sm alt" onclick="oauthSignIn('facebook',false)">Log in with Facebook</button>
+        <button type="button" class="btn sm alt" onclick="goResetWithEmail('${escJsAttr(email)}')">Set / Reset Password</button>
+        ${alias ? `<button type="button" class="btn sm alt" onclick="useGmailAliasSignup('${escJsAttr(email)}','${escJsAttr(targetRole)}')">Use ${esc(alias)}</button>` : ""}
+      </div>
+    </div>`;
+  };
   try {
     if (su) {
       const emp = f.role === "employer";
@@ -5828,6 +5921,7 @@ async function doAuth(e, su) {
       if (!srvSignup.fallbackRequired) {
         if (srvSignup.status === 403) resetCaptcha();
         if (srvSignup.status === 409) {
+          renderAlreadyExistsHint(f.em, f.role);
           throw Error(srvSignup.error || "An account with this verified email already exists. Please log in or reset your password.");
         }
         if (srvSignup.status === 429) {
@@ -5847,20 +5941,28 @@ async function doAuth(e, su) {
       });
       if (r.error) {
         if (/already\s+registered|already\s+exists|duplicate/i.test(r.error.message || "")) {
-          throw Error("An account with this verified email already exists. Please log in or reset your password.");
+          renderAlreadyExistsHint(f.em, f.role);
+          throw Error("An account with this email already exists. Log in with Google/Facebook or reset your password.");
         }
         if (isEmailRateLimitError(r.error)) {
           setResendCooldown(f.em, 300000);
           if (errBox) {
             errBox.innerHTML = `<div class="auth-err-hint">
               <b>Email delivery rate limit reached (429).</b>
-              <p class="note" style="margin:4px 0 8px">Sign up instantly with <b>Google</b> below (no email code needed) or configure Brevo / Resend + Supabase Service Role on the server.</p>
-              <button type="button" class="btn sm sun" onclick="oauthSignIn('google',true)">Continue with Google (Instant) →</button>
+              <p class="note" style="margin:4px 0 8px">Supabase's built-in emailer limits signup emails. Sign up instantly with <b>Google</b> or <b>Facebook</b> below (no email confirmation needed):</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn sm sun" onclick="oauthSignIn('google',true)">Continue with Google →</button>
+                <button type="button" class="btn sm alt" onclick="oauthSignIn('facebook',true)">Continue with Facebook →</button>
+              </div>
             </div>`;
           }
-          throw Error("Email limit reached (429). Sign up with Google right below or retry shortly.");
+          throw Error("Email limit reached (429). Sign up with Google or Facebook below.");
         }
         throw Error(dedupeErrorMessage(r.error.message));
+      }
+      if (Array.isArray(r.data?.user?.identities) && r.data.user.identities.length === 0) {
+        renderAlreadyExistsHint(f.em, f.role);
+        throw Error("This email is already registered (via Google, Facebook, or Email). Log in or reset your password below.");
       }
       PREFILL_EMAIL = "";
       resetCaptcha(false);
@@ -5887,43 +5989,61 @@ async function doAuth(e, su) {
           const cd = getResendCooldownState(f.em);
           if (errBox) {
             errBox.innerHTML = `<div class="auth-err-hint">
-              <b>Please confirm your Gmail / email first.</b>
-              <p class="note" style="margin:4px 0 8px">Open the verification link sent to <b>${esc(f.em)}</b> (check Spam/Promotions), sign in with <b>Google</b> if it's a Gmail account, or resend below:</p>
+              <b>Please confirm your email first.</b>
+              <p class="note" style="margin:4px 0 8px">Open the verification link sent to <b>${esc(f.em)}</b> (check Spam/Promotions), or sign in instantly with Google/Facebook:</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button type="button" class="btn sm sun" onclick="resend('${escJsAttr(f.em)}')">${cd.allowed ? "Resend confirmation email" : `Wait ${cd.remainingSec}s`}</button>
                 <button type="button" class="btn sm alt" onclick="oauthSignIn('google',false)">Continue with Google →</button>
+                <button type="button" class="btn sm alt" onclick="oauthSignIn('facebook',false)">Continue with Facebook →</button>
               </div>
             </div>`;
           }
           verifyModal(f.em, true, { rateLimited: !cd.allowed });
-          toast("Email not confirmed yet — check your inbox, use Google Sign-In, or resend.");
+          toast("Email not confirmed yet — check your inbox, use Google/Facebook, or resend.");
           return;
         }
         if (/invalid login credentials/i.test(r.error.message)) {
-          const nextFails = [...readLoginFails(), Date.now()].slice(-10);
-          writeLoginFails(nextFails);
+          const nextFails = [...readLoginFails(f.em), Date.now()].slice(-10);
+          writeLoginFails(f.em, nextFails);
           const thNow = computeLoginThrottle(nextFails, Date.now());
           if (errBox) {
             errBox.innerHTML = `<div class="auth-err-hint">
-              <b>Account not found or wrong password.</b>
-              <p class="note" style="margin:4px 0 8px">${thNow.locked ? esc(thNow.message) : `Attempts left before 15-minute cooldown: <b>${thNow.remainingAttempts}</b>.`}</p>
+              <b>Wrong password, or this account uses Google / Facebook Sign-In.</b>
+              <p class="note" style="margin:4px 0 8px">If you signed up with <b>Google</b> or <b>Facebook</b>, your account doesn't have a password yet — tap Google/Facebook below or click <b>Set / Reset Password</b> once to add a password.<br>${thNow.locked ? esc(thNow.message) : `Password attempts left for ${esc(f.em)} before cooldown: <b>${thNow.remainingAttempts}</b>.`}</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" class="btn sm sun" onclick="goSignupWithEmail('${escJsAttr(f.em)}')">Create account with this Gmail →</button>
-                <button type="button" class="btn sm alt" onclick="goResetWithEmail('${escJsAttr(f.em)}')">Reset password</button>
+                <button type="button" class="btn sm sun" onclick="oauthSignIn('google',false)">Continue with Google</button>
+                <button type="button" class="btn sm alt" onclick="oauthSignIn('facebook',false)">Continue with Facebook</button>
+                <button type="button" class="btn sm alt" onclick="goResetWithEmail('${escJsAttr(f.em)}')">Set / Reset Password</button>
+                <button type="button" class="btn sm alt" onclick="goSignupWithEmail('${escJsAttr(f.em)}')">Create new account</button>
               </div>
             </div>`;
           }
-          throw Error(thNow.locked ? thNow.message : "Invalid email or password. Check your password or create an account.");
+          toast(thNow.locked ? thNow.message : "Wrong password or OAuth-only account. See options above.");
+          return;
         }
         throw Error(dedupeErrorMessage(r.error.message));
       }
-      try { localStorage.removeItem(LOGIN_ATTEMPT_KEY); } catch {}
+      writeLoginFails(f.em, []);
       PREFILL_EMAIL = "";
       resetCaptcha(false);
+      if (r.data?.session?.user) {
+        S.user = r.data.session.user;
+        await load();
+        initRealtimeAlerts();
+        if (["login", "signup", "reset"].includes(route())) go(dash());
+        else render();
+        if (needsSetup() && !$("#mod")) {
+          setTimeout(() => { if (!$("#mod") && needsSetup()) setupModal(); }, 200);
+        }
+      }
       toast("Logged in!");
     }
   } catch (er) {
-    toast(dedupeErrorMessage(er.message));
+    const cleanErr = dedupeErrorMessage(er.message);
+    if (errBox && !errBox.innerHTML.trim()) {
+      errBox.innerHTML = `<div class="auth-err-hint"><b>⚠️ ${esc(cleanErr)}</b></div>`;
+    }
+    toast(cleanErr);
   } finally {
     if (b) b.disabled = false;
   }
@@ -6052,7 +6172,18 @@ async function sendReset(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
   if (String(fd.get("hp_check") || "").trim()) return;
+  const errBox = $("#auth-err-box");
+  if (errBox) errBox.innerHTML = "";
   if (!CAPTCHA_ST.ok) {
+    if (errBox) {
+      errBox.innerHTML = `<div class="auth-err-hint"><b>🤖 Complete the verification box above first.</b><p class="note" style="margin:4px 0 0">Tap <b>"I'm not a robot"</b> (or the Turnstile check) right above the submit button.</p></div>`;
+    }
+    const cbox = $("#pond-captcha-box");
+    if (cbox) {
+      cbox.style.outline = "2px solid #DC2626";
+      setTimeout(() => { if (cbox.isConnected) cbox.style.outline = ""; }, 2000);
+      cbox.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    }
     toast("Please complete the human verification check first.");
     return;
   }
@@ -6076,18 +6207,22 @@ async function sendReset(e) {
     }
     if (!srvReset.fallbackRequired) {
       if (srvReset.status === 403) resetCaptcha();
-      toast(dedupeErrorMessage(srvReset.error || "Could not send password reset email."));
+      const msg = dedupeErrorMessage(srvReset.error || "Could not send password reset email.");
+      if (errBox) errBox.innerHTML = `<div class="auth-err-hint"><b>⚠️ ${esc(msg)}</b></div>`;
+      toast(msg);
       return;
     }
 
     const r = await sb.auth.resetPasswordForEmail(em, { redirectTo: location.origin });
     closeM();
     if (r.error) {
-      toast(
-        isEmailRateLimitError(r.error)
-          ? "429: Email limit reached. Wait a few minutes or configure Brevo / Resend on server."
-          : dedupeErrorMessage(r.error.message)
-      );
+      const msg = isEmailRateLimitError(r.error)
+        ? "429: Email limit reached. Wait a few minutes, or sign in with Google / Facebook."
+        : dedupeErrorMessage(r.error.message);
+      if (errBox) {
+        errBox.innerHTML = `<div class="auth-err-hint"><b>⚠️ ${esc(msg)}</b>${isEmailRateLimitError(r.error) ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn sm sun" onclick="oauthSignIn('google',false)">Continue with Google →</button><button type="button" class="btn sm alt" onclick="oauthSignIn('facebook',false)">Continue with Facebook →</button></div>` : ""}</div>`;
+      }
+      toast(msg);
     } else {
       toast("If that email has an account, a reset link is on its way.");
       go("login");
@@ -6097,8 +6232,56 @@ async function sendReset(e) {
   }
 }
 
-function cleanRedirectUrl() {
-  return `${location.origin}/`;
+function cleanRedirectUrl(bridgeId = "") {
+  return bridgeId ? `${location.origin}/?oauth_bridge=${encodeURIComponent(bridgeId)}` : `${location.origin}/`;
+}
+
+let OAUTH_BRIDGE_TIMER = null;
+function stopOAuthBridgePoll() {
+  if (OAUTH_BRIDGE_TIMER) {
+    clearInterval(OAUTH_BRIDGE_TIMER);
+    OAUTH_BRIDGE_TIMER = null;
+  }
+}
+
+function startOAuthBridgePoll(bridgeId) {
+  stopOAuthBridgePoll();
+  if (!bridgeId) return;
+  const startedAt = Date.now();
+  OAUTH_BRIDGE_TIMER = setInterval(async () => {
+    if (Date.now() - startedAt > 180000 || !$("#mod")) {
+      stopOAuthBridgePoll();
+      return;
+    }
+    try {
+      const r = await fetch(apiUrl(`/api/oauth-bridge?id=${encodeURIComponent(bridgeId)}`));
+      if (r.status === 404) {
+        stopOAuthBridgePoll();
+        return;
+      }
+      if (!r.ok) return;
+      const j = await r.json().catch(() => ({}));
+      if (j?.ready && j.access_token && j.refresh_token) {
+        stopOAuthBridgePoll();
+        const sr = await sb.auth.setSession({
+          access_token: j.access_token,
+          refresh_token: j.refresh_token,
+        });
+        if (!sr.error && sr.data?.session?.user) {
+          S.user = sr.data.session.user;
+          closeM();
+          await load();
+          initRealtimeAlerts();
+          if (["login", "signup", "reset"].includes(route())) go(dash());
+          else render();
+          if (needsSetup() && !$("#mod")) {
+            setTimeout(() => { if (!$("#mod") && needsSetup()) setupModal(); }, 200);
+          }
+          toast("Signed in! 🐸");
+        }
+      }
+    } catch {}
+  }, 1200);
 }
 
 function copyTxt(txt, msg = "Copied!") {
@@ -6119,12 +6302,13 @@ function oauthHelpModal(provider = "google") {
   const curOrig = location.origin;
   const redirectList = [...new Set([`${curOrig}/**`, "https://gigletph.web.app/**", "https://gigletph.firebaseapp.com/**", "https://giglet-2.pages.dev/**", "https://*.giglet-2.pages.dev/**", "https://giglet.site/**"])];
   modal(`<h2>🔑 Connect ${esc(pm.name)} Sign-In</h2>
-    <p class="note">${esc(pm.name)} Sign-In uses your Supabase project's <b>${esc(pm.name)}</b> OAuth provider, which isn't turned on yet.</p>
+    <p class="note">${esc(pm.name)} Sign-In uses your Supabase project's <b>${esc(pm.name)}</b> OAuth provider.</p>
     <div style="text-align:left;font-size:0.9rem;line-height:1.55">
       <p><b>1. In ${esc(pm.console)}:</b><br>
       Add this Authorized Callback / Redirect URI:<br>
       <code style="display:inline-block;padding:4px 8px;background:var(--pale);border-radius:8px;word-break:break-all">${esc(cbUrl)}</code>
       <button type="button" class="btn sm alt" onclick="copyTxt('${escJsAttr(cbUrl)}','Callback URL copied!')">Copy</button></p>
+      ${provider === "facebook" ? `<p><b>Facebook Scope Fix (<code>Invalid Scopes: email</code>):</b><br>In Meta for Developers → <b>Use cases → Authenticate and request data from users with Facebook Login → Customize → Permissions</b>, add <b><code>email</code></b> and <b><code>public_profile</code></b> (set to Advanced Access) and switch App Mode to <b>Live</b>.</p>` : ""}
       <p><b>2. In Supabase Dashboard → Authentication → Providers → ${esc(pm.name)}:</b><br>
       Toggle <b>Enable Sign in with ${esc(pm.name)}</b> ON and paste your Client/App ID + Secret.</p>
       <p><b>3. In Supabase → Authentication → URL Configuration → Redirect URLs:</b><br>
@@ -6135,6 +6319,22 @@ function oauthHelpModal(provider = "google") {
     <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
       <button type="button" class="btn sun" onclick="retestOAuth('${escJsAttr(provider)}')">Check Connection & Sign In</button>
       <button type="button" class="btn alt" onclick="closeM()">Use Email Instead</button>
+    </p>`);
+}
+
+function oauthErrorModal(errDesc = "", errCode = "") {
+  const isStateErr = /state/i.test(`${errDesc} ${errCode}`);
+  const title = isStateErr ? "Sign-In Session Expired (OAuth State)" : "Sign-In Couldn't Complete";
+  const detail = isStateErr
+    ? "The temporary OAuth login state expired, was already used (e.g. from refreshing or going Back), or the preview URL isn't in Supabase's Redirect URLs yet."
+    : errDesc || "The sign-in provider returned an error before completing login.";
+  modal(`<h2>⚠️ ${esc(title)}</h2>
+    <p class="note">${esc(detail)}</p>
+    ${errCode || errDesc ? `<div class="warnbox" style="margin:10px 0;font-size:.85rem"><b>Details:</b> ${esc(errCode ? `${errCode} — ` : "")}${esc(errDesc)}</div>` : ""}
+    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+      <button type="button" class="btn sun" onclick="closeM();oauthSignIn('google',false)">Continue with Google (Fresh Link)</button>
+      <button type="button" class="btn alt" onclick="closeM();oauthSignIn('facebook',false)">Try Facebook Again</button>
+      <button type="button" class="btn alt" onclick="closeM();go('login')">Use Email &amp; Password</button>
     </p>`);
 }
 
@@ -6163,8 +6363,22 @@ async function oauthSignIn(provider, isSignup = false) {
       }
     } catch {}
 
+    const inFrame = window.self !== window.top;
+    let bridgeId = "";
+    if (inFrame) {
+      try {
+        const br = await fetch(apiUrl("/api/oauth-bridge"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "create" }),
+        });
+        const bj = await br.json().catch(() => ({}));
+        if (br.ok && bj?.id) bridgeId = String(bj.id);
+      } catch {}
+    }
+
     const opts = {
-      redirectTo: cleanRedirectUrl(),
+      redirectTo: cleanRedirectUrl(bridgeId),
       skipBrowserRedirect: true,
     };
     if (provider === "google") {
@@ -6177,7 +6391,7 @@ async function oauthSignIn(provider, isSignup = false) {
     if (error) throw error;
     if (!data?.url) throw Error(`Could not generate ${pm.name} sign-in URL.`);
 
-    if (window.self === window.top) {
+    if (!inFrame) {
       window.location.assign(data.url);
       return;
     }
@@ -6185,10 +6399,11 @@ async function oauthSignIn(provider, isSignup = false) {
       window.top.location.href = data.url;
       return;
     } catch {}
+    if (bridgeId) startOAuthBridgePoll(bridgeId);
     modal(`<h2>Continue with ${esc(pm.name)}</h2>
-      <p class="note">For security, ${esc(pm.name)} Sign-In opens in a full browser tab outside this preview frame. Click below to finish signing ${isSignup ? "up" : "in"}!</p>
+      <p class="note">For security, ${esc(pm.name)} Sign-In opens in a full browser tab outside this preview frame. Click below to finish signing ${isSignup ? "up" : "in"} — don't refresh that tab, and this preview will sign in automatically once you finish!</p>
       <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
-        <a class="btn sun" href="${esc(data.url)}" target="_blank" rel="noopener noreferrer" onclick="closeM()">Continue with ${esc(pm.name)} →</a>
+        <a class="btn sun" href="${esc(data.url)}" target="_blank" rel="noopener noreferrer" onclick="this.textContent='⏳ Waiting for ${escJsAttr(pm.name)} sign-in…';">Continue with ${esc(pm.name)} →</a>
         <button type="button" class="btn alt" onclick="closeM()">Cancel</button>
       </p>`);
   } catch (er) {
@@ -10712,9 +10927,11 @@ function profile() {
   const rNow = role();
   const emailVerified = !!S.user?.email_confirmed_at;
   const phoneVerifiedAt = p.app_state?.phone_verified_at || S.user?.phone_confirmed_at || "";
+  const canSwitchProfileRole = rNow !== "admin" && !S.apps.some((a) => a.student_id === S.user?.id) && !S.gigs.some((g) => g.eid === S.user?.id);
   const securityRow = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">
     <span class="chip ${emailVerified ? "v" : "sun"}" style="margin:0">${emailVerified ? "✉️ Email Verified" : "⚠ Email Unverified"}</span>
     <span class="chip ${phoneVerifiedAt ? "v" : ""}" style="margin:0">${phoneVerifiedAt ? "📱 Mobile Verified" : "📱 Mobile Unverified"}</span>
+    ${canSwitchProfileRole ? `<button type="button" class="btn sm sun" onclick="setupModal()">🔄 Switch Role (Student ↔ Employer)</button>` : ""}
     <button type="button" class="btn sm alt" onclick="verifyPhoneModal()">📱 ${phoneVerifiedAt ? "Update Mobile Verification" : "Verify Mobile"}</button>
     <button type="button" class="btn sm alt" onclick="openCodesOfConduct()">📜 Codes of Conduct</button>
     <button type="button" class="btn sm alt" onclick="logoutAllDevices()">🔒 Log Out All Devices</button>
@@ -10897,30 +11114,30 @@ function setupModal() {
       <div id="su_stu" style="display:${r === "student" ? "block" : "none"}">
         <label>${esc(tx.dob)}</label>
         <div class="dob-grid">
-          <select id="su_m" aria-label="${esc(tx.month)}" onchange="syncSetupDob()">
+          <select id="su_m" aria-label="${esc(tx.month)}" onchange="syncSetupDob()" ${r === "student" ? "" : "disabled"}>
             <option value="">${esc(tx.month)}</option>
             ${MONTHS.map((m, idx) => `<option value="${idx + 1}" ${Number(bm) === idx + 1 ? "selected" : ""}>${m}</option>`).join("")}
           </select>
-          <select id="su_d" aria-label="${esc(tx.day)}" onchange="syncSetupDob()">
+          <select id="su_d" aria-label="${esc(tx.day)}" onchange="syncSetupDob()" ${r === "student" ? "" : "disabled"}>
             <option value="">${esc(tx.day)}</option>
             ${days.map((d) => `<option value="${d}" ${Number(bd) === d ? "selected" : ""}>${d}</option>`).join("")}
           </select>
-          <select id="su_y" aria-label="${esc(tx.year)}" onchange="syncSetupDob()">
+          <select id="su_y" aria-label="${esc(tx.year)}" onchange="syncSetupDob()" ${r === "student" ? "" : "disabled"}>
             <option value="">${esc(tx.year)}</option>
             ${years.map((y) => `<option value="${y}" ${Number(by) === y ? "selected" : ""}>${y}</option>`).join("")}
           </select>
         </div>
-        <input type="hidden" name="birthdate" id="su_bd" value="${esc(p.birthdate || "")}">
+        <input type="hidden" name="birthdate" id="su_bd" value="${esc(p.birthdate || "")}" ${r === "student" ? "" : "disabled"}>
         <label>${esc(tx.school)}</label>
-        <input name="school" value="${esc(p.school || "")}">
+        <input name="school" value="${esc(p.school || "")}" ${r === "student" ? "" : "disabled"}>
         <label>${esc(tx.emergName)}</label>
-        <input name="emergency_contact" value="${esc(p.emergency_contact || "")}" ${r === "student" ? "required" : ""}>
+        <input name="emergency_contact" value="${esc(p.emergency_contact || "")}" ${r === "student" ? "required" : "disabled"}>
         <label>${esc(tx.emergPhone)}</label>
-        <input name="emergency_phone" value="${esc(p.emergency_phone || "")}" ${r === "student" ? "required" : ""} ${PHA}>
+        <input name="emergency_phone" value="${esc(p.emergency_phone || "")}" ${r === "student" ? "required" : "disabled"} ${PHA}>
       </div>
       <div id="su_emp" style="display:${r === "employer" ? "block" : "none"}">
         <label>${esc(tx.bizName)}</label>
-        <input name="business_name" value="${esc(p.business_name || "")}" ${r === "employer" ? "required" : ""}>
+        <input name="business_name" value="${esc(p.business_name || "")}" ${r === "employer" ? "required" : "disabled"}>
       </div>
       <label>${esc(tx.mobile)}</label>
       <input name="phone" value="${esc(p.phone || "")}" ${PHA}>
@@ -10934,6 +11151,8 @@ function setupRoleSw(v) {
   const stu = v === "student";
   if ($("#su_stu")) $("#su_stu").style.display = stu ? "block" : "none";
   if ($("#su_emp")) $("#su_emp").style.display = stu ? "none" : "block";
+  document.querySelectorAll("#su_stu input, #su_stu select").forEach((el) => { el.disabled = !stu; });
+  document.querySelectorAll("#su_emp input, #su_emp select").forEach((el) => { el.disabled = stu; });
   document.querySelectorAll('#su_stu input[name="emergency_contact"], #su_stu input[name="emergency_phone"]').forEach((el) => { el.required = stu; });
   const biz = document.querySelector('#su_emp input[name="business_name"]');
   if (biz) biz.required = !stu;
@@ -15384,13 +15603,13 @@ Object.defineProperties(window, Object.getOwnPropertyDescriptors({
   postGig, empModeSw, onTownChangePost, geocodeGigPin, editGigLoc, saveGigLoc, destroyPinPicker, tpl, est, g2, rm, performRemoveGig, toggleArchiveGig, toggleEmpArchivedView, hideStudentApp, toggleStuHiddenAppsView, canDeleteStudentApp, deleteStudentApp, ed, saveEd, rpc, setApp, setEmpAppFilter, setEmpAgeFilter, onPostAgePolicyChange, withdrawApp, admReject, admRevoke, admMarkPaid, chk, noShow, togShortlist, compareApps,
   rateStu, openRateStuModal, fin, rateEmp, saveEmpRating, previewPayProof, payModal, savePay, confPay, confirmAllPays, openCashOutModal, submitCashOutRequest, printEarningsReceipt, openFeeSettleModal, submitFeeSettle, confirmFeeSettlement, startGatewayFeeSettlement, openEscrowFundModal, startEscrowCheckout, submitManualEscrowHold, saveEarningsGoal, invitePastStudent, payTo, svEarnPayout, onPayMethodUi, genCashRef, startPayMongoCheckout, checkPayMongoStatus, emerg, pdet, editPD, svPD,
   profile, tsk, svP, svE, togEmail, setupModal, setupRoleSw, syncSetupDob, saveSetup, newC, openConsentNow, copyC, shareC, sigClear, subG, upV, upStuId, viewC, viewDocs,
-  lookupGuardianPortal, revokeGuardianPortal, sendGuardianConsentOtp,
+  lookupGuardianPortal, revokeGuardianPortal, sendGuardianConsentOtp, guardianPage, stopPhoneOtpTimer,
   ecard, viewS, printPassport, openAvatarStudio, selAvaOpt, randAvatarCfg, applyCustomAvatar, uploadProfilePhoto, removeProfilePhoto, toggleResumeContact, svPrefs, svPort, getPrivacy, savePrivacy, subQuiz, postTip, togAvail, pl, setLearnTab, equipGigiHat, syncNow, downloadBackup, copyTxt, retestGoogle, retestOAuth,
   openThread, chat, renderConvs, renderThread, sendInline, qsend, openMsgMenu, closeMsgMenu, editMsg, saveEditMsg, unsendMsgModal, doUnsendAll, doHideForMe, reactMsg, notes, markRead2, deleteNotification, clearAllNotifications, openN,
   openClockPicker, openCalPicker, closeDtp, formatClockLabel, formatDateChipLabel,
   calNav, calToday, calSel, drawList, qFilter, togglePastPreview, clearFilters, loc, calc, bizCalc, updateFeesCalc, terms, priv, openLawInfo, lawLink, ageInfo, ageMsg,
-  syncDob, roleSw, gdTog, doAuth, onAuthEmailInput, applyEmailTypo, goSignupWithEmail, goResetWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan, testCloudflareConnection,
-  setAdmFilter, setAdmSearch, isAllowedApiOrigin,
+  syncDob, roleSw, gdTog, normalizePhInput, doAuth, onAuthEmailInput, applyEmailTypo, useGmailAliasSignup, goSignupWithEmail, goResetWithEmail, resend, forgot, sendReset, oauthSignIn, saveNewPw, sendFB, faqF, postAnn, aiReview, gset, setSafetyScanPreset, runAdminSafetyScan, testCloudflareConnection,
+  setAdmFilter, setAdmSearch, apiOrigin, isAllowedApiOrigin,
   expEarnings, expFees, expAdminRevenue, expApps, docReport, ics,
   get sb() { return sb; },
   get LM() { return LM; },
@@ -15465,9 +15684,13 @@ async function boot() {
     F.q = String(urlParams.get("q") || "").slice(0, 80);
   }
   const hashParams = new URLSearchParams(location.hash.startsWith("#") ? location.hash.slice(1) : "");
-  const oauthErr = urlParams.get("error_description") || hashParams.get("error_description");
-  if (oauthErr) {
-    setTimeout(() => toast(oauthErr), 400);
+  const oauthErr = urlParams.get("error_description") || hashParams.get("error_description") || "";
+  const oauthErrCode = urlParams.get("error_code") || hashParams.get("error_code") || urlParams.get("error") || hashParams.get("error") || "";
+  if (oauthErr || oauthErrCode) {
+    setTimeout(() => {
+      if (!$("#mod")) oauthErrorModal(oauthErr, oauthErrCode);
+      toast(oauthErr || oauthErrCode);
+    }, 300);
   }
 
   const hashQuery = location.hash.includes("?") ? location.hash.slice(location.hash.indexOf("?") + 1) : "";
@@ -15481,11 +15704,27 @@ async function boot() {
   if (paidReturnId || escrowPaidId || escrowCompleteId) TB.e = "y";
   if (feePaidFlag) TB.e = "f";
 
+  const oauthBridgeId = String(urlParams.get("oauth_bridge") || "").trim();
   const res = await sb.auth.getSession();
   const sessionData = res?.data;
   S.user = sessionData?.session?.user || null;
 
-  if (urlParams.has("code") || urlParams.has("error") || location.hash.includes("access_token=") || paidReturnId || escrowPaidId || escrowCompleteId || feePaidFlag) {
+  if (oauthBridgeId && sessionData?.session?.access_token && sessionData?.session?.refresh_token) {
+    fetch(apiUrl("/api/oauth-bridge"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "complete",
+        id: oauthBridgeId,
+        access_token: sessionData.session.access_token,
+        refresh_token: sessionData.session.refresh_token,
+      }),
+    }).then((br) => {
+      if (br.ok) toast("Signed in! Your preview frame is synced too 🐸");
+    }).catch(() => {});
+  }
+
+  if (oauthBridgeId || urlParams.has("code") || urlParams.has("error") || hashParams.has("error") || location.hash.includes("access_token=") || paidReturnId || escrowPaidId || escrowCompleteId || feePaidFlag) {
     const cleanR = route();
     const cleanTarget = cleanR === "home" ? "/" : CLEAN_PATH_ROUTES.has(cleanR) ? `/${cleanR}` : `/#${cleanR}`;
     try { history.replaceState(null, "", cleanTarget); } catch {}
@@ -15746,6 +15985,34 @@ async function boot() {
       if (!$("#mod") && !dirty() && !(alreadyReady && onGame) && !wasGamePlaying()) render();
     }
   };
+  const syncCrossTabSession = async () => {
+    try {
+      const { data } = await sb.auth.getSession();
+      const nu = data?.session?.user || null;
+      if ((nu?.id || null) !== (S.user?.id || null)) {
+        S.user = nu;
+        if (!nu) {
+          S.p = null;
+          stopRealtimeAlerts();
+        }
+        await load();
+        if (nu) {
+          initRealtimeAlerts();
+          closeM();
+          if (["login", "signup", "reset"].includes(route())) go(dash());
+          else render();
+          if (needsSetup() && !$("#mod")) setTimeout(() => { if (!$("#mod") && needsSetup()) setupModal(); }, 200);
+        } else {
+          render();
+        }
+      }
+    } catch {}
+  };
+  addEventListener("storage", (ev) => {
+    if (!ev.key || /supabase|auth-token/i.test(ev.key)) syncCrossTabSession();
+  });
+  addEventListener("focus", syncCrossTabSession);
+
   addEventListener("hashchange", onRouteChange);
   addEventListener("popstate", onRouteChange);
 }
